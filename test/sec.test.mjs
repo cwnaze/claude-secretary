@@ -300,6 +300,20 @@ test('dashboard server: read-only API, localhost only, no path escapes', async (
   } finally { server.close(); }
 });
 
+test('CLI note fields: inline lists keep wikilinks and drop quotes', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V')).code, 0);
+  const r = run('note', 'new', '--type', 'meeting', '--title', 'M',
+    '--field', 'attendees=["[[Jane Doe]]", "[[Sam Lee|Sam]]"]', '--field', 'others=[[[A]], [[B|x, y]]]',
+    '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'counterpart=[[Jane Doe]]');
+  assert.equal(r.code, 0, r.err);
+  const { data } = readNoteText(fs.readFileSync(r.json.absolute, 'utf8'));
+  assert.deepEqual(data.attendees, ['[[Jane Doe]]', '[[Sam Lee|Sam]]']);
+  assert.deepEqual(data.others, ['[[A]]', '[[B|x, y]]']);
+  assert.deepEqual(data.aliases, ['Jane', 'jane@acme.com']);
+  assert.equal(data.counterpart, '[[Jane Doe]]');
+});
+
 test('dashboard server: contacts list links follow-ups and meetings to people', async () => {
   const { home, run } = sandbox();
   assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);

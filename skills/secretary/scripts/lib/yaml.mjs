@@ -24,16 +24,27 @@ function parseScalar(raw) {
   return s.replace(/\s+#.*$/, '');
 }
 
+// Splits on commas outside quotes and outside [[wikilinks|with, commas]].
 function splitInlineList(inner) {
-  const out = []; let cur = ''; let q = null;
+  const out = []; let cur = ''; let q = null; let depth = 0;
   for (const ch of inner) {
     if (q) { cur += ch; if (ch === q) q = null; continue; }
     if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
-    if (ch === ',') { out.push(cur); cur = ''; continue; }
+    if (ch === '[') depth++;
+    else if (ch === ']') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) { out.push(cur); cur = ''; continue; }
     cur += ch;
   }
   if (cur.trim() !== '') out.push(cur);
   return out.map(parseScalar);
+}
+
+// A flow list written on the command line ("[a, b]", '["[[Jane]]", "[[Sam]]"]', "[[[Jane]], [[Sam]]]")
+// as an array of scalars, or null when the value isn't one. A lone "[[Wikilink]]" is not a list.
+export function parseInlineList(value) {
+  const s = String(value).trim();
+  if (!s.startsWith('[') || !s.endsWith(']') || /^\[\[[^\[\]]*\]\]$/.test(s)) return null;
+  return splitInlineList(s.slice(1, -1)).filter((x) => x !== null && x !== '');
 }
 
 // Returns ordered entries: [{ key, value, raw: [lines], known: bool }]

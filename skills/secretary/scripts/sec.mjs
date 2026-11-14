@@ -11,6 +11,7 @@ import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
 import { readMain, writeMain, backup, collectEvents, publish, pull, redact } from './lib/calendar.mjs';
 import { runWizard, discoverVaults } from './lib/wizard.mjs';
+import { parseInlineList } from './lib/yaml.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary } from './lib/views.mjs';
 
@@ -83,7 +84,7 @@ function typedKv(arr = []) {
   for (const [k, v] of Object.entries(o)) {
     if (/^-?\d+(\.\d+)?$/.test(v)) o[k] = Number(v);
     else if (v === 'true' || v === 'false') o[k] = v === 'true';
-    else if (v.startsWith('[') && v.endsWith(']') && !v.startsWith('[[')) o[k] = v.slice(1, -1).split(',').map((x) => x.trim()).filter(Boolean);
+    else if (parseInlineList(v)) o[k] = parseInlineList(v);
   }
   return { ...o, ...lists };
 }

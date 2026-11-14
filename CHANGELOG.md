@@ -4,6 +4,7 @@
 - `npx claude-secretary uninstall` now also removes the `cwnaze` marketplace (`--keep-marketplace` to skip). Opt-in deletes, each listed and confirmed first (`--yes` to skip the prompt): `--purge` (`~/.claude-secretary.json` and the cache), `--remove-vault` (the `Secretary/` folder in the vault, recursively) and `--remove-ics` (the local calendar file).
 - Web dashboard (`sec ui`): read-only briefing page on localhost with today's hours, drafts held for your OK, blocked attempts, follow-ups due, people this week and month-to-date spend. Light and dark follow the system. Other sections are placeholders.
 - Dashboard Contacts page: an address book of person notes grouped by letter with search, a "Keep in touch" list (lapsed reconnects, birthdays within two weeks), and each person's details, open follow-ups, meetings and notes. Backed by a new read-only `GET /api/contacts`.
+- Fix: `sec note new|set --field 'k=[...]'` kept quote marks around quoted list items and read `[[[A]], [[B]]]` as one string. Inline lists now parse like YAML flow lists, and commas inside `[[wikilinks]]` don't split items.
 - `lib/views.mjs` holds the read-only views shared by `sec` and the dashboard; `lib/dashboard.mjs` and `lib/server.mjs` are new.
 
 ## 1.0.0 — 2026-11-07
