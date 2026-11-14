@@ -152,8 +152,9 @@ and publishing.
 `sec ui` serves a read-only dashboard at `http://localhost:7410/` (`--port` to change it,
 `--open` to open your browser). The home page is today's briefing: your day ruled by the hour
 with the current time marked, drafts held for your OK, blocked send attempts, follow-ups due,
-people to reach this week, and this month's spend. Rows open the note in Obsidian. The other
-sections aren't built yet.
+people to reach this week, and this month's spend. Contacts is your address book: search,
+who's due a catch-up or has a birthday coming, and for each person their details, open
+follow-ups, meetings and notes. Rows open the note in Obsidian. The other sections aren't built yet.
 
 The server only listens on 127.0.0.1, refuses requests for any other host name, and never writes
 to the vault. It follows your system's light or dark setting.

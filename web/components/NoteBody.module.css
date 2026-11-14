@@ -1,0 +1,6 @@
+.body { margin-top: 10px; max-width: 66ch; font-size: 15px; line-height: 1.6; }
+.body > * + * { margin-top: 10px; }
+.body h4 { margin-top: 18px; font: 600 15px/1.4 var(--sans); color: var(--hour); }
+.body ul li { position: relative; padding-left: 16px; }
+.body ul li + li { margin-top: 4px; }
+.body ul li::before { content: ''; position: absolute; left: 2px; top: 0.7em; width: 6px; height: 1px; background: var(--margin); }

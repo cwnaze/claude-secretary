@@ -300,6 +300,33 @@ test('dashboard server: read-only API, localhost only, no path escapes', async (
   } finally { server.close(); }
 });
 
+test('dashboard server: contacts list links follow-ups and meetings to people', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);
+  run('note', 'new', '--type', 'person', '--title', 'Jane Doe', '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'org=Acme',
+    '--field', 'last_contact=2020-01-01', '--field', 'cadence_days=30', '--field', 'birthday=05-04', '--body', 'Met at the offsite.\n\n- 2026-11-01 prefers mornings');
+  run('note', 'new', '--type', 'person', '--title', 'adam Ng');
+  run('note', 'new', '--type', 'followup', '--title', 'Send Jane the deck', '--field', 'kind=promise', '--field', 'counterpart=[[Jane Doe|Jane]]', '--field', 'due=2020-02-01');
+  run('note', 'new', '--type', 'followup', '--title', 'Old', '--field', 'counterpart=[[Jane Doe]]', '--field', 'status=done');
+  run('note', 'new', '--type', 'meeting', '--title', '2026-11-07 Standup', '--field', 'date=2026-11-07T09:00', '--field', 'attendees=["[[Jane]]", "[[Sam Lee]]"]');
+  const getConfig = () => { const prev = process.env.HOME; process.env.HOME = home; try { return loadConfig(); } finally { process.env.HOME = prev; } };
+  const server = createServer({ uiDir: home, getConfig });
+  const port = await listen(server, 0);
+  try {
+    const d = await (await fetch(`http://127.0.0.1:${port}/api/contacts`)).json();
+    assert.deepEqual(d.people.map((p) => p.name), ['adam Ng', 'Jane Doe']);
+    const jane = d.people[1];
+    assert.equal(jane.org, 'Acme');
+    assert.equal(jane.reconnect_due, '2020-01-31');
+    assert.ok(jane.overdue_days > 0);
+    assert.match(jane.next_birthday, /-05-04$/);
+    assert.deepEqual(jane.followups.map((f) => [f.title, f.overdue]), [['Send Jane the deck', true]]);
+    assert.deepEqual(jane.meetings.map((m) => m.date), ['2026-11-07']);
+    assert.match(jane.notes, /prefers mornings/);
+    assert.equal(d.people[0].overdue_days, null);
+  } finally { server.close(); }
+});
+
 // A temp HOME with a fake `claude` on PATH that logs its arguments, for `claude-secretary uninstall`.
 function uninstallSandbox(...initArgs) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-uninstall-'));

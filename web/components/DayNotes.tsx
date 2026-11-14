@@ -1,10 +1,8 @@
 import Link from 'next/link';
 import type { Followup, HomeData, Level } from '@/lib/types';
 import { clockAmPm, fromCreated, minutesOf, money, monthName, relativeDay, shortDate, unlink } from '@/lib/time';
+import { obsidian } from '@/lib/obsidian';
 import s from './DayNotes.module.css';
-
-const obsidian = (vault: string, path: string) =>
-  `obsidian://open?vault=${encodeURIComponent(vault)}&file=${encodeURIComponent(path.replace(/\.md$/, ''))}`;
 
 const SEND_STATE: Record<Level, { pill: string; tone: 'hold' | 'ok'; header: string }> = {
   off: { pill: 'You send it', tone: 'hold', header: 'sending is off' },
