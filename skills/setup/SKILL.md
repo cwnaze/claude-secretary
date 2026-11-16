@@ -40,7 +40,10 @@ otherwise. Keep it to as few rounds as possible:
    and object key, and whether to use the default wrangler upload command.
 5. **Extra feeds** — read-only ICS URLs that count as busy (Canvas, shared
    calendars). Optional.
-6. **Email / messaging** — connector or none for each.
+6. **Email / messaging** — connector or none for each. With an email connector,
+   ask for the user's own addresses (`my_emails`; offer the one the connector
+   reports) and whether to add people they email as contacts automatically
+   (`contacts_from_email`: `auto` default, `suggest`, `off`).
 7. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,
    `manage_calendar: ask`. Explain off / ask / auto in one line each. Never
@@ -55,7 +58,8 @@ sec init --non-interactive --vault "/path/to/vault" --root Secretary \
   --set hard_stop=21:30 --set "vips=Jane Doe, boss@example.com" \
   --set calendar_backend=remote-ics --set calendar_file="/path/to/calendar.ics" \
   --set calendar_public_url="https://..." --set calendar_bucket=my-bucket \
-  --set calendar_key=calendar.ics --set calendar_feeds="https://...,https://..."
+  --set calendar_key=calendar.ics --set calendar_feeds="https://...,https://..." \
+  --set "my_emails=casey@example.com" --set contacts_from_email=auto
 ```
 
 Only pass `--set` for values the user gave; omitted keys keep their defaults or

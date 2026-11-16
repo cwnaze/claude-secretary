@@ -39,10 +39,13 @@ say so and offer to triage emails the user pastes in.
    send it Friday") or someone owes them something, create a follow-up:
    `sec note new --type followup --title "<verb> <thing> to/from <person>" --field kind=promise|waiting_on --field due=<date> --field 'counterpart=[[Name]]' --field "source=email: <subject>"`
    Check `sec find --type followup` first to avoid duplicates.
-4. **Record**: `sec note new --type triage --title "Triage <YYYY-MM-DDTHHMM>" --stdin`
+4. **People**: unless `contacts_from_email` is `off`, run the contacts skill's
+   *From email* steps on the threads you just read (one `sec people upsert --stdin`
+   call for all of them). Only people the user wrote to or replied to.
+5. **Record**: `sec note new --type triage --title "Triage <YYYY-MM-DDTHHMM>" --stdin`
    with a table per bucket (sender, subject, one-line summary, action taken).
    Never paste full email bodies, codes or personal data into the note.
-5. **Report** in chat: counts per bucket, the urgent items, drafts created, any
+6. **Report** in chat: counts per bucket, contacts added/updated, the urgent items, drafts created, any
    suspicious mail. Ask before archiving/labelling — those change the user's
    mailbox (treat as `send_email`-level care: ask unless they told you to).
 

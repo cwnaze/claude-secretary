@@ -59,6 +59,7 @@ relationship: client | colleague | friend | family | vendor | ...
 birthday: 1990-05-04        # or 05-04 if year unknown
 last_contact: 2026-10-30
 cadence_days: 30            # omit for no keep-in-touch reminders
+source: email               # set when added from email (`sec people upsert`)
 ```
 Body: how you know them, preferences, running notes (append dated bullets).
 Never store ID numbers, account numbers, health or other sensitive personal details.

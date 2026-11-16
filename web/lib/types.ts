@@ -61,7 +61,7 @@ export type HomeState = import('./useApi').ApiState<HomeData>;
 // Shape of GET /api/contacts (contactsData in dashboard.mjs).
 export interface Person {
   path: string; name: string; aliases: string[];
-  email?: string; org?: string; role?: string; relationship?: string;
+  email?: string; org?: string; role?: string; relationship?: string; source?: string;
   birthday?: string; next_birthday: string | null; birthday_in_days: number | null;
   last_contact: string | null; cadence_days: number | null; reconnect_due: string | null; overdue_days: number | null;
   followups: { path: string; title: string; kind: string; status: string; due: string | null; overdue: boolean }[];

@@ -62,7 +62,7 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 | `/secretary:calendar` | Free-time search, booking/moving/cancelling, conflicts, scheduling drafts |
 | `/secretary:meetings` | Prep briefs and agendas, minutes, action items → follow-ups, recap drafts |
 | `/secretary:followups` | To-dos, promises you made, things you're waiting on, nudges, weekly review |
-| `/secretary:contacts` | Person notes, birthdays, last contact, keep-in-touch reminders |
+| `/secretary:contacts` | Person notes, birthdays, last contact, keep-in-touch reminders; people you email with are added automatically (`contacts_from_email`) |
 | `/secretary:expenses` | Receipts, reimbursements, invoices/bills, monthly budget |
 
 You don't have to type the commands: "brief me", "when am I free Thursday?" or

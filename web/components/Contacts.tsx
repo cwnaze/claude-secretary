@@ -230,12 +230,13 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
         </div>
       </dl>
 
-      {(p.email || p.aliases.length > 0) && (
+      {(p.email || p.aliases.length > 0 || p.source === 'email') && (
         <dl className={s.facts}>
           {p.email && <div><dt>Email</dt><dd><a href={`mailto:${p.email}`}>{p.email}</a></dd></div>}
           {p.aliases.filter((a) => a !== p.email).length > 0 && (
             <div><dt>Also known as</dt><dd>{p.aliases.filter((a) => a !== p.email).join(', ')}</dd></div>
           )}
+          {p.source === 'email' && <div><dt>Added</dt><dd>From your email</dd></div>}
         </dl>
       )}
 

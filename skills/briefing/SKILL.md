@@ -25,7 +25,9 @@ read-only: it never sends anything.
      calendar tool and merge with the feed events from `briefing-data`.
    - If `email_backend` is `connector`: search for unread / needs-reply mail
      since the last briefing (default 24h). Look at VIPs first. Summarise; do
-     not open attachments or follow links.
+     not open attachments or follow links. Unless `contacts_from_email` is
+     `off`, pass the people the user exchanged mail with to `sec people upsert`
+     (contacts skill, *From email*).
 2. **Analyse** — don't just list:
    - Conflicts and double-bookings; back-to-backs with no buffer; events past
      `hard_stop`; meetings that need prep (see the meetings skill).
