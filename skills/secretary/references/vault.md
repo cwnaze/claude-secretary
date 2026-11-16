@@ -56,6 +56,7 @@ email: jane@acme.com
 org: Acme
 role: Head of Ops
 relationship: client | colleague | friend | family | vendor | ...
+bio: Runs east-coast ops at Acme; your main contact for the Q4 rollout.   # one sentence, to the user
 birthday: 1990-05-04        # or 05-04 if year unknown
 last_contact: 2026-10-30
 cadence_days: 30            # omit for no keep-in-touch reminders

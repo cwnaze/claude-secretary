@@ -94,6 +94,8 @@
   padding-bottom: 14px; border-bottom: 2px solid var(--margin);
 }
 .role { margin-top: 10px; color: var(--ink-2); font-size: 15px; }
+.bio { margin-top: 8px; max-width: 62ch; font-size: 16px; line-height: 1.55; text-wrap: pretty; }
+.who .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 16px; border-bottom: 1px solid var(--rule-soft); }
 .figures div { display: flex; flex-direction: column; padding: 12px 0; min-width: 0; }

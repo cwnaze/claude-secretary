@@ -35,7 +35,7 @@ const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 function matches(p: Person, q: string): boolean {
   if (!q) return true;
-  return [p.name, p.org, p.role, p.email, p.relationship, ...p.aliases].some((v) => v && v.toLowerCase().includes(q));
+  return [p.name, p.org, p.role, p.email, p.relationship, p.bio, ...p.aliases].some((v) => v && v.toLowerCase().includes(q));
 }
 
 // The selected person lives in ?p= so a reload or a bookmark keeps them.
@@ -186,7 +186,7 @@ function Row({ p, flag: f, current, onPick }: { p: Person; flag: { text: string;
     >
       <span className={s.who}>
         <b>{p.name}</b>
-        {(byline(p) || p.relationship) && <span className={s.sub}>{byline(p) || cap(p.relationship!)}</span>}
+        {(byline(p) || p.bio || p.relationship) && <span className={s.sub}>{byline(p) || p.bio || cap(p.relationship!)}</span>}
       </span>
       {f && <span className={s.pill} data-tone={f.tone}>{f.text}</span>}
     </a>
@@ -207,6 +207,7 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
       {(byline(p) || p.relationship) && (
         <p className={s.role}>{[byline(p), p.relationship && cap(p.relationship)].filter(Boolean).join(' · ')}</p>
       )}
+      {p.bio && <p className={s.bio}>{p.bio}</p>}
 
       <dl className={s.figures}>
         <div>

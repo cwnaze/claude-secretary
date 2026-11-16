@@ -37,8 +37,8 @@ Vault notes
 Views
   followups due [--days 0]
   people due [--days 14]
-  people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--dry-run] [--confirmed]
-                --stdin  reads a JSON array of {email, name, date, org, role} instead
+  people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--bio TEXT] [--dry-run] [--confirmed]
+                --stdin  reads a JSON array of {email, name, date, org, role, bio} instead
   invoices due [--days 7]
   expenses summary [--month YYYY-MM]
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
@@ -266,7 +266,7 @@ async function main() {
           if (!Array.isArray(items)) items = [items];
         } else {
           if (!flags.email || flags.email === true) throw new Error('--email is required (or --stdin with a JSON array)');
-          items = [{ email: flags.email, name: flags.name, date: flags.date, org: flags.org, role: flags.role }];
+          items = [{ email: flags.email, name: flags.name, date: flags.date, org: flags.org, role: flags.role, bio: flags.bio }];
         }
         out(upsertPeople(cfg, items, { dryRun: !!flags['dry-run'], confirmed: !!flags.confirmed })); return;
       }

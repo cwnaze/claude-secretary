@@ -35,6 +35,12 @@ export function cleanName(raw) {
   return n.slice(0, 120);
 }
 
+// One plain sentence: no newlines, no wikilink/markup noise, capped so it stays a bio.
+export function cleanBio(raw) {
+  const b = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  return b ? b.slice(0, 240) : null;
+}
+
 const lc = (s) => String(s ?? '').trim().toLowerCase();
 const list = (v) => (Array.isArray(v) ? v : v === null || v === undefined || v === '' ? [] : [v]).map(String);
 
@@ -50,7 +56,7 @@ function index(cfg) {
   return { byEmail, byName };
 }
 
-// items: [{ email, name?, date?, org?, role? }]. Returns one result per item:
+// items: [{ email, name?, date?, org?, role?, bio? }]. Returns one result per item:
 // created | updated | unchanged | review (same name, different address: needs `confirmed`) | skipped (with reason).
 export function upsertPeople(cfg, items, { dryRun = false, confirmed = false } = {}) {
   const today = todayIn(cfg.settings.timezone);
@@ -62,12 +68,13 @@ export function upsertPeople(cfg, items, { dryRun = false, confirmed = false } =
   for (const it of items) {
     const email = lc(it?.email);
     const name = cleanName(it?.name);
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it?.date || '')) ? String(it.date) : today;
+    // No date = we don't know when they last talked, so last_contact is left alone (never "today").
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(it?.date || '')) ? String(it.date) : null;
     const r = { email, name };
     if (!isEmail(email)) { results.push({ ...r, status: 'skipped', reason: 'invalid_email' }); continue; }
     if (mine.has(email)) { results.push({ ...r, status: 'skipped', reason: 'self' }); continue; }
     if (isAutomatedAddress(email, it?.name)) { results.push({ ...r, status: 'skipped', reason: 'automated' }); continue; }
-    if (date > today) { results.push({ ...r, status: 'skipped', reason: 'future_date' }); continue; }
+    if (date && date > today) { results.push({ ...r, status: 'skipped', reason: 'future_date' }); continue; }
 
     let p = byEmail.get(email);
     const updates = {};
@@ -83,9 +90,10 @@ export function upsertPeople(cfg, items, { dryRun = false, confirmed = false } =
 
     if (p) {
       const last = p.last_contact ? String(p.last_contact).slice(0, 10) : '';
-      if (date > last) updates.last_contact = date;
+      if (date && date > last) updates.last_contact = date;
       if (it.org && !p.org) updates.org = String(it.org);
       if (it.role && !p.role) updates.role = String(it.role);
+      if (cleanBio(it.bio) && !p.bio) updates.bio = cleanBio(it.bio);
       if (!Object.keys(updates).length) { results.push({ ...r, status: 'unchanged', path: p.path }); continue; }
       if (!dryRun) {
         setFields(cfg, p.path, updates);
@@ -97,7 +105,7 @@ export function upsertPeople(cfg, items, { dryRun = false, confirmed = false } =
     }
 
     if (!name) { results.push({ ...r, status: 'skipped', reason: 'no_name' }); continue; }
-    const fields = { email, aliases: [email], ...(it.org ? { org: String(it.org) } : {}), ...(it.role ? { role: String(it.role) } : {}), last_contact: date, source: 'email' };
+    const fields = { email, aliases: [email], ...(it.org ? { org: String(it.org) } : {}), ...(it.role ? { role: String(it.role) } : {}), ...(cleanBio(it.bio) ? { bio: cleanBio(it.bio) } : {}), ...(date ? { last_contact: date } : {}), source: 'email' };
     let notePath = null;
     if (!dryRun) {
       notePath = rel(createNote(cfg, { type: 'person', title: name, fields, body: `Added from email on ${today}.\n` }));

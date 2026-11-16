@@ -256,7 +256,7 @@ export function contactsData(cfg, { now = Date.now() } = {}) {
     meetings.sort((a, b) => b.date.localeCompare(a.date));
     return {
       path: p.path, name: p.title, aliases: list(p.aliases), email: s(p.email), org: s(p.org), role: s(p.role),
-      relationship: s(p.relationship), source: s(p.source), birthday: s(p.birthday), next_birthday: nb, birthday_in_days: nb ? daysBetween(today, nb) : null,
+      relationship: s(p.relationship), bio: s(p.bio), source: s(p.source), birthday: s(p.birthday), next_birthday: nb, birthday_in_days: nb ? daysBetween(today, nb) : null,
       last_contact: last, cadence_days: cadence, reconnect_due: reconnect,
       overdue_days: reconnect && reconnect <= today ? daysBetween(reconnect, today) : null,
       followups, meetings: meetings.slice(0, 10), notes,

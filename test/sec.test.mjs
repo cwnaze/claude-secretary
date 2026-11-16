@@ -367,7 +367,7 @@ test('people upsert: creates correspondents, refreshes known people, skips machi
     const r = spawnSync(process.execPath, [SEC, 'people', 'upsert', '--stdin', ...extra], {
       env: { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '' }, encoding: 'utf8',
       input: JSON.stringify([
-        { email: 'Sam@Globex.com', name: 'Lee, Sam', date: '2026-11-10', org: 'Globex' },
+        { email: 'Sam@Globex.com', name: 'Lee, Sam', date: '2026-11-10', org: 'Globex', bio: 'Designer at Globex;\n works with the user on the launch.' },
         { email: 'sam@globex.com', name: 'Sam Lee', date: '2026-11-12' },
         { email: 'jane@acme.com', name: 'Jane', date: '2026-10-01', org: 'Other' },
         { email: 'jane.doe@gmail.com', name: 'Jane Doe', date: '2026-11-13' },
@@ -395,6 +395,13 @@ test('people upsert: creates correspondents, refreshes known people, skips machi
   ]);
   const sam = readNoteText(fs.readFileSync(findIn(home, 'Sam Lee'), 'utf8')).data;
   assert.deepEqual([sam.email, sam.org, sam.last_contact, sam.source], ['sam@globex.com', 'Globex', '2026-11-12', 'email']);
+  assert.equal(sam.bio, 'Designer at Globex; works with the user on the launch.');
+  const keep = run('people', 'upsert', '--email', 'sam@globex.com', '--date', '2026-11-01', '--bio', 'Something else');
+  assert.equal(keep.json.results[0].status, 'unchanged', 'an existing bio is never overwritten');
+  const bioOnly = run('people', 'upsert', '--email', 'ana@ruiz.dev', '--bio', 'Met at the conference.');
+  assert.deepEqual(bioOnly.json.results[0].changes, ['bio'], 'no --date leaves last_contact alone');
+  const fresh = run('people', 'upsert', '--email', 'new.person@corp.com', '--name', 'New Person');
+  assert.equal(readNoteText(fs.readFileSync(findIn(home, 'New Person'), 'utf8')).data.last_contact, undefined);
   const jane = readNoteText(fs.readFileSync(findIn(home, 'Jane Doe'), 'utf8')).data;
   assert.deepEqual([jane.org, jane.last_contact], ['Acme Corp', '2026-11-01'], 'never overwrites or moves last_contact back');
   const ana = readNoteText(fs.readFileSync(findIn(home, 'Ana Ruiz'), 'utf8')).data;
