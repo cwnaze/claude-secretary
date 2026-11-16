@@ -8,15 +8,21 @@ import { todayIn } from './tz.mjs';
 const EMAIL = /^[^\s@<>()"',;]+@[^\s@<>()"',;]+\.[^\s@<>()"',;]+$/;
 
 // Local parts (before any +tag) that belong to systems, lists and shared inboxes, not people.
-const ROLE_LOCAL = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?|news(letters?)?|updates|marketing|promo(tions)?|info|support|help(desk)?|billing|invoices?|receipts?|orders?|team|hello|contact|sales|admin|accounts?|security|feedback|digest|calendar|automated|system|service|careers|jobs|privacy|legal|press|webmaster|unsubscribe)$/i;
-const AUTOMATED_ANYWHERE = /no-?reply|do-?not-?reply|bounce|mailer-daemon|notification/i;
+const ROLE_LOCAL = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?|news(letters?)?|updates|marketing|promo(tions)?|info|support|help(desk)?|billing|invoices?|receipts?|orders?|team|hello|contact|sales|admin|accounts?|security|feedback|digest|calendar|automated|system|service|careers|jobs|privacy|legal|press|webmaster|unsubscribe|official|office|reception|enquiries|inquiries)$/i;
+// Words that mark a shared or machine inbox wherever they appear in the local part: fdmsupport@, stokeshiring@, app_scheduling@.
+const ROLE_WORD = /no-?reply|do-?not-?reply|bounce|mailer-daemon|notification|support|hiring|recruit|scheduling|credentials|contactus|contact-us|applicant|customer-?service|helpdesk/i;
+// Bulk-mail sending subdomains (x@email.vendor.com, x@mail.vendor.com, x@mg.vendor.com) are never a person's inbox.
+const BULK_DOMAIN = /^(e?mail|em|mg|mailer|bounce|send|sendgrid|news|notify|notifications|info|marketing|reply)\d*\./i;
+// Display names that are a function, not a person: "Support", "_CONTACTUS", "Acme Team".
+const ROLE_NAME = /^_|\b(support|team|no-?reply|customer service|help ?desk|notifications?|contact ?us|admissions|recruiting|hiring)\b/i;
 
 export function isEmail(s) { return EMAIL.test(String(s || '').trim()); }
 
-export function isAutomatedAddress(email) {
+export function isAutomatedAddress(email, name = null) {
   const e = String(email).trim().toLowerCase();
-  const [local] = e.split('@');
-  return ROLE_LOCAL.test(local.split('+')[0]) || AUTOMATED_ANYWHERE.test(e);
+  const [local, domain = ''] = e.split('@');
+  const base = local.split('+')[0];
+  return ROLE_LOCAL.test(base) || ROLE_WORD.test(base) || BULK_DOMAIN.test(domain) || ROLE_NAME.test(String(name ?? '').trim());
 }
 
 // Display name from a From header → a note title, or null when there's no usable name.
@@ -60,7 +66,7 @@ export function upsertPeople(cfg, items, { dryRun = false, confirmed = false } =
     const r = { email, name };
     if (!isEmail(email)) { results.push({ ...r, status: 'skipped', reason: 'invalid_email' }); continue; }
     if (mine.has(email)) { results.push({ ...r, status: 'skipped', reason: 'self' }); continue; }
-    if (isAutomatedAddress(email)) { results.push({ ...r, status: 'skipped', reason: 'automated' }); continue; }
+    if (isAutomatedAddress(email, it?.name)) { results.push({ ...r, status: 'skipped', reason: 'automated' }); continue; }
     if (date > today) { results.push({ ...r, status: 'skipped', reason: 'future_date' }); continue; }
 
     let p = byEmail.get(email);

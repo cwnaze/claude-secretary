@@ -57,7 +57,11 @@ otherwise. Keep it to as few rounds as possible:
 7. **Email / messaging** — connector or none for each. With an email connector,
    ask for the user's own addresses (`my_emails`; offer the one the connector
    reports) and whether to add people they email as contacts automatically
-   (`contacts_from_email`: `auto` default, `suggest`, `off`).
+   (`contacts_from_email`: `auto` default, `suggest`, `off`). If they also want
+   automatic briefings, add the connector's read tools to
+   `briefing_allowed_tools` so unattended runs can read mail and keep contacts
+   current (Gmail: `mcp__claude_ai_Gmail__search_threads`,
+   `mcp__claude_ai_Gmail__get_thread`).
 8. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,
    `manage_calendar: ask`. Explain off / ask / auto in one line each. Never

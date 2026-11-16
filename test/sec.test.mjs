@@ -406,6 +406,20 @@ test('people upsert: creates correspondents, refreshes known people, skips machi
   assert.deepEqual([jane2.email, jane2.aliases, jane2.last_contact], ['jane@acme.com', ['jane.doe@gmail.com'], '2026-11-13']);
 });
 
+test('people: automated, shared and bulk-mail senders are not people', async () => {
+  const { isAutomatedAddress, cleanName } = await import('../skills/secretary/scripts/lib/people.mjs');
+  for (const [e, n] of [['fdmsupport@printer.com'], ['x9f2@email.helpdesk.io'], ['credentials@mail.school.com'], ['contactus@clinic.com'],
+    ['stokeshiring@agency.gov'], ['app_scheduling@agency.gov'], ['applicant_pre_screen@agency.gov'], ['official@shop.com'],
+    ['a.person@vendor.com', 'Support'], ['desk@clinic.com', '_CONTACTUS'], ['ops@acme.com', 'Acme Team']]) {
+    assert.ok(isAutomatedAddress(e, n), e);
+  }
+  for (const e of ['jane.doe@acme.com', 'alec.schenning@civsail.com', 'romanmiller@ufl.edu', 'dylan.keller6205@gmail.com', 'teammate@x.com']) {
+    assert.ok(!isAutomatedAddress(e, 'Jane Doe'), e);
+  }
+  assert.equal(cleanName('Dempsey, Brian'), 'Brian Dempsey');
+  assert.equal(cleanName('jane@acme.com'), null);
+});
+
 function findIn(home, title) {
   const f = path.join(home, 'V', 'Secretary', 'People', `${title}.md`);
   return fs.existsSync(f) ? f : null;
