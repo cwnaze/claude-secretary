@@ -9,19 +9,23 @@ import { loadConfig, permission, ACTIONS, pointerPath } from './lib/config.mjs';
 import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES } from './lib/vault.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
-import { readMain, writeMain, backup, collectEvents, publish, pull, redact } from './lib/calendar.mjs';
-import { runWizard, discoverVaults } from './lib/wizard.mjs';
+import { readMain, writeMain, backup, collectEvents, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
+import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
 import { parseInlineList } from './lib/yaml.mjs';
 import { upsertPeople } from './lib/people.mjs';
+import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
-import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary } from './lib/views.mjs';
+import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
+import { installSchedule, removeSchedule, installedJobs, briefingJobs, scheduler, findClaude } from './lib/schedule.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
 
 Setup
   init [--vault PATH] [--root Secretary] [--set key=value ...] [--non-interactive]
   config                         Print resolved settings (JSON)
-  check                          Health check: vault, settings, calendar, feeds, uploader
+  check                          Health check: vault, settings, calendar, feeds, Apple Calendar, uploader
+  vaults                         Obsidian vaults on this machine, including iCloud Drive
+  apple status|access|calendars  Apple Calendar on macOS: access state, ask for access, list calendars
   can <action>                   Permission level: off | ask | auto  (exit 0 allowed, 3 off)
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
@@ -37,10 +41,15 @@ Views
                 --stdin  reads a JSON array of {email, name, date, org, role} instead
   invoices due [--days 7]
   expenses summary [--month YYYY-MM]
-  briefing-data [--date YYYY-MM-DD] [--days 1]
+  briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
+                                 --recap adds what got done that day (log, completed follow-ups, new notes)
+Automatic briefings (briefing_morning / briefing_evening / briefing_days in Settings)
+  schedule [show]                 What Settings asks for and what is installed
+  schedule install [--claude PATH] [--dry-run]   (Re)install the jobs (launchd on macOS, crontab on Linux)
+  schedule remove [--dry-run]     Remove them
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--open]      Serve the read-only web dashboard on localhost
-Calendar (remote-ics backend; feeds are used by both backends)
+Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
   ics list [--from today] [--to +7d] [--no-feeds]
   ics free --duration MIN [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
   ics show <uid>
@@ -153,7 +162,15 @@ async function main() {
     return;
   }
 
-  if (cmd === 'vaults') { out(discoverVaults()); return; }
+  if (cmd === 'vaults') { out(discoverVaults().map((v) => ({ path: v, icloud: isICloudPath(v) }))); return; }
+
+  if (cmd === 'apple') {
+    if (!appleSupported()) { out({ supported: false, platform: process.platform, note: 'Apple Calendar can only be read directly on macOS. Add iCloud calendars as public calendar links in calendar_feeds instead.' }); return; }
+    if (sub === 'status' || !sub) { out({ supported: true, access: appleAccess() }); return; }
+    if (sub === 'access') { out({ supported: true, access: appleAccess({ request: true }) }); return; }
+    if (sub === 'calendars') { out({ supported: true, access: 'granted', calendars: appleCalendars() }); return; }
+    throw new Error('Usage: apple status|access|calendars');
+  }
 
   if (cmd === 'ui') {
     const port = await listen(createServer(), Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT));
@@ -162,6 +179,8 @@ async function main() {
     if (flags.open) spawnSync(process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open', [url], { stdio: 'ignore' });
     return new Promise(() => {});
   }
+
+  if (cmd === 'schedule' && sub === 'remove') { out(removeSchedule({ dryRun: !!flags['dry-run'] })); return; }
 
   const cfg = loadConfig();
   const s = cfg.settings; const tz = s.timezone;
@@ -194,8 +213,16 @@ async function main() {
         }
       }
       for (const u of s.calendar_feeds || []) {
-        try { await collectEvents({ ...s, calendar_feeds: [u], calendar_backend: 'connector' }, Date.now(), Date.now() + 86400000); res.ok.push(`feed reachable: ${redact(u)}`); }
+        try { await collectEvents({ ...s, calendar_feeds: [u], calendar_backend: 'connector' }, Date.now(), Date.now() + 86400000, { apple: false }); res.ok.push(`feed reachable: ${redact(u)}`); }
         catch (e) { res.problems.push(`feed ${redact(u)}: ${e.message}`); }
+      }
+      if (appleEnabled(s)) {
+        try {
+          const cals = appleCalendars().map((c) => c.title);
+          const missing = (s.calendar_apple_names || []).filter((n) => !cals.some((c) => c.toLowerCase() === String(n).toLowerCase()));
+          res.ok.push(`Apple Calendar readable (${cals.length} calendars)`);
+          if (missing.length) res.problems.push(`calendar_apple_names not found in Calendar.app: ${missing.join(', ')}`);
+        } catch (e) { res.problems.push(`Apple Calendar: ${e.message}`); }
       }
       res.note = 'Email/calendar connectors cannot be seen from this script. Claude must check its own tool list for them.';
       out(res); return;
@@ -249,7 +276,8 @@ async function main() {
     case 'expenses': out(expenseSummary(cfg, flags.month || todayIn(tz).slice(0, 7))); return;
 
     case 'briefing-data': {
-      const date = flags.date || todayIn(tz);
+      const date = flags.date && /^\d{4}-\d{2}-\d{2}$/.test(String(flags.date)) ? String(flags.date)
+        : formatLocal(parseWhen(flags.date || 'today', tz), tz).slice(0, 10);
       const days = Number(flags.days ?? 1);
       const from = parseWhen(date, tz); const to = parseWhen(addDays(date, days), tz);
       let cal = { events: [], warnings: [] };
@@ -259,14 +287,30 @@ async function main() {
       out({
         date, days, timezone: tz, calendar_backend: s.calendar_backend,
         calendar_note: s.calendar_backend === 'connector' ? 'Fetch events from the connected calendar tool; only extra feeds are included below.' : undefined,
-        events: fmtEvents(cal.events, tz), calendar_warnings: cal.warnings,
+        events: fmtEvents(cal.events, tz, s.all_day_is_busy), calendar_warnings: cal.warnings,
         followups: followupsDue(cfg, 0, date),
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
         budget_alerts: exp.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit),
         email_note: s.email_backend === 'connector' ? 'Check the connected email tool for messages needing a reply.' : 'No email backend configured.',
+        recap: flags.recap ? dayRecap(cfg, date) : undefined,
       });
       return;
+    }
+
+    case 'schedule': {
+      if (!sub || sub === 'show') {
+        out({ scheduler: scheduler(), wanted: briefingJobs(s), installed: installedJobs(), note: 'Run `sec schedule install` after changing briefing_* settings.' });
+        return;
+      }
+      if (sub === 'install') {
+        if (!cfg.settingsFound) throw new Error('Run setup first: no Settings.md found.');
+        const claude = flags.claude && flags.claude !== true ? path.resolve(String(flags.claude)) : findClaude();
+        const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, dryRun: !!flags['dry-run'] });
+        if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.time}`).join(', ') || 'none' });
+        out(r); return;
+      }
+      throw new Error('Usage: schedule show|install|remove');
     }
 
     case 'ics': return icsCommand(cfg, sub, rest, flags);
@@ -282,7 +326,7 @@ async function icsCommand(cfg, sub, rest, flags) {
     case 'list': {
       const from = parseWhen(flags.from || 'today', tz); const to = parseWhen(flags.to || '+7d', tz);
       const r = await collectEvents(s, from, to, { feeds: !flags['no-feeds'] });
-      out({ timezone: tz, from: formatLocal(from, tz), to: formatLocal(to, tz), events: fmtEvents(r.events, tz), warnings: r.warnings });
+      out({ timezone: tz, from: formatLocal(from, tz), to: formatLocal(to, tz), events: fmtEvents(r.events, tz, s.all_day_is_busy), warnings: r.warnings });
       return;
     }
     case 'free': {

@@ -35,7 +35,9 @@ Set any key non-interactively with `sec init --non-interactive --set key=value`
 | `calendar_public_url` | — | URL clients subscribe to; used by `sec ics pull` |
 | `calendar_bucket` / `calendar_key` | — | Filled into `{bucket}` / `{key}` |
 | `calendar_publish_command` | wrangler R2 put | Upload command; `{file}`, `{bucket}`, `{key}` placeholders |
-| `calendar_feeds` | [] | Extra read-only ICS URLs counted as busy |
+| `calendar_feeds` | [] | Extra read-only ICS URLs counted as busy (any OS; includes iCloud public calendar `webcal://` links) |
+| `calendar_apple` | off | `macos` = also read Apple Calendar (Calendar.app) directly via EventKit. macOS only; other systems skip it with a warning, so a synced Settings.md is safe on a PC |
+| `calendar_apple_names` | [] | Calendar titles to read with `calendar_apple` (case-insensitive); empty = all |
 | `all_day_is_busy` | false | Whether all-day events block scheduling |
 
 Default publish command:
@@ -62,6 +64,18 @@ Values substituted into `{bucket}`/`{key}`/`{file}` may not contain `"`, `` ` ``
 | `permission_manage_calendar` | ask |
 
 Values: `off`, `ask`, `auto`. Anything else is treated as `off`.
+
+## Automatic briefings
+| Key | Default | Meaning |
+|---|---|---|
+| `briefing_morning` | 07:30 | Time of the morning brief (what to do today); blank = off |
+| `briefing_evening` | 18:00 | Time of the evening recap (done today, left over, tomorrow); blank = off |
+| `briefing_days` | mon–fri | Days both run |
+| `briefing_allowed_tools` | [`Bash(sec *)`] | Tools a scheduled run may use (`--allowedTools`); add connector read tools to include mail/calendar |
+
+Nothing runs until `sec schedule install` (re-run it after changes; `sec schedule remove` stops
+them). macOS uses launchd agents, Linux crontab. Entries may not contain quotes, `$`, `%`, `\` or
+other shell characters.
 
 ## Other
 | Key | Default | Meaning |

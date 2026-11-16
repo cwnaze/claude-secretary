@@ -38,6 +38,8 @@ export function defaultSettings() {
     calendar_public_url: '',
     calendar_publish_command: DEFAULT_PUBLISH_COMMAND,
     calendar_feeds: [],
+    calendar_apple: 'off',
+    calendar_apple_names: [],
     all_day_is_busy: false,
     email_backend: 'connector',
     messaging_backend: 'none',
@@ -49,6 +51,10 @@ export function defaultSettings() {
     keep_in_touch_days: 90,
     contacts_from_email: 'auto',
     my_emails: [],
+    briefing_morning: '07:30',
+    briefing_evening: '18:00',
+    briefing_days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+    briefing_allowed_tools: ['Bash(sec *)'],
   };
 }
 
@@ -151,7 +157,17 @@ Each outbound action is one of:
   \`calendar_publish_command\` to upload it (default: Cloudflare R2 via wrangler).
   Placeholders: \`{file}\`, \`{bucket}\`, \`{key}\`.
 - **calendar_backend: connector** — Claude uses a connected calendar tool (Google, Outlook).
-- **calendar_feeds** — extra read-only ICS URLs (e.g. Canvas) counted as busy time.
+- **calendar_feeds** — extra read-only ICS URLs (e.g. Canvas, iCloud public calendar
+  links) counted as busy time. Works on any computer.
+- **calendar_apple: macos** — also read Apple Calendar (Calendar.app) directly on a Mac,
+  limited to \`calendar_apple_names\` if set. Ignored with a warning on other computers.
+
+## Automatic briefings
+\`briefing_morning\` (what to do today) and \`briefing_evening\` (recap and what's left)
+are HH:MM times on \`briefing_days\`; leave one blank to skip it. They take effect when
+you run \`sec schedule install\` (again after changing them). \`briefing_allowed_tools\`
+lists the tools an unattended brief may use; add your email/calendar connector's
+read tools here to include them.
 
 Never put passwords, API keys or account numbers in this note.
 `;

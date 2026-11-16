@@ -11,8 +11,10 @@ import { zonedToUtc, formatLocal } from '../skills/secretary/scripts/lib/tz.mjs'
 import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secretary/scripts/lib/yaml.mjs';
 import { classify, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
-import { leadParagraph } from '../skills/secretary/scripts/lib/dashboard.mjs';
-import { loadConfig } from '../skills/secretary/scripts/lib/config.mjs';
+import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription } from '../skills/secretary/scripts/lib/dashboard.mjs';
+import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/apple.mjs';
+import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
+import { briefingJobs, claudeArgs, cronLine, plist } from '../skills/secretary/scripts/lib/schedule.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
@@ -264,6 +266,33 @@ test('dashboard: briefing lead paragraph skips headings and lists', () => {
   assert.equal(leadParagraph('## Only headings\n- list'), null);
 });
 
+test('dashboard: briefing body, triage buckets, deadlines and event links', () => {
+  assert.equal(briefingRest('# Thursday\n\nTwo things today.\n\n## Top priorities\n1. a'), '## Top priorities\n1. a');
+  assert.equal(briefingRest('# Thursday\n\n## Top priorities\n1. a'), '## Top priorities\n1. a', 'no lead: body kept whole');
+
+  const buckets = triageBuckets([
+    '# Triage', '', 'Three need you.', '',
+    '## 🔴 Urgent (1)', '| Sender | Subject | Summary | Action |', '|---|---|---|---|', '| **[[Jane Doe|Jane]]** | Q3 plan | Sign-off by Fri | Drafted |', '',
+    '## ✉️ Reply', '- Landlord: lease renewal', '- Sam: lunch?', '',
+    '## 🗑️ Archive', '14 newsletters and promos.', '', '## Notes', '- not a bucket',
+  ].join('\n'));
+  assert.deepEqual(buckets.map((b) => [b.name, b.count]), [['Urgent', 1], ['Reply', 2], ['Archive', 14]]);
+  assert.deepEqual(buckets[0].items[0], { from: 'Jane', subject: 'Q3 plan', summary: 'Sign-off by Fri' });
+
+  // Canvas: all-day assignment = due 11:59 pm; zero-length timed event = due at that time
+  assert.equal(deadlineOf({ uid: 'event-assignment-1', allDay: true, start: '2026-11-12', end: '2026-11-13' }), '2026-11-12T23:59');
+  assert.equal(deadlineOf({ uid: 'event-assignment-2', allDay: false, start: '2026-11-12T15:00', end: '2026-11-12T15:00' }), '2026-11-12T15:00');
+  assert.equal(deadlineOf({ uid: 'x', allDay: false, start: '2026-11-12T09:00', end: '2026-11-12T09:00' }), '2026-11-12T09:00');
+  assert.equal(deadlineOf({ uid: 'holiday', allDay: true, start: '2026-11-26', end: '2026-11-27' }), null);
+  assert.equal(deadlineOf({ uid: 'x', allDay: false, start: '2026-11-12T09:00', end: '2026-11-12T10:00' }), null);
+
+  assert.deepEqual(eventLinks({ url: 'https://canvas.example/cal#a1', description: 'Join: https://ufl.zoom.us/j/123 now' }), { link: 'https://canvas.example/cal#a1', join: 'https://ufl.zoom.us/j/123' });
+  assert.deepEqual(eventLinks({ location: 'https://meet.google.com/abc-defg-hij' }), { link: undefined, join: 'https://meet.google.com/abc-defg-hij' });
+  assert.deepEqual(eventLinks({ url: 'javascript:alert(1)', location: 'Room 101' }), { link: undefined, join: undefined });
+  assert.equal(cleanDescription('------\nUnit 3\n------\n\n\n\nRead ch. 4'), 'Unit 3\n\nRead ch. 4');
+  assert.equal(cleanDescription(''), undefined);
+});
+
 test('dashboard server: read-only API, localhost only, no path escapes', async () => {
   const { home, run } = sandbox();
   assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${path.join(home, 'cal.ics')}`).code, 0);
@@ -271,6 +300,13 @@ test('dashboard server: read-only API, localhost only, no path escapes', async (
   run('note', 'new', '--type', 'draft', '--title', 'Old one', '--field', 'status=sent');
   run('note', 'new', '--type', 'briefing', '--title', 'Briefing 2026-11-10', '--body', '## Today\n\nYour afternoon is open.');
   run('log', '--action', 'send_email', '--target', 'mcp__x__send_email', '--summary', 'blocked by guard', '--status', 'blocked');
+  run('note', 'new', '--type', 'triage', '--title', 'Triage 2026-11-10T0815', '--body', '## 🔴 Urgent\n| From | Subject | Summary |\n|---|---|---|\n| Jane | Q3 | Sign-off |');
+  run('note', 'new', '--type', 'meeting', '--title', '2026-11-10 Standup', '--field', 'event_uid=standup-1', '--field', 'status=prep');
+  run('note', 'new', '--type', 'followup', '--title', 'Send notes to Sam', '--field', 'source=[[2026-11-10 Standup]]', '--field', 'due=2026-11-11');
+  fs.writeFileSync(path.join(home, 'cal.ics'), ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:event-assignment-9', 'DTSTART;VALUE=DATE:20261110', 'SUMMARY:HW7 [PHY2048]', 'URL;VALUE=URI:https://canvas.example/cal', 'DESCRIPTION:------\\nDo problems 1-5', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:standup-1', 'DTSTART;TZID=America/New_York:20261110T093000', 'DTEND;TZID=America/New_York:20261110T094500', 'SUMMARY:Standup', 'LOCATION:https://acme.zoom.us/j/42', 'END:VEVENT',
+    'END:VCALENDAR', ''].join('\r\n'));
   const ui = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-'));
   fs.writeFileSync(path.join(ui, 'index.html'), 'home'); fs.writeFileSync(path.join(ui, 'inbox.html'), 'inbox'); fs.writeFileSync(path.join(ui, '404.html'), 'missing');
   fs.writeFileSync(path.join(home, 'secret.txt'), 'nope');
@@ -296,6 +332,14 @@ test('dashboard server: read-only API, localhost only, no path escapes', async (
     assert.equal(d.briefing.summary, 'Your afternoon is open.');
     assert.equal(d.permissions.send_email, 'off');
     assert.ok(Array.isArray(d.events));
+    const hw = d.events.find((e) => e.uid === 'event-assignment-9');
+    assert.equal(hw.deadline, true); assert.equal(hw.due, '2026-11-10T23:59'); assert.equal(hw.busy, false);
+    assert.equal(hw.link, 'https://canvas.example/cal'); assert.equal(hw.description, 'Do problems 1-5');
+    const standup = d.events.find((e) => e.uid === 'standup-1');
+    assert.equal(standup.join, 'https://acme.zoom.us/j/42');
+    assert.equal(standup.meeting.title, '2026-11-10 Standup');
+    assert.deepEqual(standup.tasks.map((x) => x.title), ['Send notes to Sam']);
+    assert.deepEqual(d.triage.buckets, [{ name: 'Urgent', count: 1, items: [{ from: 'Jane', subject: 'Q3', summary: 'Sign-off' }] }]);
     assert.ok(isLocalHost('localhost:7410') && isLocalHost('127.0.0.1') && !isLocalHost('localhost.evil.com'));
   } finally { server.close(); }
 });
@@ -393,6 +437,60 @@ test('dashboard server: contacts list links follow-ups and meetings to people', 
     assert.equal(d.people[0].overdue_days, null);
   } finally { server.close(); }
 });
+test('schedule: jobs, claude args and job files come from settings', () => {
+  const st = { ...defaultSettings(), briefing_evening: '', briefing_days: ['Mon', 'sun', 'mon'] };
+  const jobs = briefingJobs(st);
+  assert.deepEqual(jobs, [{ kind: 'morning', time: '07:30', hour: 7, minute: 30, weekdays: [0, 1] }]);
+  assert.equal(briefingJobs({ ...st, briefing_days: [] }).length, 0);
+  assert.deepEqual(claudeArgs('evening', st), ['-p', '/secretary:briefing evening scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)']);
+  assert.throws(() => claudeArgs('morning', { ...st, briefing_allowed_tools: ["x'; rm -rf ~; '"] }), /aren't allowed/);
+  const ctx = { claude: '/usr/local/bin/claude', cwd: '/v/Secretary', settings: st };
+  const line = cronLine(jobs[0], ctx);
+  assert.match(line, /^30 7 \* \* 0,1 cd '\/v\/Secretary' && /);
+  assert.match(line, /'-p' '\/secretary:briefing morning scheduled'/);
+  assert.match(line, /# claude-secretary briefing morning$/);
+  assert.throws(() => cronLine(jobs[0], { ...ctx, cwd: "/v/it's" }), /crontab/);
+  const xmlText = plist(jobs[0], { ...ctx, cwd: '/v/A&B' });
+  assert.match(xmlText, /<string>com\.cwnaze\.claude-secretary\.briefing\.morning<\/string>/);
+  assert.match(xmlText, /<string>\/v\/A&amp;B<\/string>/);
+  assert.equal((xmlText.match(/<key>Weekday<\/key>/g) || []).length, 2);
+});
+
+test('CLI: briefing settings, schedule dry run and evening recap', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'briefing_evening=off').code, 0);
+  assert.equal(loadConfigIn(home).settings.briefing_evening, '');
+  let r = run('init', '--non-interactive', '--set', 'briefing_morning=7am');
+  assert.equal(r.code, 1); assert.match(r.err, /briefing_morning must be HH:MM/);
+  r = run('init', '--non-interactive', '--set', 'briefing_days=mon,funday');
+  assert.equal(r.code, 1); assert.match(r.err, /funday/);
+  assert.equal(run('init', '--non-interactive', '--set', "briefing_allowed_tools=Bash(sec *),mcp__x'y").code, 1);
+
+  const show = run('schedule').json;
+  assert.deepEqual(show.wanted.map((j) => j.kind), ['morning']);
+  const env = (sched) => spawnSync(process.execPath, [SEC, 'schedule', 'install', '--dry-run', '--claude', '/usr/local/bin/claude'], { env: { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', SECRETARY_SCHEDULER: sched }, encoding: 'utf8' });
+  const cron = JSON.parse(env('cron').stdout);
+  assert.equal(cron.dry_run, true); assert.equal(cron.lines.length, 1);
+  const ld = JSON.parse(env('launchd').stdout);
+  assert.ok(ld.files[0].file.startsWith(path.join(home, 'Library', 'LaunchAgents')));
+  assert.equal(env('none').status, 1, 'unsupported platforms refuse');
+  assert.ok(!fs.existsSync(path.join(home, 'Library')), 'dry run writes nothing');
+
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: NY }).format(new Date());
+  run('note', 'new', '--type', 'followup', '--title', 'Ship it', '--field', 'status=done', '--field', `completed=${today}`);
+  run('note', 'new', '--type', 'followup', '--title', 'Old', '--field', 'status=done', '--field', 'completed=2020-01-01');
+  run('note', 'new', '--type', 'briefing', '--title', `Briefing ${today}`, '--field', `date=${today}`, '--field', 'kind=morning');
+  run('log', '--action', 'calendar_add', '--target', 'Lunch');
+  const recap = run('briefing-data', '--recap').json.recap;
+  assert.deepEqual(recap.completed.map((x) => x.title), ['Ship it']);
+  assert.deepEqual(recap.created.map((x) => x.title).sort(), ['Old', 'Ship it'], 'briefings are not listed as new work');
+  assert.ok(recap.log.some((x) => x.action === 'calendar_add'));
+  assert.equal(run('briefing-data').json.recap, undefined);
+  assert.equal(run('briefing-data', '--date', 'tomorrow').json.date > today, true);
+  assert.equal(run('find', '--type', 'briefing', '--where', `date=${today}`, '--where', 'kind=morning').json.length, 1);
+});
+
+function loadConfigIn(home) { const prev = process.env.HOME; process.env.HOME = home; try { return loadConfig(); } finally { process.env.HOME = prev; } }
 
 // A temp HOME with a fake `claude` on PATH that logs its arguments, for `claude-secretary uninstall`.
 function uninstallSandbox(...initArgs) {
@@ -490,4 +588,51 @@ test('plugin manifests are consistent', () => {
   assert.ok(st.mode & 0o111, 'bin/sec must be executable');
   const r = spawnSync(path.join(root, 'bin', 'sec'), ['help'], { encoding: 'utf8' });
   assert.equal(r.status, 0);
+});
+
+test('CLI: vaults finds Obsidian vaults in iCloud Drive (macOS and Windows layouts)', () => {
+  const { home, run } = sandbox();
+  const mk = (...p) => fs.mkdirSync(path.join(home, ...p), { recursive: true });
+  mk('Library', 'Mobile Documents', 'iCloud~md~obsidian', 'Documents', 'Notes', '.obsidian');
+  mk('Library', 'Mobile Documents', 'com~apple~CloudDocs', 'School', 'Vault', '.obsidian');
+  mk('Library', 'Mobile Documents', 'com~apple~CloudDocs', 'Photos', 'NotAVault');
+  mk('iCloudDrive', 'iCloud~md~obsidian', 'WinVault', '.obsidian');
+  mk('iCloudDrive', 'Work', '.obsidian');
+  const r = run('vaults');
+  assert.equal(r.code, 0, r.err);
+  const paths = r.json.map((v) => path.relative(home, v.path)).sort();
+  assert.deepEqual(paths, [
+    path.join('Library', 'Mobile Documents', 'com~apple~CloudDocs', 'School', 'Vault'),
+    path.join('Library', 'Mobile Documents', 'iCloud~md~obsidian', 'Documents', 'Notes'),
+    path.join('iCloudDrive', 'Work'),
+    path.join('iCloudDrive', 'iCloud~md~obsidian', 'WinVault'),
+  ].sort());
+  assert.ok(r.json.every((v) => v.icloud));
+  const empty = sandbox().run('vaults');
+  assert.deepEqual(empty.json, [], 'no iCloud folders → nothing found, no error');
+});
+
+test('apple: EventKit rows map to the occurrences() event shape', () => {
+  assert.equal(appleSupported('linux'), false);
+  assert.equal(appleSupported('win32'), false);
+  assert.equal(appleSupported('darwin'), true);
+  const [busy, free, cancelled] = mapAppleEvents([
+    { uid: 'a', summary: 'Lecture', location: 'CAR 0100', calendar: 'Class Times', start: 1794509700, end: 1794512700, allDay: false, availability: 0, status: 1, recurring: true },
+    { uid: 'b', summary: 'Holiday', location: '', calendar: 'US Holidays', start: 1794460000, end: 1794546400, allDay: true, availability: 1, status: 0, recurring: false },
+    { uid: 'c', summary: 'Gone', location: '', calendar: '', start: 1794509700, end: 1794512700, allDay: false, availability: 0, status: 3, recurring: false },
+  ]);
+  assert.deepEqual(busy, { uid: 'a', summary: 'Lecture', location: 'CAR 0100', allDay: false, description: undefined, url: undefined, status: undefined, transparent: false, ours: false, source: 'apple:Class Times', recurring: true, start: 1794509700000, end: 1794512700000 });
+  assert.equal(free.transparent, true);
+  assert.equal(free.location, undefined);
+  assert.equal(cancelled.status, 'CANCELLED');
+  assert.equal(cancelled.source, 'apple:calendar');
+});
+
+test('CLI: calendar_apple setting is validated, names are a list', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'calendar_apple=yes').code, 1);
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'calendar_apple=off', '--set', 'calendar_apple_names=Work, Class Times').code, 0);
+  const s = run('config').json.settings;
+  assert.equal(s.calendar_apple, 'off');
+  assert.deepEqual(s.calendar_apple_names, ['Work', 'Class Times']);
 });
