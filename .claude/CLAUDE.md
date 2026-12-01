@@ -21,7 +21,9 @@ npm pack --dry-run               # check what ships to npm
 
 Try changes against a throwaway vault, never the maintainer's real one:
 `HOME=$(mktemp -d) node skills/secretary/scripts/sec.mjs init --non-interactive --vault ~/V ...`
-(`HOME` isolates `~/.claude-secretary.json` and `~/.cache/claude-secretary`; tests do the same.)
+(`HOME` isolates `~/.claude-secretary.json` and `~/.cache/claude-secretary`; tests do the same.
+On Windows `os.homedir()` reads `USERPROFILE`, not `HOME`, so set both there, or the run uses
+the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 
 ## Layout
 
