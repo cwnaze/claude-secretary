@@ -69,8 +69,11 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   (`--confirmed`) or a `--force` for risky edits. Skills rely on these codes. Don't change them.
 - **Notes**: every note gets `type`, `tags: [<tag_prefix>/<type>]`, `created`. Placement depends on
   `organize_by`: `folders` → `TYPE_FOLDERS[type]` (expenses under `Expenses/YYYY-MM`), `tags` →
-  flat in the root. Queries always go by the `type` property (`findNotes`), never by folder, which
-  is why switching modes is safe. Duplicate titles get ` 2`, ` 3`.
+  flat in the root. A `folder_<type>` setting (vault-relative, see `folderOverrides()`) overrides
+  both. Queries always go by the `type` property (`findNotes`), never by folder, which is why
+  switching modes is safe. The one exception: `findNotes` also walks mapped folders, and a note
+  there with no Secretary type counts as the folder's type (`type_from_folder: true`), so notes
+  from before Secretary are seen. Duplicate titles get ` 2`, ` 3`.
 - **Permissions**: `permission_{send_email,send_invites,contact_people,manage_calendar}` ∈ `off|ask|auto`.
   Defaults off/off/off/ask. Unknown values → `off`. Enforced in three places:
   1. `sec ics add|update|delete|publish` → `gate()` in sec.mjs (exit 3/4).
