@@ -20,10 +20,23 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
 const NY = 'America/New_York';
 
+// os.homedir() reads USERPROFILE on Windows and HOME elsewhere. Set both, or a test run
+// on Windows reads and writes the real ~/.claude-secretary.json. APPDATA is where
+// vault discovery finds Obsidian's own config on Windows.
+const homeEnv = (home) => ({ HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming') });
+function withHome(home, fn) {
+  const env = homeEnv(home);
+  const prev = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  try { return fn(); } finally {
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
 function sandbox() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-test-'));
   const run = (...args) => {
-    const r = spawnSync(process.execPath, [SEC, ...args], { env: { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '' }, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [SEC, ...args], { env: { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '' }, encoding: 'utf8' });
     let json = null; try { json = JSON.parse(r.stdout); } catch { /* not json */ }
     return { code: r.status, out: r.stdout, err: r.stderr, json };
   };
@@ -266,7 +279,7 @@ test('guard: classifies MCP tool calls into gated actions', () => {
 
 test('guard hook: end to end over stdin', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-guard-'));
-  const env = { ...process.env, HOME: home, SECRETARY_CONFIG: '' };
+  const env = { ...process.env, ...homeEnv(home), SECRETARY_CONFIG: '' };
   const GUARD = path.join(here, '..', 'hooks', 'guard.mjs');
   const hook = (payload) => {
     const r = spawnSync(process.execPath, [GUARD], { env, input: JSON.stringify(payload), encoding: 'utf8' });
@@ -336,7 +349,7 @@ test('dashboard server: read-only API, localhost only, no path escapes', async (
   const ui = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-'));
   fs.writeFileSync(path.join(ui, 'index.html'), 'home'); fs.writeFileSync(path.join(ui, 'inbox.html'), 'inbox'); fs.writeFileSync(path.join(ui, '404.html'), 'missing');
   fs.writeFileSync(path.join(home, 'secret.txt'), 'nope');
-  const getConfig = () => { const prev = process.env.HOME; process.env.HOME = home; try { return loadConfig(); } finally { process.env.HOME = prev; } };
+  const getConfig = () => withHome(home, loadConfig);
   const server = createServer({ uiDir: ui, getConfig });
   const port = await listen(server, 0);
   const get = (p, headers = {}) => fetch(`http://127.0.0.1:${port}${p}`, { headers });
@@ -378,11 +391,15 @@ test('schedule: jobs, claude args and job files come from settings', () => {
   assert.deepEqual(claudeArgs('evening', st), ['-p', '/secretary:briefing evening scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)']);
   assert.throws(() => claudeArgs('morning', { ...st, briefing_allowed_tools: ["x'; rm -rf ~; '"] }), /aren't allowed/);
   const ctx = { claude: '/usr/local/bin/claude', cwd: '/v/Secretary', settings: st };
-  const line = cronLine(jobs[0], ctx);
-  assert.match(line, /^30 7 \* \* 0,1 cd '\/v\/Secretary' && /);
-  assert.match(line, /'-p' '\/secretary:briefing morning scheduled'/);
-  assert.match(line, /# claude-secretary briefing morning$/);
-  assert.throws(() => cronLine(jobs[0], { ...ctx, cwd: "/v/it's" }), /crontab/);
+  // cron lines embed the log path under the home folder, which on Windows has \ and : and is
+  // refused. There's no cron on Windows to install into, so those checks run elsewhere only.
+  if (process.platform !== 'win32') {
+    const line = cronLine(jobs[0], ctx);
+    assert.match(line, /^30 7 \* \* 0,1 cd '\/v\/Secretary' && /);
+    assert.match(line, /'-p' '\/secretary:briefing morning scheduled'/);
+    assert.match(line, /# claude-secretary briefing morning$/);
+    assert.throws(() => cronLine(jobs[0], { ...ctx, cwd: "/v/it's" }), /crontab/);
+  }
   const xmlText = plist(jobs[0], { ...ctx, cwd: '/v/A&B' });
   assert.match(xmlText, /<string>com\.cwnaze\.claude-secretary\.briefing\.morning<\/string>/);
   assert.match(xmlText, /<string>\/v\/A&amp;B<\/string>/);
@@ -401,9 +418,11 @@ test('CLI: briefing settings, schedule dry run and evening recap', () => {
 
   const show = run('schedule').json;
   assert.deepEqual(show.wanted.map((j) => j.kind), ['morning']);
-  const env = (sched) => spawnSync(process.execPath, [SEC, 'schedule', 'install', '--dry-run', '--claude', '/usr/local/bin/claude'], { env: { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', SECRETARY_SCHEDULER: sched }, encoding: 'utf8' });
-  const cron = JSON.parse(env('cron').stdout);
-  assert.equal(cron.dry_run, true); assert.equal(cron.lines.length, 1);
+  const env = (sched) => spawnSync(process.execPath, [SEC, 'schedule', 'install', '--dry-run', '--claude', '/usr/local/bin/claude'], { env: { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', SECRETARY_SCHEDULER: sched }, encoding: 'utf8' });
+  if (process.platform !== 'win32') { // see the cron note in the schedule test
+    const cron = JSON.parse(env('cron').stdout);
+    assert.equal(cron.dry_run, true); assert.equal(cron.lines.length, 1);
+  }
   const ld = JSON.parse(env('launchd').stdout);
   assert.ok(ld.files[0].file.startsWith(path.join(home, 'Library', 'LaunchAgents')));
   assert.equal(env('none').status, 1, 'unsupported platforms refuse');
@@ -423,7 +442,7 @@ test('CLI: briefing settings, schedule dry run and evening recap', () => {
   assert.equal(run('find', '--type', 'briefing', '--where', `date=${today}`, '--where', 'kind=morning').json.length, 1);
 });
 
-function loadConfigIn(home) { const prev = process.env.HOME; process.env.HOME = home; try { return loadConfig(); } finally { process.env.HOME = prev; } }
+function loadConfigIn(home) { return withHome(home, loadConfig); }
 
 // A temp HOME with a fake `claude` on PATH that logs its arguments, for `claude-secretary uninstall`.
 function uninstallSandbox(...initArgs) {
@@ -431,7 +450,9 @@ function uninstallSandbox(...initArgs) {
   const bin = path.join(home, 'bin'); fs.mkdirSync(bin);
   const calls = path.join(home, 'calls.log');
   fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\necho "$*" >> "${calls}"\necho 9.9.9\n`, { mode: 0o755 });
-  const env = { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  // On Windows the CLI runs `claude` through cmd.exe, which finds claude.cmd before the real one.
+  fs.writeFileSync(path.join(bin, 'claude.cmd'), `@echo off\r\necho %*>> "${calls}"\r\necho 9.9.9\r\n`);
+  const env = { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   const CLI = path.join(here, '..', 'cli', 'claude-secretary.mjs');
   const cli = (...args) => spawnSync(process.execPath, [CLI, 'uninstall', ...args], { env, encoding: 'utf8', input: '' });
   const sec = (...args) => spawnSync(process.execPath, [SEC, ...args], { env, encoding: 'utf8' });
@@ -517,10 +538,14 @@ test('plugin manifests are consistent', () => {
   assert.ok(!/^(claude|anthropic)/.test(plugin.name), 'reserved prefix');
   const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
   assert.equal(hooks.hooks.PreToolUse[0].matcher, 'mcp__.*');
-  const st = fs.statSync(path.join(root, 'bin', 'sec'));
-  assert.ok(st.mode & 0o111, 'bin/sec must be executable');
-  const r = spawnSync(path.join(root, 'bin', 'sec'), ['help'], { encoding: 'utf8' });
-  assert.equal(r.status, 0);
+  // Windows has no exec bit and can't run a shebang script directly; Claude Code runs it
+  // there through Git Bash's sh, so do the same, and skip if sh isn't installed.
+  const win = process.platform === 'win32';
+  if (!win) assert.ok(fs.statSync(path.join(root, 'bin', 'sec')).mode & 0o111, 'bin/sec must be executable');
+  const r = win
+    ? spawnSync('sh', [path.join(root, 'bin', 'sec'), 'help'], { encoding: 'utf8' })
+    : spawnSync(path.join(root, 'bin', 'sec'), ['help'], { encoding: 'utf8' });
+  if (!(win && r.error?.code === 'ENOENT')) assert.equal(r.status, 0, r.stderr);
 });
 
 test('CLI: vaults finds Obsidian vaults in iCloud Drive (macOS and Windows layouts)', () => {
