@@ -26,6 +26,7 @@ Set any key non-interactively with `sec init --non-interactive --set key=value`
 |---|---|---|
 | `organize_by` | folders | `folders` (sub-folders per type) or `tags` (flat, grouped by tag) |
 | `tag_prefix` | secretary | Notes get tags `<prefix>/<type>` |
+| `folder_<type>` | (unset) | Optional, e.g. `folder_person: 04 People`. A folder the vault already has, relative to its top, used for that note type instead of Secretary's own (in both `organize_by` modes). Notes already there count as that type even without a `type` property (`sec find` marks them `type_from_folder: true`), so Secretary sees them and doesn't make duplicates. Types: briefing, triage, draft, meeting, followup, person, expense, invoice, budget, note |
 
 ## Calendar
 | Key | Default | Meaning |

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Use the vault's own folders (#27): an optional `folder_<type>` setting (e.g. `folder_person: 04 People`, relative to the vault) files that note type there instead of in Secretary's folder. `sec find` also searches mapped folders, and a note there without a Secretary `type` counts as the folder's type (`type_from_folder: true`), so existing people and meetings are seen and not duplicated. `init` validates the paths (inside the vault, a real note type), skips making an empty twin folder, and `sec check` reports mapped folders that don't exist. `uninstall --remove-vault` still deletes only the Secretary folder, so mapped folders outside it are kept.
 - Setup finds Obsidian vaults in iCloud Drive automatically: Obsidian's iCloud folder and any vault elsewhere in iCloud Drive, on macOS and with iCloud for Windows. `sec vaults` now returns `[{path, icloud}]`.
 - Apple Calendar: on macOS, `calendar_apple: macos` reads Calendar.app through EventKit (via `osascript`, no dependencies) as busy time in `ics list`, `ics free`, briefings and the dashboard; `calendar_apple_names` limits which calendars. New `sec apple status|access|calendars`; `sec check` reports access. On other systems, iCloud calendars are added as public `webcal://` feeds.
 - `ics list` / `ics free` no longer fail when the local calendar file is missing but feeds or Apple Calendar are configured; they warn and show the other calendars.
