@@ -57,9 +57,12 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
 
 ## How it fits together
 
-- **State**: `~/.claude-secretary.json` (or `$SECRETARY_CONFIG`) holds only `{vault, root}`.
-  Everything else is frontmatter in `<vault>/<root>/Settings.md` (default root `Secretary`).
-  `loadConfig()` = `defaultSettings()` overlaid with Settings.md frontmatter.
+- **State**: `~/.claude-secretary.json` (or `$SECRETARY_CONFIG`, mode 600) holds `{vault, root}`
+  plus the machine-only settings in `MACHINE_ONLY` (`calendar_feeds`: feed links often carry a
+  private token, and the vault syncs). Everything else is frontmatter in
+  `<vault>/<root>/Settings.md` (default root `Secretary`). `loadConfig()` = `defaultSettings()`
+  overlaid with Settings.md frontmatter, then with the pointer's machine-only keys. A Settings.md
+  that still holds feeds is read but flagged by `sec check`; `sec init` moves them out.
 - **Skills** never touch the vault directly; they call `sec` (`sec note new|set|append`,
   `sec find`, views, `sec ics ...`). Skill bodies say: use `sec`, else
   `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"`. Each skill has

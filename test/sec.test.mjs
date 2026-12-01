@@ -594,3 +594,31 @@ test('CLI: calendar_apple setting is validated, names are a list', () => {
   assert.equal(s.calendar_apple, 'off');
   assert.deepEqual(s.calendar_apple_names, ['Work', 'Class Times']);
 });
+
+test('feeds: kept in the pointer file, never in the synced Settings.md (#28)', () => {
+  const { home, run } = sandbox();
+  const secret = 'https://gist.githubusercontent.com/u/0123456789abcdef0123456789abcdef/raw/cal.ics';
+  const vault = path.join(home, 'V');
+  const pointer = path.join(home, '.claude-secretary.json');
+  const settingsFile = path.join(vault, 'Secretary', 'Settings.md');
+  assert.equal(run('init', '--non-interactive', '--vault', vault, '--set', `calendar_feeds=${secret}`).code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [secret]);
+  assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('gist.githubusercontent'), 'no feed URL in the vault');
+  assert.equal(loadConfigIn(home).settings.calendar_feeds[0], secret);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(pointer).mode & 0o777, 0o600);
+
+  // Re-running init keeps the feeds without being given them again.
+  assert.equal(run('init', '--non-interactive', '--set', 'timezone=America/Chicago').code, 0);
+  assert.deepEqual(loadConfigIn(home).settings.calendar_feeds, [secret]);
+
+  // A Settings.md from before the move still works, is flagged, and init moves it out.
+  const legacy = 'webcal://p01-caldav.icloud.com/published/2/legacysecret';
+  fs.writeFileSync(pointer, JSON.stringify({ vault, root: 'Secretary' }));
+  fs.writeFileSync(settingsFile, setNoteFields(fs.readFileSync(settingsFile, 'utf8'), { calendar_feeds: [legacy] }));
+  assert.deepEqual(loadConfigIn(home).settings.calendar_feeds, [legacy]);
+  assert.ok(run('check').json.problems.some((p) => /calendar_feeds is in Settings\.md/.test(p)));
+  assert.equal(run('init', '--non-interactive').code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [legacy]);
+  assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('legacysecret'));
+  assert.ok(!run('check').json.problems.some((p) => /calendar_feeds/.test(p)));
+});

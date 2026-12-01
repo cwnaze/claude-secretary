@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Feed URLs stay out of the vault (#28): `calendar_feeds` is stored in the machine-local pointer file `~/.claude-secretary.json` (mode 600, re-applied on every write) instead of the synced `Settings.md`, since feed links often carry a private token. A Settings.md that still has feeds keeps working; `sec check` flags it and re-running `sec init` moves them. Each computer sharing a vault now sets its own feeds.
 - Setup finds Obsidian vaults in iCloud Drive automatically: Obsidian's iCloud folder and any vault elsewhere in iCloud Drive, on macOS and with iCloud for Windows. `sec vaults` now returns `[{path, icloud}]`.
 - Apple Calendar: on macOS, `calendar_apple: macos` reads Calendar.app through EventKit (via `osascript`, no dependencies) as busy time in `ics list`, `ics free`, briefings and the dashboard; `calendar_apple_names` limits which calendars. New `sec apple status|access|calendars`; `sec check` reports access. On other systems, iCloud calendars are added as public `webcal://` feeds.
 - `ics list` / `ics free` no longer fail when the local calendar file is missing but feeds or Apple Calendar are configured; they warn and show the other calendars.

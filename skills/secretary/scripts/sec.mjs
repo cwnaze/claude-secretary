@@ -195,6 +195,9 @@ async function main() {
       const res = { vault: cfg.vault, settings: cfg.settingsFound ? 'ok' : 'MISSING — run init', problems: [], ok: [] };
       try { fs.accessSync(cfg.vault, fs.constants.W_OK); res.ok.push('vault is writable'); } catch { res.problems.push(`vault not writable: ${cfg.vault}`); }
       if (cfg.settingsFound) { try { ensureLayout(cfg); res.ok.push('folder layout present'); } catch (e) { res.problems.push(`layout: ${e.message}`); } }
+      for (const k of cfg.machineOnlyInVault || []) {
+        res.problems.push(`${k} is in Settings.md, which syncs with your vault, and its links often contain private keys. Run \`sec init --non-interactive\` to move it to ${pointerPath()} (this computer only). If the vault is in git, the old links stay in its history, so replace any secret ones.`);
+      }
       res.permissions = Object.fromEntries(ACTIONS.map((a) => [a, permission(s, a)]));
       res.organize_by = s.organize_by;
       res.calendar_backend = s.calendar_backend;
