@@ -55,6 +55,9 @@ export function defaultSettings() {
     briefing_evening: '18:00',
     briefing_days: ['mon', 'tue', 'wed', 'thu', 'fri'],
     briefing_allowed_tools: ['Bash(sec *)'],
+    time_tracking: true,
+    time_group_by: 'summary',
+    time_min_samples: 3,
   };
 }
 
@@ -189,6 +192,15 @@ are HH:MM times on \`briefing_days\`; leave one blank to skip it. They take effe
 you run \`sec schedule install\` (again after changing them). \`briefing_allowed_tools\`
 lists the tools an unattended brief may use; add your email/calendar connector's
 read tools here to include them.
+
+## Time tracking
+With **time_tracking: true**, the dashboard shows Start and Finish on the block you're in, and
+\`sec time start|finish\` log the same. Each day's times go in a Time log note. Claude compares
+them with what was planned to size new blocks (\`sec time estimate\`); it never moves existing events.
+- **time_group_by** — which blocks count as the same kind of task: **summary** (the title without
+  numbers, so "Homework 4" and "Homework 5" match), **prefix** (the part before ":" or " - "),
+  **code** (a course-style code like PHY2048), or **tag** (a #tag in the title).
+- **time_min_samples** — finished blocks of a kind needed before estimates change anything.
 
 Never put passwords, API keys or account numbers in this note.
 `;

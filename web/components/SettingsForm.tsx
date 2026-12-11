@@ -73,6 +73,19 @@ const BRIEFINGS: Field[] = [
   { key: 'briefing_days', label: 'On these days', kind: 'days' },
 ];
 
+const TIME: Field[] = [
+  { key: 'time_tracking', label: 'Track start and finish', hint: 'Shows Start and Finish on the block you are in, and logs the times in your vault.', kind: 'bool' },
+  {
+    key: 'time_group_by', label: 'Group tasks by', kind: 'choice', options: [
+      { value: 'summary', label: 'Title', hint: 'The title without numbers: Homework 4 and Homework 5 count as one kind.' },
+      { value: 'prefix', label: 'Prefix', hint: 'The part before a colon or dash: Lecture 12: Entropy counts as Lecture.' },
+      { value: 'code', label: 'Course code', hint: 'A code like PHY2048 in the title. Titles without one fall back to Title.' },
+      { value: 'tag', label: 'Tag', hint: 'A #tag in the title. Titles without one fall back to Title.' },
+    ],
+  },
+  { key: 'time_min_samples', label: 'Estimate after', hint: 'Finished blocks of a kind needed before Claude sizes new ones from them.', kind: 'number', unit: 'blocks' },
+];
+
 const CONNECTOR: Option[] = [{ value: 'connector', label: 'Connected' }, { value: 'none', label: 'None' }];
 const CONNECTIONS: Field[] = [
   { key: 'email_backend', label: 'Email', hint: 'An email connector set up in Claude, such as Gmail.', kind: 'choice', options: CONNECTOR },
@@ -91,7 +104,7 @@ const VAULT: Field[] = [
   { key: 'keep_in_touch_days', label: 'Keep in touch every', hint: 'Suggested cadence when adding a person.', kind: 'number', unit: 'days' },
 ];
 
-const ALL_FIELDS = [...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...CONNECTIONS, ...VAULT];
+const ALL_FIELDS = [...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...TIME, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 LABEL.calendar_feeds = 'Other calendars';
 
@@ -276,6 +289,8 @@ export function SettingsForm() {
               <ul className={s.tools}>{view.read_only.briefing_allowed_tools.map((t) => <li key={t}><code className={s.code}>{t}</code></li>)}</ul>
             </ReadOnly>
           </Section>
+
+          <Section title="Time tracking" aside="Used to size new blocks">{rows(TIME)}</Section>
 
           <Section title="Connections" aside="Connected inside Claude, not here">{rows(CONNECTIONS)}</Section>
           <Section title="Vault and money">{rows(VAULT)}</Section>

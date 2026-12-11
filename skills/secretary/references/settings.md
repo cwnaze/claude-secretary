@@ -80,6 +80,15 @@ Nothing runs until `sec schedule install` (re-run it after changes; `sec schedul
 them). macOS uses launchd agents, Linux crontab. Entries may not contain quotes, `$`, `%`, `\` or
 other shell characters.
 
+## Time tracking
+| Key | Default | Meaning |
+|---|---|---|
+| `time_tracking` | true | Log start/finish times of calendar blocks (dashboard Start/Finish buttons, `sec time start` / `finish`) to a Time log note per day. `false` hides the buttons, refuses new records and leaves estimates at the planned length |
+| `time_group_by` | summary | Which blocks count as the same kind of task for estimates. `summary`: the title without numbers, dates and punctuation ("Homework 4" = "Homework 5"). `prefix`: the part before the first `:`, ` - `, `\|` or `(` ("Lecture 12: Entropy" → "lecture"). `code`: the first course-style code (`PHY2048`, `EEL 3701`). `tag`: the first `#tag` or leading `[tag]`. Titles a mode can't read fall back to `summary` |
+| `time_min_samples` | 3 | Finished blocks of a kind needed before `sec time estimate` / `ics free --for` change a length; with fewer, the plan (or `default_meeting_min`) is used |
+
+Estimates only suggest lengths for new blocks; nothing rewrites existing events.
+
 ## Other
 | Key | Default | Meaning |
 |---|---|---|

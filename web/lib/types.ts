@@ -21,6 +21,16 @@ export interface CalEvent {
   description?: string;
   meeting?: { path: string; title: string; status?: string };
   tasks?: { path: string; title: string; kind: string; due: string | null }[];
+  typical_min?: number; // how long blocks like this usually take (time log), once there's enough history
+  typical_samples?: number;
+}
+
+// Start/finish times from the time log (timelog.mjs). `block` is the event's local start.
+export interface TimeSession { summary: string; uid?: string; block?: string; start: string; planned_min: number | null }
+export interface Timelog {
+  enabled: boolean;
+  open: (TimeSession & { elapsed_min: number })[];
+  done: (TimeSession & { finish: string; actual_min: number })[];
 }
 
 export interface Draft { path: string; title: string; to?: string; subject?: string; channel: string; created?: string }
@@ -44,6 +54,7 @@ export interface HomeData {
   calendar_backend: 'remote-ics' | 'connector';
   events: CalEvent[];
   calendar_warnings: string[];
+  timelog: Timelog;
   briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null } | null;
   triage: {
     title: string; date: string; created: string | null; path: string; summary: string | null;

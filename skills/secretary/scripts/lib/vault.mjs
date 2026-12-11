@@ -16,6 +16,7 @@ export const TYPE_FOLDERS = {
   expense: 'Expenses', // + /YYYY-MM
   invoice: 'Expenses/Invoices',
   budget: 'Expenses',
+  timelog: 'Time log',
   note: 'Notes',
 };
 export const TYPES = Object.keys(TYPE_FOLDERS);
