@@ -31,7 +31,7 @@ the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 .claude-plugin/plugin.json       plugin manifest (name MUST stay "secretary", see Invariants)
 .claude-plugin/marketplace.json  marketplace "cwnaze", one plugin, source "./" (repo root)
 bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs; on Claude's PATH while the plugin is enabled
-hooks/hooks.json                 PreToolUse hook on matcher "mcp__.*" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
+hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
 cli/claude-secretary.mjs         npm bin: init | install | config | check | uninstall (shells out to `claude plugin ...`)
 skills/<name>/SKILL.md           9 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses
@@ -48,10 +48,11 @@ skills/secretary/scripts/lib/
   email.mjs     API_BACKENDS registry for `sec email` (resend today); add providers here
   resend.mjs    Resend client (global fetch): send / listReceived / getReceived, key lookup (env > pointer), redactKey/scrub
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
+  people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
   schedule.mjs  automatic briefings: launchd plists / crontab lines running `claude -p "/secretary:briefing <kind> scheduled"`
-  dashboard.mjs homeData() for GET /api/home: events, briefing lead, drafts, blocked log rows, follow-ups, spend
+  dashboard.mjs homeData() for GET /api/home (events, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts
   server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings (localhost Origin + JSON), serves ui/ + /api/*
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
@@ -87,6 +88,11 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   1. `sec ics add|update|delete|publish` and `sec email send` → `gate()` in sec.mjs (exit 3/4).
   2. `hooks/guard.mjs` on every MCP tool call: deny (off), Claude Code approval prompt (ask),
      no output (auto / unclassified / secretary not set up). Unreadable config → deny gated calls.
+     It also runs on `Bash`: `classifyBash()` in `lib/guard.mjs` finds gated `sec` commands
+     (`email send`, `ics add|update|delete|publish`; never reads, `--dry-run` or `--help`) and
+     applies the same decisions. Under `ask` it prompts only when sec would act (`--confirmed`,
+     or `ics publish`), since sec exits 4 otherwise. This matters because skills pre-allow
+     `Bash(sec *)`, so without it a model could add `--confirmed` by itself.
   3. Skill instructions (`sec can <action>` before acting) for anything the hook can't see.
 - **Calendar**: `calendar_backend` is `remote-ics` (local master `.ics` → `calendar_publish_command`,
   default `npx --yes wrangler r2 object put "{bucket}/{key}" ... --remote`) or `connector`
@@ -183,7 +189,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 ```bash
 H=$(mktemp -d); export HOME=$H
 claude plugin marketplace add ./ && claude plugin install secretary@cwnaze
-claude plugin details secretary          # 9 skills, 1 PreToolUse hook, token cost
+claude plugin details secretary          # 9 skills, 2 PreToolUse hooks (mcp__.*, Bash), token cost
 node skills/secretary/scripts/sec.mjs init --non-interactive --vault "$H/V"
 echo '{"tool_name":"mcp__claude_ai_Gmail__send_email","tool_input":{}}' | node hooks/guard.mjs   # → deny
 ```

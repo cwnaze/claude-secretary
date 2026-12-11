@@ -41,7 +41,7 @@ export function followupsDue(cfg, days, today = todayIn(cfg.settings.timezone)) 
   return { today, horizon, due, waiting_on_others: items.filter((n) => n.kind === 'waiting_on').length, undated_open: undated };
 }
 
-function nextBirthday(b, today) {
+export function nextBirthday(b, today) {
   const m = String(b).match(/(\d{2})-(\d{2})$/);
   if (!m) return null;
   const y = +today.slice(0, 4);

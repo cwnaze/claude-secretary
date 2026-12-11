@@ -109,3 +109,5 @@ other shell characters.
 |---|---|---|
 | `currency` | USD | Default currency for expenses |
 | `keep_in_touch_days` | 90 | Suggested cadence when adding a person |
+| `contacts_from_email` | auto | `auto`: people the user emails with become person notes and get `last_contact` refreshed, without asking. `suggest`: refresh existing people, ask before creating. `off`: never. Automated and shared-inbox addresses are always skipped. |
+| `my_emails` | [] | The user's own addresses; never turned into contacts |

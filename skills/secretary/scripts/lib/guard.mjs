@@ -76,3 +76,108 @@ export function decide(action, level) {
     permissionDecisionReason: `Secretary plugin blocked this: Claude is not allowed to ${LABEL[action]} on your behalf (${why}). Draft it instead and tell the user where the draft is; do not retry with another tool. To change this, edit permission_${action} in Secretary/Settings.md or run /secretary:setup.`,
   };
 }
+
+// ---------- Bash: the secretary's own `sec` commands ----------
+// Skills pre-allow Bash(sec *), so without this the only gate on `sec email send` and
+// `sec ics` writes is sec's own exit code, and a model can add --confirmed by itself.
+// This finds those commands in a Bash command line (leading VAR=x assignments,
+// `node …/sec.mjs`, && / || / ; / | chains, subshells, `sh -c "…"`), ignoring quoted text
+// and heredoc bodies so a note that merely mentions a command isn't caught.
+// Read commands and --dry-run / --help are never classified.
+
+// Splits a command line into simple commands (arrays of words). Quotes are honoured;
+// heredoc bodies are dropped. Best effort, never throws on odd input.
+export function shellCommands(src) {
+  const text = String(src ?? '');
+  const cmds = []; cmds.nested = []; let words = []; let w = null; const heredocs = [];
+  const endWord = () => { if (w !== null) { words.push(w); w = null; } };
+  const endCmd = () => { endWord(); if (words.length) cmds.push(words); words = []; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\n') {
+      endCmd();
+      // skip heredoc bodies that start after this line
+      while (heredocs.length) {
+        const { tag, strip } = heredocs.shift();
+        let j = i + 1;
+        while (j <= text.length) {
+          const nl = text.indexOf('\n', j); const end = nl === -1 ? text.length : nl;
+          const line = text.slice(j, end);
+          j = end + 1;
+          if ((strip ? line.replace(/^\t+/, '') : line) === tag) break;
+        }
+        i = j - 1;
+      }
+      continue;
+    }
+    if (c === "'") { const e = text.indexOf("'", i + 1); w = (w ?? '') + text.slice(i + 1, e === -1 ? text.length : e); i = e === -1 ? text.length : e; continue; }
+    if (c === '"') {
+      let j = i + 1; let s = '';
+      while (j < text.length && text[j] !== '"') { if (text[j] === '\\' && j + 1 < text.length) { s += text[j + 1]; j += 2; } else s += text[j++]; }
+      // command substitution still runs inside double quotes
+      for (const m of s.matchAll(/\$\(([^)]*)\)?|`([^`]*)`?/g)) cmds.nested.push(m[1] ?? m[2] ?? '');
+      w = (w ?? '') + s; i = j; continue;
+    }
+    if (c === '\\' && i + 1 < text.length) { w = (w ?? '') + text[i + 1]; i++; continue; }
+    if (c === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
+      const m = text.slice(i).match(/^<<(-?)\s*(['"]?)([A-Za-z0-9_]+)\2/);
+      if (m) { endWord(); heredocs.push({ tag: m[3], strip: m[1] === '-' }); i += m[0].length - 1; continue; }
+    }
+    if (/[;&|()`]/.test(c) || (c === '$' && text[i + 1] === '(')) { endCmd(); if (c === '$') i++; continue; }
+    if (/\s/.test(c)) { endWord(); continue; }
+    w = (w ?? '') + c;
+  }
+  endCmd();
+  return cmds;
+}
+
+const WRAPPERS = new Set(['env', 'command', 'exec', 'time', 'nohup', 'nice', 'builtin']);
+const base = (p) => String(p).split(/[\\/]/).pop();
+
+// sec's arguments if this simple command runs sec, else null.
+function secArgs(words, depth) {
+  let i = 0;
+  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || WRAPPERS.has(words[i]) || (words[i].startsWith('-') && i > 0 && WRAPPERS.has(words[i - 1])))) i++;
+  const prog = words[i];
+  if (prog === undefined) return null;
+  const b = base(prog);
+  if (['sh', 'bash', 'zsh', 'dash'].includes(b)) {
+    const k = words.indexOf('-c', i + 1);
+    return k !== -1 && words[k + 1] !== undefined && depth < 3 ? { nested: words[k + 1] } : null;
+  }
+  if (b === 'sec' || b === 'sec.mjs') return words.slice(i + 1);
+  if (b === 'node' || b === 'node.exe') {
+    let j = i + 1;
+    while (j < words.length && words[j].startsWith('-')) j++;
+    return words[j] !== undefined && base(words[j]) === 'sec.mjs' ? words.slice(j + 1) : null;
+  }
+  return null;
+}
+
+// A sec invocation → { action, confirmed } or null. `confirmed` says whether sec would act
+// under "ask" (it refuses with exit 4 otherwise, so the hook needn't prompt for those).
+export function classifySecArgs(args) {
+  const pos = []; const flags = new Set();
+  for (const a of args) if (a.startsWith('--')) flags.add(a.slice(2).split('=')[0]); else pos.push(a);
+  if (flags.has('help') || flags.has('dry-run')) return null;
+  const [cmd, sub] = pos;
+  if (cmd === 'email' && sub === 'send') return { action: 'send_email', confirmed: flags.has('confirmed') };
+  if (cmd === 'ics' && ['add', 'update', 'delete'].includes(sub)) return { action: 'manage_calendar', confirmed: flags.has('confirmed') };
+  if (cmd === 'ics' && sub === 'publish') return { action: 'manage_calendar', confirmed: true }; // sec only refuses publish when off
+  return null;
+}
+
+// Every gated sec command in a Bash command line.
+export function classifyBash(command, depth = 0) {
+  const found = [];
+  const cmds = shellCommands(command);
+  if (depth < 3) for (const inner of cmds.nested) found.push(...classifyBash(inner, depth + 1));
+  for (const words of cmds) {
+    const r = secArgs(words, depth);
+    if (!r) continue;
+    if (r.nested !== undefined) { found.push(...classifyBash(r.nested, depth + 1)); continue; }
+    const c = classifySecArgs(r);
+    if (c) found.push(c);
+  }
+  return found;
+}

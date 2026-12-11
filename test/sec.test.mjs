@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { parseCalendar, occurrences, addEvent, rewriteEvent, freeSlots } from '../skills/secretary/scripts/lib/ics.mjs';
 import { zonedToUtc, formatLocal } from '../skills/secretary/scripts/lib/tz.mjs';
 import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secretary/scripts/lib/yaml.mjs';
-import { classify, decide } from '../skills/secretary/scripts/lib/guard.mjs';
+import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
 import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription } from '../skills/secretary/scripts/lib/dashboard.mjs';
 import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/apple.mjs';
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
-import { createResend, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
+import { createResend, apiBase, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
 import { briefingJobs, claudeArgs, cronLine, plist } from '../skills/secretary/scripts/lib/schedule.mjs';
 
@@ -279,6 +279,50 @@ test('guard: classifies MCP tool calls into gated actions', () => {
   assert.equal(decide('send_email', null).permissionDecision, 'deny');
 });
 
+test('guard: classifies gated sec commands inside Bash command lines', () => {
+  const S = 'send_email'; const C = 'manage_calendar';
+  const cases = [
+    // positives
+    ['sec email send --to a@b.co --subject x --text y', [[S, false]]],
+    ['sec email send --to a@b.co --subject x --text y --confirmed', [[S, true]]],
+    ['node "/Users/x/.claude/plugins/cache/secretary/skills/secretary/scripts/sec.mjs" email send --confirmed --to a@b.co', [[S, true]]],
+    ['RESEND_API_KEY=re_x FOO="a b" sec email send --to a@b.co', [[S, false]]],
+    ['cd /tmp && sec ics list && sec ics add --summary X --start now --duration 30 --confirmed', [[C, true]]],
+    ['sec ics list; sec ics delete abc', [[C, false]]],
+    ['sec ics update abc --summary Y --confirmed --force || true', [[C, true]]],
+    ['sec ics publish', [[C, true]]],
+    ['/opt/plugin/bin/sec email send --to a@b.co --stdin <<\'EOF\'\nHello\nEOF', [[S, false]]],
+    ['bash -c "sec email send --to a@b.co --confirmed"', [[S, true]]],
+    ['echo "$(sec ics delete abc --confirmed)"', [[C, true]]],
+    ['env -i nohup sec email send --to a@b.co', [[S, false]]],
+    ['(sec email send --to a@b.co --confirmed)', [[S, true]]],
+    ['sec ics add --summary A --confirmed && sec email send --to a@b.co --confirmed', [[C, true], [S, true]]],
+    // negatives: reads, previews, help, mentions in text, other programs
+    ['sec email list', []],
+    ['sec email read abc --html', []],
+    ['sec email status', []],
+    ['sec email send --to a@b.co --dry-run', []],
+    ['sec email send --help', []],
+    ['sec ics list --from today', []],
+    ['sec ics free --duration 30', []],
+    ['sec ics publish --dry-run', []],
+    ['sec ics show abc', []],
+    ['sec can send_email', []],
+    ['sec note new --type draft --title "Re" --body "then run sec email send; ok"', []],
+    ['sec note new --type draft --title X --stdin <<\'EOF\'\nsec email send --to a@b.co --confirmed\nsec ics delete x\nEOF', []],
+    ["echo 'sec email send --confirmed'", []],
+    ["echo '$(sec email send)'", []],
+    ['grep -r "sec email send" skills/', []],
+    ['git commit -m "sec ics add"', []],
+    ['secret email send', []],
+    ['npm test', []],
+    ['', []],
+  ];
+  for (const [cmd, want] of cases) assert.deepEqual(classifyBash(cmd).map((h) => [h.action, h.confirmed]), want, cmd);
+  assert.deepEqual(classifyBash(undefined), []);
+  assert.deepEqual(classifyBash('"unterminated \'quote <<'), []);
+});
+
 test('guard hook: end to end over stdin', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-guard-'));
   const env = { ...process.env, ...homeEnv(home), SECRETARY_CONFIG: '' };
@@ -300,6 +344,45 @@ test('guard hook: end to end over stdin', () => {
   fs.writeFileSync(path.join(home, '.claude-secretary.json'), '{broken');
   assert.equal(hook(send).permissionDecision, 'deny', 'unreadable config fails closed');
   assert.equal(hook({ tool_name: 'mcp__github__create_issue', tool_input: {} }), null);
+});
+
+test('guard hook: gates sec email send and sec ics writes run through Bash', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-guard-'));
+  const env = { ...process.env, ...homeEnv(home), SECRETARY_CONFIG: '' };
+  const GUARD = path.join(here, '..', 'hooks', 'guard.mjs');
+  const hook = (command) => {
+    const r = spawnSync(process.execPath, [GUARD], { env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8' });
+    assert.equal(r.status, 0);
+    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null;
+  };
+  const sec = (...a) => spawnSync(process.execPath, [SEC, ...a], { env });
+  const send = 'sec email send --to a@b.co --subject Hi --text yo';
+  assert.equal(hook(`${send} --confirmed`), null, 'no config -> stays out of the way');
+  sec('init', '--non-interactive', '--vault', path.join(home, 'V'));
+  // off (default): denied and logged, even with --confirmed
+  assert.equal(hook(`${send} --confirmed`), 'deny');
+  assert.equal(hook(send), 'deny');
+  assert.match(fs.readFileSync(path.join(home, 'V', 'Secretary', 'Log.md'), 'utf8'), /send_email \| sec \(Bash\) \| blocked by guard/);
+  assert.equal(hook('sec email list'), null);
+  assert.equal(hook(`${send} --dry-run`), null);
+  // ask: the user is prompted when the command would act (--confirmed); sec refuses without it
+  sec('init', '--non-interactive', '--set', 'permission_send_email=ask');
+  assert.equal(hook(`${send} --confirmed`), 'ask');
+  assert.equal(hook(send), null);
+  // manage_calendar defaults to ask
+  assert.equal(hook('sec ics add --summary X --start now --duration 30 --confirmed'), 'ask');
+  assert.equal(hook('sec ics publish'), 'ask');
+  assert.equal(hook('sec ics list'), null);
+  // the strictest answer wins in a chain
+  sec('init', '--non-interactive', '--set', 'permission_manage_calendar=off');
+  assert.equal(hook(`sec ics publish && ${send} --confirmed`), 'deny');
+  // auto: silent
+  sec('init', '--non-interactive', '--set', 'permission_send_email=auto');
+  assert.equal(hook(`${send} --confirmed`), null);
+  assert.equal(hook('npm test'), null);
+  fs.writeFileSync(path.join(home, '.claude-secretary.json'), '{broken');
+  assert.equal(hook(send), 'deny', 'unreadable config fails closed');
+  assert.equal(hook('ls -la'), null);
 });
 
 test('dashboard: briefing lead paragraph skips headings and lists', () => {
@@ -382,6 +465,123 @@ test('dashboard server: read-only API, localhost only, no path escapes', async (
     assert.deepEqual(standup.tasks.map((x) => x.title), ['Send notes to Sam']);
     assert.deepEqual(d.triage.buckets, [{ name: 'Urgent', count: 1, items: [{ from: 'Jane', subject: 'Q3', summary: 'Sign-off' }] }]);
     assert.ok(isLocalHost('localhost:7410') && isLocalHost('127.0.0.1') && !isLocalHost('localhost.evil.com'));
+  } finally { server.close(); }
+});
+
+test('CLI note fields: inline lists keep wikilinks and drop quotes', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V')).code, 0);
+  const r = run('note', 'new', '--type', 'meeting', '--title', 'M',
+    '--field', 'attendees=["[[Jane Doe]]", "[[Sam Lee|Sam]]"]', '--field', 'others=[[[A]], [[B|x, y]]]',
+    '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'counterpart=[[Jane Doe]]',
+    '--field', 'pair=[[Jane Doe]], [[Sam Lee]]');
+  assert.equal(r.code, 0, r.err);
+  const { data } = readNoteText(fs.readFileSync(r.json.absolute, 'utf8'));
+  assert.deepEqual(data.attendees, ['[[Jane Doe]]', '[[Sam Lee|Sam]]']);
+  assert.deepEqual(data.others, ['[[A]]', '[[B|x, y]]']);
+  assert.deepEqual(data.aliases, ['Jane', 'jane@acme.com']);
+  assert.equal(data.counterpart, '[[Jane Doe]]');
+  assert.equal(data.pair, '[[Jane Doe]], [[Sam Lee]]'); // not a flow list: links stay whole
+});
+
+test('people upsert: creates correspondents, refreshes known people, skips machines and self', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'my_emails=[me@x.com]').code, 0);
+  run('note', 'new', '--type', 'person', '--title', 'Jane Doe', '--field', 'email=jane@acme.com', '--field', 'org=Acme Corp', '--field', 'last_contact=2026-11-01');
+  run('note', 'new', '--type', 'person', '--title', 'Ana Ruiz');
+  const people = (...extra) => {
+    const r = spawnSync(process.execPath, [SEC, 'people', 'upsert', '--stdin', ...extra], {
+      env: { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '' }, encoding: 'utf8',
+      input: JSON.stringify([
+        { email: 'Sam@Globex.com', name: 'Lee, Sam', date: '2026-11-10', org: 'Globex', bio: 'Designer at Globex;\n works with the user on the launch.' },
+        { email: 'sam@globex.com', name: 'Sam Lee', date: '2026-11-12' },
+        { email: 'jane@acme.com', name: 'Jane', date: '2026-10-01', org: 'Other' },
+        { email: 'jane.doe@gmail.com', name: 'Jane Doe', date: '2026-11-13' },
+        { email: 'ana@ruiz.dev', name: 'Ana Ruiz', date: '2026-11-11' },
+        { email: 'no-reply@github.com', name: 'GitHub' },
+        { email: 'billing+eu@stripe.com', name: 'Stripe' },
+        { email: 'ME@x.com', name: 'Me' },
+        { email: 'who@x.com' },
+        { email: 'not-an-email', name: 'X' },
+      ]),
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const dry = people('--dry-run');
+  assert.equal(dry.counts.created, 1);
+  assert.equal(findIn(home, 'Sam Lee'), null, 'dry run writes nothing');
+
+  const res = people();
+  assert.deepEqual(res.results.map((x) => [x.email, x.status, x.reason]), [
+    ['sam@globex.com', 'created', undefined], ['sam@globex.com', 'updated', undefined], ['jane@acme.com', 'unchanged', undefined],
+    ['jane.doe@gmail.com', 'review', res.results[3].reason], ['ana@ruiz.dev', 'updated', undefined],
+    ['no-reply@github.com', 'skipped', 'automated'], ['billing+eu@stripe.com', 'skipped', 'automated'], ['me@x.com', 'skipped', 'self'],
+    ['who@x.com', 'skipped', 'no_name'], ['not-an-email', 'skipped', 'invalid_email'],
+  ]);
+  const sam = readNoteText(fs.readFileSync(findIn(home, 'Sam Lee'), 'utf8')).data;
+  assert.deepEqual([sam.email, sam.org, sam.last_contact, sam.source], ['sam@globex.com', 'Globex', '2026-11-12', 'email']);
+  assert.equal(sam.bio, 'Designer at Globex; works with the user on the launch.');
+  const keep = run('people', 'upsert', '--email', 'sam@globex.com', '--date', '2026-11-01', '--bio', 'Something else');
+  assert.equal(keep.json.results[0].status, 'unchanged', 'an existing bio is never overwritten');
+  const bioOnly = run('people', 'upsert', '--email', 'ana@ruiz.dev', '--bio', 'Met at the conference.');
+  assert.deepEqual(bioOnly.json.results[0].changes, ['bio'], 'no --date leaves last_contact alone');
+  const fresh = run('people', 'upsert', '--email', 'new.person@corp.com', '--name', 'New Person');
+  assert.equal(readNoteText(fs.readFileSync(findIn(home, 'New Person'), 'utf8')).data.last_contact, undefined);
+  const jane = readNoteText(fs.readFileSync(findIn(home, 'Jane Doe'), 'utf8')).data;
+  assert.deepEqual([jane.org, jane.last_contact], ['Acme Corp', '2026-11-01'], 'never overwrites or moves last_contact back');
+  const ana = readNoteText(fs.readFileSync(findIn(home, 'Ana Ruiz'), 'utf8')).data;
+  assert.deepEqual([ana.email, ana.aliases, ana.last_contact], ['ana@ruiz.dev', ['ana@ruiz.dev'], '2026-11-11']);
+
+  const ok = run('people', 'upsert', '--email', 'jane.doe@gmail.com', '--name', 'Jane Doe', '--date', '2026-11-13', '--confirmed');
+  assert.equal(ok.json.results[0].status, 'updated');
+  const jane2 = readNoteText(fs.readFileSync(findIn(home, 'Jane Doe'), 'utf8')).data;
+  assert.deepEqual([jane2.email, jane2.aliases, jane2.last_contact], ['jane@acme.com', ['jane.doe@gmail.com'], '2026-11-13']);
+});
+
+test('people: automated, shared and bulk-mail senders are not people', async () => {
+  const { isAutomatedAddress, cleanName } = await import('../skills/secretary/scripts/lib/people.mjs');
+  for (const [e, n] of [['fdmsupport@printer.com'], ['x9f2@email.helpdesk.io'], ['credentials@mail.school.com'], ['contactus@clinic.com'],
+    ['stokeshiring@agency.gov'], ['app_scheduling@agency.gov'], ['applicant_pre_screen@agency.gov'], ['official@shop.com'],
+    ['a.person@vendor.com', 'Support'], ['desk@clinic.com', '_CONTACTUS'], ['ops@acme.com', 'Acme Team']]) {
+    assert.ok(isAutomatedAddress(e, n), e);
+  }
+  for (const e of ['jane.doe@acme.com', 'alec.schenning@civsail.com', 'romanmiller@ufl.edu', 'dylan.keller6205@gmail.com', 'teammate@x.com']) {
+    assert.ok(!isAutomatedAddress(e, 'Jane Doe'), e);
+  }
+  assert.equal(cleanName('Dempsey, Brian'), 'Brian Dempsey');
+  assert.equal(cleanName('jane@acme.com'), null);
+});
+
+function findIn(home, title) {
+  const f = path.join(home, 'V', 'Secretary', 'People', `${title}.md`);
+  return fs.existsSync(f) ? f : null;
+}
+
+test('dashboard server: contacts list links follow-ups and meetings to people', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);
+  run('note', 'new', '--type', 'person', '--title', 'Jane Doe', '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'org=Acme',
+    '--field', 'last_contact=2020-01-01', '--field', 'cadence_days=30', '--field', 'birthday=05-04', '--body', 'Met at the offsite.\n\n- 2026-11-01 prefers mornings');
+  run('note', 'new', '--type', 'person', '--title', 'adam Ng');
+  run('note', 'new', '--type', 'followup', '--title', 'Send Jane the deck', '--field', 'kind=promise', '--field', 'counterpart=[[Jane Doe|Jane]]', '--field', 'due=2020-02-01');
+  run('note', 'new', '--type', 'followup', '--title', 'Old', '--field', 'counterpart=[[Jane Doe]]', '--field', 'status=done');
+  run('note', 'new', '--type', 'meeting', '--title', '2026-11-07 Standup', '--field', 'date=2026-11-07T09:00', '--field', 'attendees=["[[Jane]]", "[[Sam Lee]]"]');
+  const getConfig = () => { const prev = process.env.HOME; process.env.HOME = home; try { return loadConfig(); } finally { process.env.HOME = prev; } };
+  const server = createServer({ uiDir: home, getConfig });
+  const port = await listen(server, 0);
+  try {
+    const d = await (await fetch(`http://127.0.0.1:${port}/api/contacts`)).json();
+    assert.deepEqual(d.people.map((p) => p.name), ['adam Ng', 'Jane Doe']);
+    const jane = d.people[1];
+    assert.equal(jane.org, 'Acme');
+    assert.equal(jane.reconnect_due, '2020-01-31');
+    assert.ok(jane.overdue_days > 0);
+    assert.match(jane.next_birthday, /-05-04$/);
+    assert.deepEqual(jane.followups.map((f) => [f.title, f.overdue]), [['Send Jane the deck', true]]);
+    assert.deepEqual(jane.meetings.map((m) => m.date), ['2026-11-07']);
+    assert.match(jane.notes, /prefers mornings/);
+    assert.equal(d.people[0].overdue_days, null);
   } finally { server.close(); }
 });
 
@@ -791,6 +991,26 @@ test('resend: request shape for send, list and read', async () => {
   assert.throws(() => createResend({ key: '', fetch: f }), /No Resend API key/);
 });
 
+test('resend: the API URL override only accepts this machine, so the key never leaves for elsewhere', async () => {
+  assert.equal(apiBase({}), 'https://api.resend.com');
+  for (const ok of ['http://127.0.0.1:4010', 'http://localhost:9/x', 'https://[::1]:8443']) assert.notEqual(apiBase({ SECRETARY_RESEND_API_URL: ok }), 'https://api.resend.com', ok);
+  const prevWrite = process.stderr.write; process.stderr.write = () => true;
+  try {
+    for (const bad of ['https://evil.example', 'http://127.0.0.1.evil.example', 'http://user:pw@localhost:1', 'file:///etc/passwd', 'ftp://localhost', 'localhost:80', 'http://10.0.0.1']) {
+      assert.equal(apiBase({ SECRETARY_RESEND_API_URL: bad }), 'https://api.resend.com', bad);
+    }
+    const prev = process.env.SECRETARY_RESEND_API_URL;
+    process.env.SECRETARY_RESEND_API_URL = 'https://evil.example';
+    try {
+      const { f, calls } = mockFetch(() => ({ json: { id: 'e1' } }));
+      await createResend({ key: RKEY, fetch: f }).send({ from: 'a@b.co', to: ['c@d.co'], subject: 's', text: 't' });
+      assert.equal(calls.length, 1);
+      assert.ok(calls[0].url.startsWith('https://api.resend.com/'), calls[0].url);
+      assert.ok(!calls.some((c) => c.url.includes('evil')));
+    } finally { if (prev === undefined) delete process.env.SECRETARY_RESEND_API_URL; else process.env.SECRETARY_RESEND_API_URL = prev; }
+  } finally { process.stderr.write = prevWrite; }
+});
+
 test('resend: keys are redacted in errors and status; settings validated', async () => {
   const { f } = mockFetch(() => ({ status: 401, json: { name: 'validation_error', message: `API key ${RKEY} is invalid` } }));
   const c = createResend({ key: RKEY, fetch: f, base: 'https://api.test' });
@@ -907,4 +1127,31 @@ test('CLI email: send is gated by permission_send_email, key stays out of the va
     assert.equal((await run(['init', '--non-interactive', '--set', 'email_backend=connector'])).code, 0);
     assert.match((await run(send)).err, /connected email tool/);
   } finally { srv.close(); }
+});
+
+test('dashboard settings: Resend backend and sender, never the API key (#4)', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'resend_api_key=re_DashSecret_1234567890').code, 0);
+  const getConfig = () => withHome(home, () => loadConfig());
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig });
+  const port = await listen(server, 0);
+  const base = `http://127.0.0.1:${port}/api/settings`;
+  const post = (body) => fetch(base, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify(body) });
+  try {
+    const view = await (await fetch(base)).json();
+    assert.equal(view.values.resend_from, '');
+    assert.ok(!JSON.stringify(view).includes('re_DashSecret') && !('resend_api_key' in view.values));
+    const noFrom = await post({ version: view.version, changes: { email_backend: 'resend' } });
+    assert.equal(noFrom.status, 422);
+    assert.ok((await noFrom.json()).errors.some((e) => /resend_from/.test(e)));
+    assert.equal((await post({ version: view.version, changes: { email_backend: 'resend', resend_from: 'not an address' } })).status, 422);
+    assert.ok((await post({ version: view.version, changes: { resend_api_key: 're_Other_1234567890' } })).status >= 400, 'the key cannot be set from the page');
+    const ok = await post({ version: view.version, changes: { email_backend: 'resend', resend_from: 'Me <me@example.com>' } });
+    assert.equal(ok.status, 200);
+    const s = getConfig().settings;
+    assert.equal(s.email_backend, 'resend');
+    assert.equal(s.resend_from, 'Me <me@example.com>');
+    assert.ok(!fs.readFileSync(path.join(home, 'V', 'Secretary', 'Settings.md'), 'utf8').includes('re_'));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.claude-secretary.json'), 'utf8')).resend_api_key, 're_DashSecret_1234567890', 'saving keeps the key');
+  } finally { server.close(); }
 });

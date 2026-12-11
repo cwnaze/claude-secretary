@@ -74,8 +74,15 @@ const BRIEFINGS: Field[] = [
 ];
 
 const CONNECTOR: Option[] = [{ value: 'connector', label: 'Connected' }, { value: 'none', label: 'None' }];
+const EMAIL_BACKEND: Field = {
+  key: 'email_backend', label: 'Email', kind: 'choice', options: [
+    { value: 'connector', label: 'Connected', hint: 'An email connector set up in Claude, such as Gmail.' },
+    { value: 'resend', label: 'Resend', hint: 'Send and receive through Resend with your own domain.' },
+    { value: 'none', label: 'None' },
+  ],
+};
+const RESEND_FROM: Field = { key: 'resend_from', label: 'Send from', hint: 'An address on a domain verified in Resend.', kind: 'text', placeholder: 'Your Name <you@your-domain.com>' };
 const CONNECTIONS: Field[] = [
-  { key: 'email_backend', label: 'Email', hint: 'An email connector set up in Claude, such as Gmail.', kind: 'choice', options: CONNECTOR },
   { key: 'messaging_backend', label: 'Messaging', hint: 'A messaging connector such as Slack.', kind: 'choice', options: CONNECTOR },
 ];
 
@@ -91,7 +98,7 @@ const VAULT: Field[] = [
   { key: 'keep_in_touch_days', label: 'Keep in touch every', hint: 'Suggested cadence when adding a person.', kind: 'number', unit: 'days' },
 ];
 
-const ALL_FIELDS = [...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...CONNECTIONS, ...VAULT];
+const ALL_FIELDS = [...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 LABEL.calendar_feeds = 'Other calendars';
 
@@ -277,7 +284,18 @@ export function SettingsForm() {
             </ReadOnly>
           </Section>
 
-          <Section title="Connections" aside="Connected inside Claude, not here">{rows(CONNECTIONS)}</Section>
+          <Section title="Connections" aside="Connectors are set up inside Claude, not here">
+            {rows([EMAIL_BACKEND])}
+            {draft.email_backend === 'resend' && (
+              <>
+                {rows([RESEND_FROM])}
+                <ReadOnly label="API key" hint="Never shown or set on this page. It stays on this computer, outside the vault.">
+                  <code className={s.code}>sec email key set</code>
+                </ReadOnly>
+              </>
+            )}
+            {rows(CONNECTIONS)}
+          </Section>
           <Section title="Vault and money">{rows(VAULT)}</Section>
 
           <div className={s.bar} data-dirty={dirty.length > 0 || undefined}>

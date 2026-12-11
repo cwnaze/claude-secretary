@@ -10,7 +10,7 @@ import {
   defaultSettings, readPointer, writePointer, pointerPath, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
   expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND,
 } from './config.mjs';
-import { readNoteText } from './yaml.mjs';
+import { readNoteText, parseInlineList } from './yaml.mjs';
 import { isValidTz } from './tz.mjs';
 import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
@@ -86,7 +86,8 @@ export function discoverVaults() {
 }
 
 const pointerPathHint = () => pointerPath().replace(os.homedir(), '~');
-const list = (s) => (Array.isArray(s) ? s : String(s || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
+// "a, b" or "[a, b]" (the --field style) → [a, b]
+const list = (s) => (Array.isArray(s) ? s : parseInlineList(s ?? '') ?? String(s || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
@@ -106,6 +107,7 @@ export function validateSettings(s) {
   if (!['folders', 'tags'].includes(s.organize_by)) errs.push('organize_by must be folders or tags');
   if (!/^[A-Za-z0-9_\-/]+$/.test(String(s.tag_prefix))) errs.push('tag_prefix may only contain letters, numbers, _ - /');
   if (!['remote-ics', 'connector'].includes(s.calendar_backend)) errs.push('calendar_backend must be remote-ics or connector');
+  if (!['off', 'suggest', 'auto'].includes(String(s.contacts_from_email))) errs.push('contacts_from_email must be off, suggest or auto');
   // not tied to this machine's OS: Settings.md may sync to a Mac and a PC; non-Macs warn at read time
   if (!['off', 'macos'].includes(s.calendar_apple)) errs.push('calendar_apple must be off or macos');
   for (const a of ACTIONS) if (!LEVELS.includes(String(s[`permission_${a}`]))) errs.push(`permission_${a} must be off, ask or auto`);

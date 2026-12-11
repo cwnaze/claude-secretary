@@ -9,7 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.mjs';
-import { homeData } from './dashboard.mjs';
+import { homeData, contactsData } from './dashboard.mjs';
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 
 export const DEFAULT_PORT = 7410;
@@ -106,6 +106,11 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
           const date = url.searchParams.get('date');
           if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, 400, { error: 'bad_date', message: 'date must be YYYY-MM-DD' });
           return json(res, 200, await homeData(cfg, { date }));
+        }
+        if (url.pathname === '/api/contacts') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          return json(res, 200, contactsData(cfg));
         }
         if (url.pathname === '/api/settings') {
           let cfg;

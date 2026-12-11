@@ -72,7 +72,21 @@ export class ResendError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function createResend({ key, fetch: fetchImpl = globalThis.fetch, base = process.env.SECRETARY_RESEND_API_URL || DEFAULT_API } = {}) {
+// $SECRETARY_RESEND_API_URL points the client at a local mock (tests). The request carries the
+// real key, so only http(s) on this machine is accepted; anything else is ignored and the
+// real API is used, so a tampered environment can't send the key somewhere else.
+export function apiBase(env = process.env) {
+  const v = String(env.SECRETARY_RESEND_API_URL || '').trim();
+  if (!v) return DEFAULT_API;
+  try {
+    const u = new URL(v);
+    if (/^https?:$/.test(u.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) && !u.username && !u.password) return u.origin;
+  } catch { /* not a URL */ }
+  process.stderr.write('warning: SECRETARY_RESEND_API_URL ignored (only http://127.0.0.1, localhost or [::1] are allowed); using the Resend API\n');
+  return DEFAULT_API;
+}
+
+export function createResend({ key, fetch: fetchImpl = globalThis.fetch, base = apiBase() } = {}) {
   if (!key) throw new Error('No Resend API key. Set RESEND_API_KEY, or store one on this computer with `sec email key set` (reads it from stdin). Never put it in Settings.md.');
   if (typeof fetchImpl !== 'function') throw new Error('This Node has no fetch; Node 18.17 or newer is needed');
   const root = String(base).replace(/\/+$/, '');
