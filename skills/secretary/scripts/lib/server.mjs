@@ -9,7 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.mjs';
-import { homeData, contactsData, expensesData } from './dashboard.mjs';
+import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs';
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 
 export const DEFAULT_PORT = 7410;
@@ -118,6 +118,11 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
           const month = url.searchParams.get('month');
           if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json(res, 400, { error: 'bad_month', message: 'month must be YYYY-MM' });
           return json(res, 200, expensesData(cfg, { month }));
+        }
+        if (url.pathname === '/api/inbox') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          return json(res, 200, inboxData(cfg));
         }
         if (url.pathname === '/api/settings') {
           let cfg;

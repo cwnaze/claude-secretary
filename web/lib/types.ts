@@ -103,6 +103,25 @@ export interface ExpensesData {
   invoices: Invoice[];
 }
 
+// Shape of GET /api/inbox (inboxData in dashboard.mjs).
+export interface TriageItem { from: string; subject: string; summary: string; action?: string }
+export interface TriageBucket { name: string; count: number; items: TriageItem[] }
+export interface MailFollowup {
+  path: string; title: string; kind: string; status: string; due: string | null; overdue: boolean;
+  counterpart?: string; thread?: string; last_nudged?: string;
+}
+export interface InboxDraft extends Draft { cc?: string; in_reply_to?: string }
+export interface InboxData {
+  today: string; vault: string; root: string; days: number;
+  permissions: { send_email: Level; contact_people: Level };
+  triage: { title: string; date: string; created: string | null; path: string; summary: string | null; buckets: TriageBucket[] } | null;
+  history: { title: string; date: string; created: string | null; path: string; counts: { name: string; count: number }[] }[];
+  drafts: InboxDraft[];
+  followups: { owe: MailFollowup[]; waiting: MailFollowup[] };
+  blocked: LogRow[];
+  sent: LogRow[];
+}
+
 // Shape of GET /api/settings (skills/secretary/scripts/lib/settings-api.mjs).
 export type SettingValue = string | number | boolean | string[];
 

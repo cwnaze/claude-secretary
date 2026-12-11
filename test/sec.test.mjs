@@ -316,7 +316,7 @@ test('dashboard: briefing body, triage buckets, deadlines and event links', () =
     '## 🗑️ Archive', '14 newsletters and promos.', '', '## Notes', '- not a bucket',
   ].join('\n'));
   assert.deepEqual(buckets.map((b) => [b.name, b.count]), [['Urgent', 1], ['Reply', 2], ['Archive', 14]]);
-  assert.deepEqual(buckets[0].items[0], { from: 'Jane', subject: 'Q3 plan', summary: 'Sign-off by Fri' });
+  assert.deepEqual(buckets[0].items[0], { from: 'Jane', subject: 'Q3 plan', summary: 'Sign-off by Fri', action: 'Drafted' });
 
   // Canvas: all-day assignment = due 11:59 pm; zero-length timed event = due at that time
   assert.equal(deadlineOf({ uid: 'event-assignment-1', allDay: true, start: '2026-11-12', end: '2026-11-13' }), '2026-11-12T23:59');
@@ -540,6 +540,48 @@ test('dashboard server: expenses month vs budget, reimbursements and invoices', 
     assert.equal(bad.status, 400);
     const cur = await (await fetch(`http://127.0.0.1:${port}/api/expenses`)).json();
     assert.equal(cur.month, cur.current_month);
+  } finally { server.close(); }
+});
+
+test('dashboard server: inbox shows triage, drafts, email follow-ups and the outbound log', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);
+  const getConfig = () => { const prev = process.env.HOME; process.env.HOME = home; try { return loadConfig(); } finally { process.env.HOME = prev; } };
+  const server = createServer({ uiDir: home, getConfig });
+  const port = await listen(server, 0);
+  const inbox = async () => (await fetch(`http://127.0.0.1:${port}/api/inbox`)).json();
+  try {
+    const empty = await inbox();
+    assert.equal(empty.triage, null);
+    assert.deepEqual([empty.history, empty.drafts, empty.followups.owe, empty.followups.waiting, empty.blocked, empty.sent], [[], [], [], [], [], []]);
+    assert.equal(empty.permissions.send_email, 'off');
+
+    const rows = Array.from({ length: 7 }, (_, i) => `| Sam | Thread ${i} | Needs a yes | Drafted reply |`).join('\n');
+    run('note', 'new', '--type', 'triage', '--title', 'Triage 2020-01-01T0800', '--body', '## 🗑️ Archive (3)\n\n3 newsletters.');
+    run('note', 'new', '--type', 'triage', '--title', 'Triage 2020-01-02T0800',
+      '--body', `Two things need you today.\n\n## 🔴 Urgent\n| From | Subject | Summary | Action taken |\n|---|---|---|---|\n| Jane | Q3 | Sign-off | Draft in Gmail |\n\n## ✉️ Reply\n| Sender | Subject | Summary | Action |\n|---|---|---|---|\n${rows}\n\n## 🗑️ Archive\nArchive: 14 newsletters`);
+    run('note', 'new', '--type', 'draft', '--title', 'Re Q3', '--field', 'status=draft', '--field', 'to=jane@acme.com', '--field', 'subject=Re: Q3', '--field', 'in_reply_to=Q3');
+    run('note', 'new', '--type', 'draft', '--title', 'Gone', '--field', 'status=discarded');
+    run('note', 'new', '--type', 'followup', '--title', 'Send Jane the deck', '--field', 'kind=promise', '--field', 'counterpart=[[Jane Doe|Jane]]', '--field', 'due=2020-01-03', '--field', 'source=email: Q3 plan');
+    run('note', 'new', '--type', 'followup', '--title', 'Contract from Sam', '--field', 'kind=waiting_on', '--field', 'counterpart=[[Sam Lee]]', '--field', 'source=email: Contract');
+    run('note', 'new', '--type', 'followup', '--title', 'Not from mail', '--field', 'kind=promise', '--field', 'source=[[2026-11-10 Standup]]');
+    run('note', 'new', '--type', 'followup', '--title', 'Done one', '--field', 'kind=waiting_on', '--field', 'status=done', '--field', 'source=email: old');
+    run('log', '--action', 'send_email', '--target', 'mcp__claude_ai_Gmail__send_message', '--summary', 'blocked by guard', '--status', 'blocked');
+    run('log', '--action', 'send_email', '--target', 'jane@acme.com', '--summary', 'Re: Q3');
+    run('log', '--action', 'manage_calendar', '--target', 'cal', '--summary', 'moved standup');
+
+    const d = await inbox();
+    assert.equal(d.triage.title, 'Triage 2020-01-02T0800');
+    assert.equal(d.triage.summary, 'Two things need you today.');
+    assert.deepEqual(d.triage.buckets.map((b) => [b.name, b.count, b.items.length]), [['Urgent', 1, 1], ['Reply', 7, 7], ['Archive', 14, 0]]);
+    assert.deepEqual(d.triage.buckets[0].items[0], { from: 'Jane', subject: 'Q3', summary: 'Sign-off', action: 'Draft in Gmail' });
+    assert.deepEqual(d.history.map((h) => [h.title, h.counts]), [['Triage 2020-01-01T0800', [{ name: 'Archive', count: 3 }]]]);
+    assert.deepEqual(d.drafts.map((x) => [x.subject, x.to, x.in_reply_to]), [['Re: Q3', 'jane@acme.com', 'Q3']]);
+    assert.deepEqual(d.followups.owe.map((f) => [f.title, f.counterpart, f.thread, f.overdue]), [['Send Jane the deck', 'Jane', 'Q3 plan', true]]);
+    assert.deepEqual(d.followups.waiting.map((f) => [f.title, f.counterpart, f.due]), [['Contract from Sam', 'Sam Lee', null]]);
+    assert.deepEqual(d.blocked.map((r) => r.target), ['mcp__claude_ai_Gmail__send_message']);
+    assert.deepEqual(d.sent.map((r) => r.summary), ['Re: Q3']);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/inbox`, { method: 'POST' })).status, 405);
   } finally { server.close(); }
 });
 
