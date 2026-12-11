@@ -46,7 +46,8 @@ skills/secretary/scripts/lib/
   ics.mjs       RFC 5545 parse, RRULE expansion, freeSlots, byte-preserving add/rewrite/patch of VEVENTs
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
-  email.mjs     API_BACKENDS registry for `sec email` (resend today); add providers here
+  email.mjs     inboxes(): email_inboxes + inbox_<name>_<field> keys (or legacy email_backend → one "default" inbox),
+                pickInbox/defaultInbox/ownAddresses, per-inbox key lookup, API_BACKENDS registry (resend today)
   resend.mjs    Resend client (global fetch): send / listReceived / getReceived, key lookup (env > pointer), redactKey/scrub
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
@@ -70,8 +71,14 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   `<vault>/<root>/Settings.md` (default root `Secretary`). `loadConfig()` = `defaultSettings()`
   overlaid with Settings.md frontmatter, then with the pointer's machine-only keys. A Settings.md
   that still holds feeds is read but flagged by `sec check`; `sec init` moves them out.
-  Secrets (`MACHINE_SECRETS`: `resend_api_key`) also live only in the pointer but are kept out of
-  the settings object entirely, so `sec config`/the dashboard can't print them.
+  Secrets (`MACHINE_SECRETS`: `resend_api_key`, plus per-inbox `resend_api_key_<inbox>` matched by
+  `isSecretKey()`) also live only in the pointer (env `RESEND_API_KEY[_<INBOX>]` overrides) but are
+  kept out of the settings object entirely, so `sec config`/the dashboard can't print them.
+- **Email inboxes**: `email_inboxes: [a, b]` + flat `inbox_<name>_{provider,from,addresses,server}`
+  keys (validated by `validateInboxes()`; `--set` accepts them via `isInboxKey()`). Empty list →
+  legacy `email_backend`/`resend_from` read as one inbox `default`. `sec email list|read` with no
+  `--inbox` cover every API inbox and tag items with `inbox`; `send` uses `--inbox` or
+  `email_default_inbox` and is gated by the one `permission_send_email` for every provider.
 - **Skills** never touch the vault directly; they call `sec` (`sec note new|set|append`,
   `sec find`, views, `sec ics ...`). Skill bodies say: use `sec`, else
   `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"`. Each skill has

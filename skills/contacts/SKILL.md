@@ -72,7 +72,9 @@ they read mail; the user can also ask ("pull my contacts from email").
    everyone cc'd on a big thread (skip threads with more than ~8 people unless
    the user wrote to that person directly), not mailing lists or automated mail
    (`List-Unsubscribe`/`List-Id` headers, receipts, notifications). Never the
-   user (`my_emails`; if it's empty, use the address the email tool reports).
+   user (`my_emails` and every inbox's addresses in `sec email status`; if
+   those are empty, use the address the email tool reports). `sec people
+   upsert` skips all of them by itself.
    For a backfill, search the user's **sent** mail (default last 90 days, cap
    ~200 threads) and say if there's more.
 2. **Collect** per person: address, display name from the header, date of the

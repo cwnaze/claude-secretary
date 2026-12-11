@@ -111,6 +111,7 @@ export function Inbox() {
               ? <>Last triaged {fromCreated(triage.created ?? undefined, today) ?? relativeDay(triage.date, today)}. </>
               : <>Not triaged yet. </>}
             {send.line}
+            {data.inboxes.length > 1 && <> Covers {data.inboxes.length} inboxes: {data.inboxes.map((i) => i.name).join(', ')}.</>}
           </p>
 
           <div className={s.part}>
@@ -133,6 +134,7 @@ export function Inbox() {
                     <span className={s.who}>
                       <a href={obsidian(vault, d.path)}><b>{d.subject || d.title}</b></a>
                       <span className={s.sub}>
+                        <InboxTag name={d.inbox} />
                         {[d.to && `To ${unlink(d.to)}`, d.cc && `cc ${unlink(d.cc)}`, d.channel !== 'email' && d.channel,
                           fromCreated(d.created, today) && `drafted ${fromCreated(d.created, today)}`].filter(Boolean).join(' · ') || 'Drafted reply'}
                       </span>
@@ -240,7 +242,7 @@ function Bucket({ b }: { b: TriageBucket }) {
             <li key={i} className={s.thread}>
               <span className={s.who}>
                 <b>{it.subject || it.summary || 'Untitled'}</b>
-                <span className={s.sub}>{[it.from, it.subject && it.summary].filter(Boolean).join(' · ')}</span>
+                <span className={s.sub}><InboxTag name={it.inbox} />{[it.from, it.subject && it.summary].filter(Boolean).join(' · ')}</span>
               </span>
               {it.action && <span className={s.action}>{it.action}</span>}
             </li>
@@ -252,6 +254,12 @@ function Bucket({ b }: { b: TriageBucket }) {
   );
 }
 
+// Which inbox a thread came from, when the user has several (#38). Vault text: rendered as text.
+function InboxTag({ name }: { name?: string }) {
+  if (!name) return null;
+  return <span className={s.inbox} title={`Inbox: ${name}`}>{name}</span>;
+}
+
 function FollowupRow({ f, today, vault, label }: { f: MailFollowup; today: string; vault: string; label: string }) {
   const due = dueLine(f, today);
   const who = f.counterpart ? `${label} ${f.counterpart}` : label;
@@ -259,7 +267,7 @@ function FollowupRow({ f, today, vault, label }: { f: MailFollowup; today: strin
     <li className={s.line}>
       <span className={s.who}>
         <a href={obsidian(vault, f.path)}><b>{f.title}</b></a>
-        <span className={s.sub}>{[who, f.thread && `re “${f.thread}”`, f.last_nudged && `nudged ${shortDate(f.last_nudged)}`].filter(Boolean).join(' · ')}</span>
+        <span className={s.sub}><InboxTag name={f.inbox} />{[who, f.thread && `re “${f.thread}”`, f.last_nudged && `nudged ${shortDate(f.last_nudged)}`].filter(Boolean).join(' · ')}</span>
       </span>
       {due && <span className={s.pill} data-tone={due.tone}>{due.text}</span>}
     </li>

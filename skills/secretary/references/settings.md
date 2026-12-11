@@ -9,9 +9,10 @@ computer and never synced, so each computer that shares a vault sets its own fee
 Set any key non-interactively with `sec init --non-interactive --set key=value`
 (lists are comma-separated), or edit the note in Obsidian.
 
-Secrets are never settings: the Resend API key (`resend_api_key`) is accepted by
-`sec init --set` and the wizard but written only to the pointer file (mode 600),
-never to Settings.md, and never printed in full. See "Email backends" below.
+Secrets are never settings: Resend API keys (`resend_api_key`, and per inbox
+`resend_api_key_<inbox>`) are accepted by `sec init --set` and the wizard but
+written only to the pointer file (mode 600), never to Settings.md, and never
+printed in full. See "Email backends" and "Several inboxes" below.
 
 ## Profile
 | Key | Default | Meaning |
@@ -59,7 +60,9 @@ Values substituted into `{bucket}`/`{key}`/`{file}` may not contain `"`, `` ` ``
 ## Backends
 | Key | Default | Meaning |
 |---|---|---|
-| `email_backend` | connector | `connector`, `resend` or `none` |
+| `email_backend` | connector | `connector`, `resend` or `none`: the single inbox, used when `email_inboxes` is empty |
+| `email_inboxes` | [] | Names of several inboxes (see "Several inboxes"); replaces `email_backend` when set |
+| `email_default_inbox` | — | The inbox new emails go out from (blank = the first) |
 | `messaging_backend` | none | `connector` or `none` |
 
 ## Email backends
@@ -81,6 +84,41 @@ with its MX record pointing at Resend; mail sent to that domain is then listed b
 `sec email list`. Without it, `email list` is empty and only sending works. The key
 needs full access (a sending-only key can't list received mail). A key pasted into
 Settings.md by hand is ignored and flagged by `sec check`; `sec init` removes it.
+
+## Several inboxes
+One secretary can triage and brief on several inboxes from different providers, e.g. a
+Gmail account through the connector plus a custom-domain inbox through Resend. Frontmatter is
+flat, so each inbox is a name in `email_inboxes` plus `inbox_<name>_<field>` keys:
+
+```yaml
+email_inboxes: [personal, work]
+email_default_inbox: work
+inbox_personal_provider: connector
+inbox_personal_addresses: [you@gmail.com]
+inbox_personal_server: claude_ai_Gmail
+inbox_work_provider: resend
+inbox_work_from: Your Name <you@your-domain.com>
+inbox_work_addresses: [you@your-domain.com]
+```
+
+| Key | Meaning |
+|---|---|
+| `inbox_<name>_provider` | `connector` (an email MCP tool) or `resend` |
+| `inbox_<name>_addresses` | The inbox's own addresses. They count as the user's own (like `my_emails`), and for an API inbox `sec email list` keeps only mail sent to them (blank = everything its key can see) |
+| `inbox_<name>_server` | Connector only, optional: the MCP server name (`claude_ai_Gmail` for `mcp__claude_ai_Gmail__*`) |
+| `inbox_<name>_from` | Resend only, required: the sender for this inbox |
+| `resend_api_key_<name>` | Pointer file only: this inbox's own Resend key. `$RESEND_API_KEY_<NAME>` overrides it; without either the shared `RESEND_API_KEY` / `resend_api_key` is used. Set with `pbpaste \| sec email key set --inbox <name>` |
+
+Names are lowercase letters, digits and `_`, starting with a letter (at most 32). `default` is reserved
+(it is the single `email_backend` inbox, whose key is the shared one). With `email_default_inbox` set to a
+connector inbox, `sec email send` without `--inbox` refuses rather than sending from another inbox; `sec email read`
+only tags an email with an inbox it was sent to (by `inbox_<name>_addresses`).
+`sec email list` with no `--inbox` reads every API inbox and tags each email with its
+`inbox`; `sec email send --inbox <name>` sends from that inbox (default
+`email_default_inbox`). Connector inboxes are read and answered with the MCP tool, where
+the guard hook gates sends. With `email_inboxes` empty, `email_backend` (+ `resend_from`,
+`resend_api_key`) is read as one inbox named `default`, so older settings keep working.
+Setting `email_inboxes` doesn't delete those keys; they are just ignored.
 
 ## Permissions
 | Key | Default |
@@ -119,7 +157,7 @@ Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 | `currency` | USD | Default currency for expenses |
 | `keep_in_touch_days` | 90 | Suggested cadence when adding a person |
 | `contacts_from_email` | auto | `auto`: people the user emails with become person notes and get `last_contact` refreshed, without asking. `suggest`: refresh existing people, ask before creating. `off`: never. Automated and shared-inbox addresses are always skipped. |
-| `my_emails` | [] | The user's own addresses; never turned into contacts |
+| `my_emails` | [] | The user's own addresses; never turned into contacts. Every inbox's addresses and sender count too |
 
 ## Study (students)
 | Key | Default | Meaning |

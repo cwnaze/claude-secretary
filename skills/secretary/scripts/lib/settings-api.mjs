@@ -10,6 +10,7 @@ import { defaultSettings, DEFAULT_PUBLISH_COMMAND, SETTINGS_BODY, MACHINE_ONLY }
 import { buildNote, setNoteFields } from './yaml.mjs';
 import { validateSettings } from './wizard.mjs';
 import { redact } from './calendar.mjs';
+import { inboxes, inboxKey, isInboxKey, parseInboxKey, usesInboxList, inboxKeyFor, isApiInbox, INBOX_FIELDS } from './email.mjs';
 
 // The upload command is run by a shell and the tool list decides what an unattended run may do,
 // so a page must never be able to change them: a write bug would become code execution.
@@ -17,7 +18,10 @@ export const READ_ONLY = ['calendar_publish_command', 'briefing_allowed_tools'];
 const INTERNAL = ['type', 'tags'];
 // Feeds often embed private tokens, so the page only ever sees them redacted and edits them by index.
 const FEEDS = 'calendar_feeds';
-export const EDITABLE = Object.keys(defaultSettings()).filter((k) => !READ_ONLY.includes(k) && !INTERNAL.includes(k) && k !== FEEDS);
+// Inboxes are edited as a whole list of { name, provider, from, addresses, server } and saved as
+// email_inboxes plus flat inbox_<name>_<field> keys. API keys never reach the page.
+const INBOXES = 'email_inboxes';
+export const EDITABLE = Object.keys(defaultSettings()).filter((k) => !READ_ONLY.includes(k) && !INTERNAL.includes(k) && k !== FEEDS && k !== INBOXES);
 
 const MAX_LEN = 500;
 const MAX_ITEMS = 100;
@@ -69,6 +73,15 @@ export function settingsView(cfg) {
     platform: process.platform,
     values,
     calendar_feeds: toList(s[FEEDS]).map(redact),
+    // Only the multi-inbox list; the legacy single email_backend stays in `values`.
+    inboxes: usesInboxList(s) ? inboxes(s).map((i) => {
+      const view = { name: i.name, provider: i.provider, from: i.from, addresses: i.addresses, server: i.server };
+      if (isApiInbox(i)) {
+        const src = inboxKeyFor(cfg.pointer, i).source;
+        view.key = src === 'none' ? 'missing' : /RESEND_API_KEY_|resend_api_key_/.test(src) ? 'own' : 'shared'; // never the key itself
+      }
+      return view;
+    }) : [],
     read_only: {
       calendar_publish_command: String(s.calendar_publish_command ?? ''),
       publish_command_is_default: s.calendar_publish_command === DEFAULT_PUBLISH_COMMAND,
@@ -118,6 +131,34 @@ function feedsChange(current, v) {
   return [...new Set(keep)].sort((a, b) => a - b).map((i) => current[i]).concat(added);
 }
 
+// [{ name, provider, from, addresses, server }] → flat updates: email_inboxes, each inbox's keys, and
+// removal (undefined) of the keys of inboxes no longer listed.
+function inboxesChange(current, v) {
+  if (!Array.isArray(v) || v.length > 20) throw new SettingsError(400, 'bad_type', 'email_inboxes must be a list of inboxes');
+  const updates = {}; const names = [];
+  for (const i of v) {
+    if (!i || typeof i !== 'object' || Array.isArray(i)) throw new SettingsError(400, 'bad_type', 'each inbox must be { name, provider, from, addresses, server }');
+    for (const k of Object.keys(i)) if (k !== 'name' && !INBOX_FIELDS.includes(k)) throw new SettingsError(400, 'unknown', `Unknown inbox field "${k}"`);
+    const name = checkString(INBOXES, i.name ?? '').toLowerCase();
+    names.push(name);
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(name)) continue; // validateInboxes reports it
+    const provider = checkString(inboxKey(name, 'provider'), i.provider ?? 'connector');
+    updates[inboxKey(name, 'provider')] = provider;
+    const from = checkString(inboxKey(name, 'from'), i.from ?? '');
+    updates[inboxKey(name, 'from')] = from && provider !== 'connector' ? from : undefined;
+    if (i.addresses !== undefined && (!Array.isArray(i.addresses) || i.addresses.length > MAX_ITEMS)) throw new SettingsError(400, 'bad_type', `${inboxKey(name, 'addresses')} must be a list`);
+    const addrs = (i.addresses ?? []).map((a) => checkString(inboxKey(name, 'addresses'), a)).filter(Boolean);
+    updates[inboxKey(name, 'addresses')] = addrs.length ? addrs : undefined;
+    const server = checkString(inboxKey(name, 'server'), i.server ?? '');
+    updates[inboxKey(name, 'server')] = server && provider === 'connector' ? server : undefined;
+  }
+  updates[INBOXES] = names;
+  for (const k of Object.keys(current)) if (isInboxKey(k) && !names.includes(parseInboxKey(k).name)) updates[k] = undefined;
+  // A default that no longer exists is cleared (unless this save sets it).
+  if (current.email_default_inbox && !names.includes(current.email_default_inbox)) updates.email_default_inbox = '';
+  return updates;
+}
+
 // body: { version, changes: { key: value } }. Returns { changed, schedule_changed }.
 export function saveSettings(cfg, body) {
   if (!body || typeof body !== 'object' || !body.changes || typeof body.changes !== 'object' || Array.isArray(body.changes)) {
@@ -129,9 +170,12 @@ export function saveSettings(cfg, body) {
   }
   const current = cfg.settings;
   const updates = {};
+  let inboxUpdates = null;
   for (const [key, v] of Object.entries(body.changes)) {
     if (READ_ONLY.includes(key) || INTERNAL.includes(key)) throw new SettingsError(400, 'read_only', `${key} can only be changed in Settings.md`);
     if (key === FEEDS) { updates[key] = feedsChange(toList(current[FEEDS]), v); continue; }
+    if (key === INBOXES) { inboxUpdates = inboxesChange(current, v); continue; }
+    if (isInboxKey(key)) throw new SettingsError(400, 'unknown', `Change inboxes through ${INBOXES}`);
     if (!EDITABLE.includes(key)) throw new SettingsError(400, 'unknown', `Unknown setting "${key}"`);
     let nv = coerceChange(key, v);
     if ((key === 'briefing_morning' || key === 'briefing_evening') && nv === 'off') nv = '';
@@ -141,10 +185,20 @@ export function saveSettings(cfg, body) {
   for (const k of Object.keys(updates)) {
     if (JSON.stringify(updates[k]) === JSON.stringify(normalize(k, current[k]))) delete updates[k];
   }
-  const changed = Object.keys(updates);
+  if (inboxUpdates) {
+    const cmp = (k, val) => JSON.stringify(Array.isArray(val) ? val : val ?? '');
+    for (const [k, val] of Object.entries(inboxUpdates)) {
+      if (k in updates) continue; // an explicit email_default_inbox in this save wins
+      const cur = isInboxKey(k) && parseInboxKey(k).field === 'addresses' || k === INBOXES ? toList(current[k]) : current[k];
+      const nv = val === undefined && Array.isArray(cur) ? [] : val;
+      if (cmp(k, nv) !== cmp(k, cur)) updates[k] = val;
+    }
+  }
+  const changed = [...new Set(Object.keys(updates).map((k) => (isInboxKey(k) ? INBOXES : k)))];
   if (!changed.length) return { changed, schedule_changed: false };
 
   const merged = { ...current, ...updates };
+  for (const k of Object.keys(merged)) if (merged[k] === undefined) delete merged[k];
   const errors = validateSettings(merged);
   if (errors.length) throw new SettingsError(422, 'invalid', 'Invalid settings', errors);
   if (updates.tag_prefix) updates.tags = [`${updates.tag_prefix}/settings`];
@@ -162,6 +216,7 @@ export function saveSettings(cfg, body) {
   if (text === null) {
     const { type, tags, ...rest } = merged;
     for (const k of MACHINE_ONLY) delete rest[k];
+    for (const k of Object.keys(rest)) if (rest[k] === undefined) delete rest[k];
     next = buildNote({ type: 'settings', tags: [`${merged.tag_prefix}/settings`], ...rest }, SETTINGS_BODY);
   } else {
     next = setNoteFields(text, updates);

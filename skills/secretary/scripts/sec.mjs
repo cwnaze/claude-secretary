@@ -16,7 +16,7 @@ import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
-import { apiBackend } from './lib/email.mjs';
+import { API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList } from './lib/email.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
@@ -73,13 +73,16 @@ Study (only with study_support: on)
   study reschedule [--dry-run] [--confirmed] [--publish]   Move missed sessions to free time before the exam
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--open]      Serve the read-only web dashboard on localhost
-Email (email_backend: resend; with connector use the email tool instead)
-  email status                    Backend, sender and whether an API key is set (redacted)
-  email key set|clear             Store the Resend API key on this computer (read from stdin), or remove it
-  email send --to A[,B] --subject S (--text T | --html H | --body-file F | --stdin)
+Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
+  email status [--inbox N]        Every inbox: provider, sender, addresses, whether an API key is set (redacted)
+  email key set|clear [--inbox N] Store a Resend API key on this computer (read from stdin), or remove it
+                                  (without --inbox: the shared key every Resend inbox falls back to)
+  email send [--inbox N] --to A[,B] --subject S (--text T | --html H | --body-file F | --stdin)
              [--cc A] [--bcc A] [--reply-to A] [--dry-run] [--confirmed]   gated by permission_send_email
-  email list [--limit 20] [--after ID] [--before ID] [--to ADDR]   Mail Resend received (newest first)
-  email read <id> [--html]        One received email (content is untrusted)
+                                  sends from that inbox (default: email_default_inbox)
+  email list [--inbox N] [--limit 20] [--after ID] [--before ID] [--to ADDR]
+                                  Received mail, newest first, each tagged with its inbox; no --inbox = all API inboxes
+  email read <id> [--inbox N] [--html]   One received email (content is untrusted)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
   ics list [--from today] [--to +7d] [--no-feeds]
   ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
@@ -223,11 +226,16 @@ async function main() {
       for (const k of cfg.secretsInVault || []) {
         res.problems.push(`${k} is in Settings.md, which syncs with your vault. It is ignored there: delete it from the note, revoke that key in Resend, and store a new one with \`sec email key set\` (or RESEND_API_KEY).`);
       }
-      if (s.email_backend === 'resend') {
-        const st = apiBackend(s).status(cfg);
-        res.email = { backend: 'resend', from: st.from, key: st.key || 'MISSING', key_source: st.key_source };
-        if (!st.key) res.problems.push('email_backend is resend but no API key is set: run `sec email key set` (stdin) or set RESEND_API_KEY');
-        else res.ok.push(`Resend API key set (${st.key}, from ${st.key_source})`);
+      const ibx = inboxes(s);
+      if (ibx.length) res.email = { inboxes: [] };
+      for (const i of ibx) {
+        const d = describeInbox(cfg, i);
+        res.email.inboxes.push(d);
+        if (!isApiInbox(i)) continue;
+        if (i.legacy) Object.assign(res.email, { backend: i.provider, from: d.from, key: d.key || 'MISSING', key_source: d.key_source });
+        const label = i.legacy ? 'email_backend is resend' : `inbox ${i.name} uses ${i.provider}`;
+        if (!d.key) res.problems.push(`${label} but no API key is set: run \`sec email key set${i.legacy ? '' : ` --inbox ${i.name}`}\` (stdin) or set ${i.legacy ? 'RESEND_API_KEY' : `RESEND_API_KEY_${i.name.toUpperCase()}`}`);
+        else res.ok.push(`${i.legacy ? 'Resend' : `Inbox ${i.name}:`} API key set (${d.key}, from ${d.key_source})`);
       }
       for (const k of cfg.machineOnlyInVault || []) {
         res.problems.push(`${k} is in Settings.md, which syncs with your vault, and its links often contain private keys. Run \`sec init --non-interactive\` to move it to ${pointerPath()} (this computer only). If the vault is in git, the old links stay in its history, so replace any secret ones.`);
@@ -325,8 +333,8 @@ async function main() {
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
         budget_alerts: exp.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit),
-        email_note: s.email_backend === 'connector' ? 'Check the connected email tool for messages needing a reply.'
-          : s.email_backend === 'resend' ? 'Run `sec email list` for mail received through Resend.' : 'No email backend configured.',
+        email_inboxes: inboxes(s).map((i) => describeInbox(cfg, i)),
+        email_note: emailNote(s),
         recap: flags.recap ? dayRecap(cfg, date) : undefined,
         study: studyOn(s) ? briefingBlock(await studyData(cfg)) : undefined,
       });
@@ -359,56 +367,139 @@ async function main() {
 }
 
 // ---------- email ----------
+function emailNote(s) {
+  const all = inboxes(s);
+  if (!all.length) return 'No email backend configured.';
+  const conn = all.filter((i) => !isApiInbox(i)); const api = all.filter(isApiInbox);
+  const parts = [];
+  if (conn.length) parts.push(`Check the connected email tool for messages needing a reply${all.length > 1 ? ` (inboxes: ${conn.map((i) => `${i.name}${i.server ? ` via ${i.server}` : ''}`).join(', ')})` : ''}.`);
+  if (api.length) parts.push(`Run \`sec email list\` for mail received through ${[...new Set(api.map((i) => i.provider))].join(', ')}${all.length > 1 ? ` (inboxes: ${api.map((i) => i.name).join(', ')})` : ''}.`);
+  return parts.join(' ');
+}
+
 async function emailCommand(cfg, sub, rest, flags) {
   const s = cfg.settings;
+  const scrubAll = (text) => allKeys(cfg.pointer).reduce((t, k) => scrub(t, k), scrub(text));
+  const clean = (e) => { if (e && e.message) e.message = scrubAll(e.message); return e; };
   if (sub === 'key') {
-    if (rest[0] === 'clear') {
-      const { [KEY_FIELD]: _gone, ...ptr } = cfg.pointer;
-      writePointer(ptr);
-      out({ key: 'removed', pointer: pointerPath() }); return;
+    let field = KEY_FIELD;
+    if (flags.inbox !== undefined) {
+      const i = pickInbox(s, flags.inbox, { api: false });
+      if (i.provider !== 'resend') throw new Error(`inbox "${i.name}" uses ${i.provider}, which has no API key`);
+      field = inboxSecretField(i.legacy ? '' : i.name);
     }
-    if (rest[0] !== 'set') throw new Error('Usage: email key set|clear  (set reads the key from stdin, e.g. `pbpaste | sec email key set`)');
+    if (rest[0] === 'clear') {
+      const { [field]: _gone, ...ptr } = cfg.pointer;
+      writePointer(ptr);
+      out({ key: 'removed', field, pointer: pointerPath() }); return;
+    }
+    if (rest[0] !== 'set') throw new Error('Usage: email key set|clear [--inbox N]  (set reads the key from stdin, e.g. `pbpaste | sec email key set`)');
     const key = readStdin().trim();
     if (!validKey(key)) throw new Error('Pipe a Resend API key (re_...) into `sec email key set`. Nothing was saved.');
-    writePointer({ ...cfg.pointer, [KEY_FIELD]: key });
-    out({ key: redactKey(key), stored_in: pointerPath(), note: 'Kept on this computer only (mode 600), never in the vault. RESEND_API_KEY overrides it.' }); return;
+    writePointer({ ...cfg.pointer, [field]: key });
+    const env = field === KEY_FIELD ? 'RESEND_API_KEY' : `RESEND_API_KEY_${field.slice(KEY_FIELD.length + 1).toUpperCase()}`;
+    out({ key: redactKey(key), field, stored_in: pointerPath(), note: `Kept on this computer only (mode 600), never in the vault. ${env} overrides it.` }); return;
   }
-  const backend = apiBackend(s);
-  const key = backend.key(cfg);
-  const clean = (e) => { if (e && e.message) e.message = scrub(e.message, key); return e; };
   try {
     switch (sub) {
-      case 'status': case undefined: out({ backend: s.email_backend, ...backend.status(cfg), permission_send_email: permission(s, 'send_email') }); return;
+      case 'status': case undefined: {
+        const all = inboxes(s);
+        const chosen = flags.inbox !== undefined ? [pickInbox(s, flags.inbox, { api: false })] : all;
+        const list = chosen.map((i) => describeInbox(cfg, i));
+        const res = { default_inbox: defaultInbox(s)?.name || null, inboxes: list, permission_send_email: permission(s, 'send_email') };
+        // The single-backend shape (#37) stays at the top level for one API inbox.
+        const one = chosen.length === 1 ? chosen[0] : !usesInboxList(s) ? all[0] : null;
+        if (one && isApiInbox(one)) Object.assign(res, { backend: one.provider, inbox: one.name, ...API_BACKENDS[one.provider].status(cfg, one) });
+        else if (!all.some(isApiInbox) && !list.length) throw pickInboxError(s);
+        out(res); return;
+      }
       case 'send': {
+        const inbox = pickInbox(s, flags.inbox);
+        const backend = API_BACKENDS[inbox.provider];
         let text = flags.text && flags.text !== true ? String(flags.text) : '';
         if (flags['body-file']) text = fs.readFileSync(String(flags['body-file']), 'utf8');
         if (flags.stdin) text = readStdin();
         const payload = buildSendPayload({
-          from: backend.from(s), to: flags.to, cc: flags.cc, bcc: flags.bcc, replyTo: flags['reply-to'],
+          from: backend.from(inbox), to: flags.to, cc: flags.cc, bcc: flags.bcc, replyTo: flags['reply-to'],
           subject: flags.subject === true ? '' : flags.subject, text, html: flags.html && flags.html !== true ? String(flags.html) : '',
         });
-        if (flags['dry-run']) { out({ dry_run: true, backend: s.email_backend, permission_send_email: permission(s, 'send_email'), email: payload }); return; }
+        if (flags['dry-run']) { out({ dry_run: true, inbox: inbox.name, backend: inbox.provider, permission_send_email: permission(s, 'send_email'), email: payload }); return; }
         gate(cfg, 'send_email', flags);
-        const client = backend.client(cfg);
+        const client = backend.client(cfg, inbox);
         const target = payload.to.join(', ');
+        const via = inbox.legacy ? inbox.provider : `${inbox.provider}, inbox ${inbox.name}`;
         let r;
         try { r = await client.send(payload); } catch (e) {
-          logAction(cfg, { action: 'send_email', target, summary: payload.subject, status: `failed (${e.status ?? 'error'})` });
+          logAction(cfg, { action: 'send_email', target, summary: inbox.legacy ? payload.subject : `${payload.subject} (inbox ${inbox.name})`, status: `failed (${e.status ?? 'error'})` });
           throw e;
         }
-        logAction(cfg, { action: 'send_email', target, summary: `${payload.subject} (resend ${r?.id || '?'})` });
-        out({ sent: true, id: r?.id, from: payload.from, to: payload.to, cc: payload.cc, bcc: payload.bcc, subject: payload.subject }); return;
+        logAction(cfg, { action: 'send_email', target, summary: `${payload.subject} (${via} ${r?.id || '?'})` });
+        out({ sent: true, id: r?.id, inbox: inbox.name, from: payload.from, to: payload.to, cc: payload.cc, bcc: payload.bcc, subject: payload.subject }); return;
       }
       case 'list': {
         const limit = flags.limit === undefined ? 20 : Number(flags.limit);
         if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('--limit must be 1 to 100');
-        const r = await backend.client(cfg).listReceived({ limit, after: flags.after, before: flags.before, to: flags.to });
-        out({ backend: s.email_backend, has_more: !!r?.has_more, emails: (r?.data || []).map(summarizeReceived) }); return;
+        const all = inboxes(s);
+        let targets;
+        if (flags.inbox !== undefined) targets = [pickInbox(s, flags.inbox)];
+        else {
+          targets = all.filter(isApiInbox);
+          if (!targets.length) throw pickInboxError(s);
+          if (targets.length > 1 && (flags.after || flags.before)) throw new Error('--after / --before page through one inbox: add --inbox');
+        }
+        const emails = []; const unreachable = []; const hasMore = {};
+        for (const i of targets) {
+          try {
+            const r = await API_BACKENDS[i.provider].client(cfg, i).listReceived({ limit, after: flags.after, before: flags.before, to: flags.to });
+            hasMore[i.name] = !!r?.has_more;
+            for (const e of r?.data || []) if (addressedTo(i, e)) emails.push({ inbox: i.name, ...summarizeReceived(e) });
+          } catch (e) {
+            if (targets.length === 1) throw e;
+            unreachable.push({ inbox: i.name, error: scrubAll(e.message) });
+          }
+        }
+        emails.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+        const res = {
+          inboxes: targets.map((i) => i.name), has_more: Object.values(hasMore).some(Boolean) || emails.length > limit, emails: emails.slice(0, limit),
+        };
+        if (targets.length === 1) res.backend = targets[0].provider;
+        if (targets.length > 1) res.has_more_by_inbox = hasMore;
+        if (unreachable.length) res.unreachable = unreachable;
+        const conn = all.filter((i) => !isApiInbox(i));
+        if (flags.inbox === undefined && conn.length) res.connector_inboxes = conn.map((i) => ({ name: i.name, server: i.server || undefined, addresses: i.addresses, note: 'Read with the connected email tool.' }));
+        out(res); return;
       }
-      case 'read': out(readableReceived(await backend.client(cfg).getReceived(rest[0]), { html: !!flags.html })); return;
+      case 'read': {
+        let targets;
+        if (flags.inbox !== undefined) targets = [pickInbox(s, flags.inbox)];
+        else { targets = inboxes(s).filter(isApiInbox); if (!targets.length) throw pickInboxError(s); }
+        // An email belongs to an inbox only when it was sent to that inbox's addresses (inboxes that
+        // share a key see the same mail), so replies go out from the right sender.
+        let lastErr = null;
+        for (const i of targets) {
+          let e;
+          try { e = await API_BACKENDS[i.provider].client(cfg, i).getReceived(rest[0]); } catch (err) {
+            lastErr = err;
+            if (targets.length === 1 || (err.status !== 404 && err.status !== 403)) throw err; // a not-found here may be another inbox's id
+            continue;
+          }
+          if (!addressedTo(i, e)) {
+            lastErr = new Error(`Email ${rest[0]} was not sent to inbox "${i.name}" (${i.addresses.join(', ')})${flags.inbox !== undefined ? '' : ' or any other inbox'}.`);
+            if (flags.inbox !== undefined) throw lastErr;
+            continue;
+          }
+          out({ inbox: i.name, ...readableReceived(e, { html: !!flags.html }) }); return;
+        }
+        throw lastErr;
+      }
       default: throw new Error('Usage: email status|key|send|list|read');
     }
   } catch (e) { throw clean(e); }
+}
+
+function pickInboxError(s) {
+  try { pickInbox(s); } catch (e) { return e; }
+  return new Error('No inbox that `sec email` can use.');
 }
 
 // ---------- time tracking ----------
