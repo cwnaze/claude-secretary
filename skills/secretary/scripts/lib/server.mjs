@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.mjs';
 import { homeData, contactsData } from './dashboard.mjs';
+import { studyData } from './study.mjs';
 
 export const DEFAULT_PORT = 7410;
 export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../ui');
@@ -68,6 +69,11 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           return json(res, 200, contactsData(cfg));
+        }
+        if (url.pathname === '/api/study') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          return json(res, 200, await studyData(cfg));
         }
         return json(res, 404, { error: 'not_found' });
       }

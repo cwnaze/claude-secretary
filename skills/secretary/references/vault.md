@@ -115,7 +115,7 @@ status: draft | sent | open | paid | overdue | void
 them from event titles that match `course_pattern`; class meetings are read from recurring events.
 ```yaml
 code: CS101
-title: Intro to Programming     # blank until someone fills it in
+name: Intro to Programming      # blank until someone fills it in
 term: Fall 2026                 # from term_name
 instructor: "[[Jane Doe]]"
 tas: []
@@ -136,7 +136,7 @@ vault_hub: "[[CS101]]"          # the course's own hub note, if any
 ```yaml
 course: CS101
 kind: exam | quiz
-title: Midterm
+name: Midterm                   # the title without the course code
 date: 2026-11-18T14:00          # moves when the calendar event moves
 end: 2026-11-18T15:30
 location: ""
