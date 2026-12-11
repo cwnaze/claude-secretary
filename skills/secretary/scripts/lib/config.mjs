@@ -114,9 +114,14 @@ export function loadConfig({ required = true } = {}) {
   // Machine-only keys come from the pointer. A Settings.md written before they moved
   // still works, but `sec check` flags it until `sec init` moves them out of the vault.
   const inVault = MACHINE_ONLY.filter((k) => vaultData[k] !== undefined && listOf(vaultData[k]).length);
-  for (const k of MACHINE_ONLY) if (ptr[k] !== undefined) settings[k] = listOf(ptr[k]);
+  // Both lists count, so a feed added to Settings.md by hand (or by an older version on
+  // another computer) isn't silently dropped once the pointer has the key.
+  for (const k of MACHINE_ONLY) if (ptr[k] !== undefined) settings[k] = mergeLists(ptr[k], vaultData[k]);
   return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr, machineOnlyInVault: inVault };
 }
+
+// Union of two list-ish values (arrays or comma strings), order kept, duplicates dropped.
+export const mergeLists = (...vs) => [...new Set(vs.flatMap(listOf))];
 
 const listOf = (v) => (Array.isArray(v) ? v : String(v ?? '').split(',')).map((x) => String(x).trim()).filter(Boolean);
 

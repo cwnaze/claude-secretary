@@ -621,4 +621,13 @@ test('feeds: kept in the pointer file, never in the synced Settings.md (#28)', (
   assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [legacy]);
   assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('legacysecret'));
   assert.ok(!run('check').json.problems.some((p) => /calendar_feeds/.test(p)));
+
+  // A pointer that already has the key (even empty) doesn't hide or delete a feed in Settings.md.
+  const added = 'https://example.com/added-by-hand.ics';
+  fs.writeFileSync(pointer, JSON.stringify({ vault, root: 'Secretary', calendar_feeds: [] }));
+  fs.writeFileSync(settingsFile, setNoteFields(fs.readFileSync(settingsFile, 'utf8'), { calendar_feeds: [added] }));
+  assert.deepEqual(loadConfigIn(home).settings.calendar_feeds, [added]);
+  assert.equal(run('init', '--non-interactive').code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [added]);
+  assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('added-by-hand'));
 });

@@ -7,7 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import {
-  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig, MACHINE_ONLY,
+  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
   expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND,
 } from './config.mjs';
 import { readNoteText } from './yaml.mjs';
@@ -181,7 +181,8 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       ?? readSettingsAt(prevPtr) ?? {};
     Object.assign(s, Object.fromEntries(Object.entries(prev).filter(([, v]) => v !== null)));
     // Machine-only settings (feed URLs) live in this computer's pointer file, not the vault.
-    for (const k of MACHINE_ONLY) if (prevPtr?.[k] !== undefined) s[k] = prevPtr[k];
+    // Merge in any copy still in Settings.md so moving it out never loses a URL.
+    for (const k of MACHINE_ONLY) if (prevPtr?.[k] !== undefined) s[k] = mergeLists(prevPtr[k], prev[k]);
 
     // 2. Organisation
     s.organize_by = await choose('Organise notes by', ['folders', 'tags'], s.organize_by);
