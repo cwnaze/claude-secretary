@@ -42,6 +42,7 @@ the user's explicit confirmation (or `--force` after confirming a risky edit).
 | To-dos, promises, waiting-on, nudges, weekly review | `/secretary:followups` |
 | People, birthdays, keep in touch, "who is X" | `/secretary:contacts` |
 | Receipts, expenses, invoices, budget | `/secretary:expenses` |
+| Exams, study plans, courses, assignments (students) | `/secretary:study` |
 | First-time setup or reconfigure | `/secretary:setup` |
 
 ## Permission protocol (non-negotiable)

@@ -1,7 +1,7 @@
-:HL["/_next/static/chunks/1iupg4h911k0m.css","style"]
-:HL["/_next/static/media/707639bcf3473522-s.p.0aknez3djyq1v.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/chunks/30zaois-52vp6.css","style"]
+:HL["/_next/static/media/7c42b85337e0c4bb-s.p.012bmydply3go.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 :HL["/_next/static/media/9d473eb2c81ea1b1-s.p.33u8lzvd44aqk.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
-:HL["/_next/static/chunks/330ckk2arav3_.css","style"]
+:HL["/_next/static/chunks/2c4rq5g3ynufp.css","style"]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"expenses","h":96,"c":"$Q2"}]]
-0:{"b":"gPKK_ASNxCAnygTSNUIJR","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"BG2lh0_P-JkzaEbbp8Gm1","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

@@ -58,8 +58,29 @@ export function defaultSettings() {
     time_tracking: true,
     time_group_by: 'summary',
     time_min_samples: 3,
+    // Student support (off unless the user says they're a student). See references/settings.md.
+    study_support: 'off',
+    school: '',
+    term_name: '',
+    term_start: '',
+    term_end: '',
+    study_plan_lead_days: 10,
+    study_session_min: 90,
+    study_max_sessions_per_day: 2,
+    study_preferred_times: [],
+    study_days: [],
+    study_debrief: true,
+    exam_patterns: ['exam', 'midterm', 'final', 'quiz', 'test'],
+    course_pattern: DEFAULT_COURSE_PATTERN,
+    engram_home: '',
   };
 }
+
+// Letters then digits, with an optional space or hyphen and suffix letter:
+// CS101, COP3530, MATH 2210, BIO-110L. Override with course_pattern.
+export const DEFAULT_COURSE_PATTERN = '\\b[A-Z]{2,4}[ -]?\\d{3,4}[A-Z]?\\b';
+
+export const studyOn = (settings) => ['on', 'true', 'yes'].includes(String(settings.study_support ?? 'off').toLowerCase());
 
 // Settings kept in the pointer file (~/.claude-secretary.json, mode 600, never synced)
 // instead of Settings.md, which lives in the vault and syncs with it. Feed URLs often
@@ -201,6 +222,21 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
   numbers, so "Homework 4" and "Homework 5" match), **prefix** (the part before ":" or " - "),
   **code** (a course-style code like PHY2048), or **tag** (a #tag in the title).
 - **time_min_samples** — finished blocks of a kind needed before estimates change anything.
+
+## Study (students only)
+Off unless \`study_support: on\`. Then the secretary reads exams and assignments from your
+calendar and feeds (any school's LMS calendar link works: Canvas, Blackboard, Moodle,
+Brightspace…), keeps a note per course, exam and study plan, and books study blocks
+\`study_plan_lead_days\` before each exam:
+- **learn**: one \`study_session_min\` block per one or two units, spread over the first days.
+- **reps**: 30-minute reviews 1, 3 and 6 days after each learn block (dropped first when time is tight).
+- **exam**: a practice exam at the real exam's length, two or three days before.
+- **debrief** (\`study_debrief\`): 30 minutes the day before.
+
+At most \`study_max_sessions_per_day\` blocks a day across all courses, inside
+\`study_preferred_times\` (e.g. \`19:00-22:00\`; otherwise work_start to hard_stop) on
+\`study_days\` (blank means work_days). \`exam_patterns\` are the words that mark an event as an
+exam or quiz; \`course_pattern\` is the regular expression for course codes in event titles.
 
 Never put passwords, API keys or account numbers in this note.
 `;

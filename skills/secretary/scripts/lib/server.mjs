@@ -9,10 +9,11 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './config.mjs';
+import { loadConfig, studyOn } from './config.mjs';
 import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs';
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 import { dashboardTime, TimeError } from './timelog.mjs';
+import { studyData } from './study.mjs';
 
 export const DEFAULT_PORT = 7410;
 export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../ui');
@@ -133,6 +134,13 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           return json(res, 200, contactsData(cfg));
+        }
+        if (url.pathname === '/api/study') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          // ?probe=1: just whether study support is on (the nav asks on every page)
+          if (url.searchParams.get('probe')) return json(res, 200, { enabled: studyOn(cfg.settings) });
+          return json(res, 200, await studyData(cfg));
         }
         if (url.pathname === '/api/expenses') {
           let cfg;

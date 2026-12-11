@@ -82,6 +82,17 @@ otherwise. Keep it to as few rounds as possible:
    takes to size new blocks. Mention it in one line; ask only if they want it
    off (`time_tracking=false`) or want tasks grouped by course code or #tag
    instead of title (`time_group_by=code|tag|prefix`).
+11. **Are you a student?** If no, leave `study_support` off and skip this. If yes:
+    `study_support=on`, the school and term name (optional), term dates
+    (`term_start`, `term_end`, YYYY-MM-DD), and their school's calendar link: any
+    LMS (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) can export an
+    .ics link; add it to `calendar_feeds`. Ask how many days before an exam study
+    should start (`study_plan_lead_days`, default 10), preferred study times
+    (`study_preferred_times`, e.g. `19:00-22:00`) and days (`study_days`, blank =
+    work days). After `sec init`, run `sec study courses sync` and `sec study scan`
+    and show the courses and exams found; if the course codes look wrong, set
+    `course_pattern` (a regular expression; the default matches CS101, COP3530,
+    MATH 2210). Details: the study skill.
 
 ## 3. Write
 
