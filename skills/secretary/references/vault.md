@@ -110,6 +110,20 @@ reimbursable: true
 reimbursed: false
 attachment: "[[Blue Bottle 2026-11-05.jpg]]"
 ```
+Imported by `sec plaid sync` (bank sync) they also have:
+```yaml
+payment: Chase •••• 4417            # institution + last 4 from Plaid, never the full number
+source: plaid
+plaid_id: <transaction id>          # how re-syncs find the note (idempotent)
+plaid_pending_id: <id>              # when a pending charge posted under a new id
+pending: true | false
+plaid_category: FOOD_AND_DRINK      # Plaid's category; `category` is yours to change
+plaid_category_detailed: FOOD_AND_DRINK_COFFEE
+refund: true                        # only with plaid_include_credits (negative amount)
+status: removed                     # the bank dropped it; excluded from every total
+```
+Sync updates `amount`, `date`, `currency`, `pending` (and `category` only while it is
+still the one Plaid's category maps to) in place. It never moves or deletes a note.
 
 **invoice**
 ```yaml

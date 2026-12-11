@@ -97,6 +97,12 @@ export interface ContactsData { today: string; vault: string; root: string; peop
 export interface Expense {
   path: string; title: string; date: string | null; vendor: string; amount: number | null; currency: string;
   category: string; payment?: string; reimbursable: boolean; reimbursed: boolean; receipt: boolean;
+  bank?: boolean; pending?: boolean; // bank?: imported by `sec plaid sync`
+}
+// Linked banks (Plaid) and when they last synced. Never tokens or ids.
+export interface BankSync {
+  linked: number; last_sync: string | null;
+  institutions: { name: string; last_sync: string | null; accounts: { name: string; mask: string | null }[] }[];
 }
 export interface Invoice {
   path: string; title: string; direction: 'payable' | 'receivable'; counterparty?: string; number?: string;
@@ -112,6 +118,7 @@ export interface ExpensesData {
   unreadable: string[];
   reimbursements: { items: Expense[]; totals_by_currency: Record<string, number> };
   invoices: Invoice[];
+  bank_sync: BankSync | null;
 }
 
 // Shape of GET /api/inbox (inboxData in dashboard.mjs).

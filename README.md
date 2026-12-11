@@ -64,7 +64,7 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 | `/secretary:meetings` | Prep briefs and agendas, minutes, action items → follow-ups, recap drafts |
 | `/secretary:followups` | To-dos, promises you made, things you're waiting on, nudges, weekly review |
 | `/secretary:contacts` | Person notes, birthdays, last contact, keep-in-touch reminders; people you email with are added automatically (`contacts_from_email`) |
-| `/secretary:expenses` | Receipts, reimbursements, invoices/bills, monthly budget |
+| `/secretary:expenses` | Receipts, reimbursements, invoices/bills, monthly budget; optional bank sync through Plaid |
 | `/secretary:study` | For students (`study_support: on`): exams and assignments from the calendar and school feeds, study plans booked before each exam, rescheduling missed sessions, Study tab |
 
 You don't have to type the commands: "brief me", "when am I free Thursday?" or
@@ -225,12 +225,36 @@ you never become your own contact. The dashboard's Settings page can add, edit
 and remove inboxes; API keys are never shown or set there. Without
 `email_inboxes`, the single `email_backend` keeps working as before.
 
+### Bank sync through Plaid (optional)
+
+Card and bank transactions can become expense notes on their own, through
+[Plaid](https://plaid.com) with your own Plaid account (Sandbox is free for trying it;
+real banks need Plaid's Production approval):
+
+1. At dashboard.plaid.com → Developers → Keys, copy the client_id and the secret for
+   the environment you'll use. Store them on this computer:
+   ```sh
+   printf '%s %s' "<client_id>" "<secret>" | sec plaid key set --env sandbox   # or production
+   ```
+   They go only in `~/.claude-secretary.json` (mode 600), never your vault, and are
+   only ever shown redacted. `PLAID_CLIENT_ID` / `PLAID_SECRET` / `PLAID_ENV` override them.
+2. `sec plaid link` prints a one-time `http://127.0.0.1:…` link. Open it in your browser
+   and sign in to your bank in Plaid's window (Sandbox: user_good / pass_good). The
+   bank's access token is kept in `~/.claude-secretary.plaid.json` (mode 600).
+3. `sec plaid sync` (or just a briefing, see `plaid_sync_on_briefing`) imports new
+   transactions as `source: plaid` expense notes: merchant, amount, date, category
+   (mapped to your budget categories with `plaid_category_map`) and
+   `<bank> •••• <last 4>`, never a full account or card number. Re-running is safe:
+   pending charges that post and changed amounts update the same note, and a
+   transaction the bank drops is marked `status: removed`, never deleted. Transfers
+   and card payments are skipped. `sec plaid unlink "<bank>"` revokes access.
+
 ## The `sec` helper
 
 While the plugin is enabled, `sec` is on Claude's PATH (from `bin/`). It is a
 zero-dependency Node CLI (`sec help`) for notes and views (`followups due`,
 `people due`, `invoices due`, `expenses summary`, `briefing-data`), plus `schedule` for automatic
-briefings and `email` for API-backed inboxes (Resend). It also
+briefings, `email` for API-backed inboxes (Resend) and `plaid` for bank sync. It also
 handles ICS: RRULE, EXDATE, RECURRENCE-ID, TZID/DST, free-slot search, editing
 and publishing.
 
@@ -251,7 +275,9 @@ Secretary through Claude.
 `--open` to open your browser). Outside Claude Code, run `npx claude-secretary ui`; it reads the
 same vault and doesn't need Claude Code running. The home page is today's briefing: your day ruled by the hour
 with the current time marked, drafts held for your OK, blocked send attempts, follow-ups due,
-people to reach this week, and this month's spend. Contacts is your address book: search,
+people to reach this week, and this month's spend. Expenses shows a month against your budget,
+the ledger (bank-synced charges marked pending until they post) and when each linked bank last
+synced. Contacts is your address book: search,
 who's due a catch-up or has a birthday coming, and for each person their details, open
 follow-ups, meetings and notes. Rows open the note in Obsidian. During a block on today's
 calendar, the home page shows **Start**, then **Finish**: the times go in a Time log note in

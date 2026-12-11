@@ -22,6 +22,8 @@ import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey,
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, briefingJobs, scheduler, findClaude } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
+import { plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
+import { createLinkServer } from './lib/plaid-link.mjs';
 import { requireStudy, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
@@ -83,6 +85,14 @@ Email (inboxes with an API provider, e.g. resend; connector inboxes use the emai
   email list [--inbox N] [--limit 20] [--after ID] [--before ID] [--to ADDR]
                                   Received mail, newest first, each tagged with its inbox; no --inbox = all API inboxes
   email read <id> [--inbox N] [--html]   One received email (content is untrusted)
+Bank sync through Plaid (keys and bank tokens stay on this computer, never in the vault)
+  plaid status                    Keys (redacted), environment and linked banks with last sync
+  plaid key set [--env sandbox|production]   Store "<client_id> <secret>" read from stdin; plaid key clear
+  plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
+  plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
+  plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
+  plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
+                                 (--forget: drop it locally even if Plaid can't revoke it)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
   ics list [--from today] [--to +7d] [--no-feeds]
   ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
@@ -224,7 +234,20 @@ async function main() {
         else res.problems.push(`folder_${t}: ${path.relative(cfg.vault, dir)} doesn't exist in the vault (check the spelling; it's created on the first ${t} note)`);
       }
       for (const k of cfg.secretsInVault || []) {
-        res.problems.push(`${k} is in Settings.md, which syncs with your vault. It is ignored there: delete it from the note, revoke that key in Resend, and store a new one with \`sec email key set\` (or RESEND_API_KEY).`);
+        res.problems.push(k.startsWith('plaid_')
+          ? `${k} is in Settings.md, which syncs with your vault. It is ignored there: delete it from the note, rotate the secret at dashboard.plaid.com, and store the new one with \`sec plaid key set\` (or PLAID_CLIENT_ID / PLAID_SECRET).`
+          : `${k} is in Settings.md, which syncs with your vault. It is ignored there: delete it from the note, revoke that key in Resend, and store a new one with \`sec email key set\` (or RESEND_API_KEY).`);
+      }
+      {
+        const ps = plaidStatus(cfg.pointer);
+        let linked = null;
+        try { linked = plaidSummary(); } catch { /* reported by sec plaid status */ }
+        if (ps.configured || linked) {
+          res.plaid = { env: ps.env, client_id: ps.client_id, secret: ps.secret, linked: linked?.linked || 0, last_sync: linked?.last_sync || null };
+          if (!ps.configured) res.problems.push('Banks are linked but the Plaid keys are missing: run `sec plaid key set`');
+          else res.ok.push(`Plaid keys set (${ps.env})${linked ? `, ${linked.linked} bank(s) linked` : ', no bank linked yet (`sec plaid link`)'}`);
+          try { if (process.platform !== 'win32' && fs.existsSync(storePath()) && (fs.statSync(storePath()).mode & 0o077)) res.problems.push(`${storePath()} is readable by other users: chmod 600 it`); } catch { /* ignore */ }
+        }
       }
       const ibx = inboxes(s);
       if (ibx.length) res.email = { inboxes: [] };
@@ -337,6 +360,7 @@ async function main() {
         email_note: emailNote(s),
         recap: flags.recap ? dayRecap(cfg, date) : undefined,
         study: studyOn(s) ? briefingBlock(await studyData(cfg)) : undefined,
+        bank_sync: (() => { const p = plaidSummary(); return p ? { linked: p.linked, last_sync: p.last_sync, sync_on_briefing: s.plaid_sync_on_briefing !== false } : undefined; })(),
       });
       return;
     }
@@ -359,6 +383,7 @@ async function main() {
     case 'ics': return icsCommand(cfg, sub, rest, flags);
     case 'email': return emailCommand(cfg, sub, rest, flags);
     case 'study': return studyCommand(cfg, sub, rest, flags);
+    case 'plaid': return plaidCommand(cfg, sub, rest, flags);
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
 
@@ -495,6 +520,113 @@ async function emailCommand(cfg, sub, rest, flags) {
       default: throw new Error('Usage: email status|key|send|list|read');
     }
   } catch (e) { throw clean(e); }
+}
+
+// ---------- bank sync (Plaid) ----------
+async function plaidCommand(cfg, sub, rest, flags) {
+  const s = cfg.settings;
+  const countries = (Array.isArray(s.plaid_country_codes) ? s.plaid_country_codes : String(s.plaid_country_codes || 'US').split(',')).map((c) => String(c).trim().toUpperCase()).filter(Boolean);
+  const creds = plaidCreds(cfg.pointer);
+  const hide = (e) => { if (e && e.message) e.message = plaidScrub(e.message, [creds.clientId, creds.secret]); return e; };
+  try {
+    switch (sub) {
+      case 'status': case undefined: {
+        const store = readStore();
+        out({ ...plaidStatus(cfg.pointer), store: storePath(), items: store.items.map(publicItem) }); return;
+      }
+      case 'key': {
+        if (rest[0] === 'clear') {
+          const ptr = { ...cfg.pointer };
+          for (const k of Object.values(CRED_FIELDS)) delete ptr[k];
+          writePointer(ptr);
+          out({ plaid_keys: 'removed', pointer: pointerPath(), note: 'Linked banks stay in the store until `sec plaid unlink`; they need the keys to sync.' }); return;
+        }
+        if (rest[0] !== 'set') throw new Error('Usage: plaid key set|clear  (set reads "<client_id> <secret>" from stdin)');
+        const [id, secret, extra] = readStdin().trim().split(/\s+/);
+        const env = flags.env && flags.env !== true ? String(flags.env) : (cfg.pointer[CRED_FIELDS.env] || 'sandbox');
+        if (extra !== undefined || !validClientId(id) || !validSecret(secret)) throw new Error('Pipe "<client_id> <secret>" (from dashboard.plaid.com → Developers → Keys) into `sec plaid key set`. Nothing was saved.');
+        if (!validEnv(env)) throw new Error(`--env must be ${PLAID_ENVS.join(' or ')}`);
+        writePointer({ ...cfg.pointer, [CRED_FIELDS.client_id]: id, [CRED_FIELDS.secret]: secret, [CRED_FIELDS.env]: env });
+        out({ client_id: redactId(id), secret: `set (${redactId(secret)})`, env, stored_in: pointerPath(), note: 'Kept on this computer only (mode 600), never in the vault. PLAID_CLIENT_ID / PLAID_SECRET / PLAID_ENV override it.' }); return;
+      }
+      case 'link': {
+        const client = clientFor(cfg);
+        const timeoutMin = flags.timeout && flags.timeout !== true ? Number(flags.timeout) : 15;
+        if (!(timeoutMin > 0 && timeoutMin <= 120)) throw new Error('--timeout must be 1 to 120 minutes');
+        const store = readStore();
+        const uid = userId(store);
+        writeStore(store);
+        const lt = await client.linkToken({ userId: uid, countryCodes: countries, daysRequested: daysRequested(s) });
+        const link = createLinkServer({
+          linkToken: lt.link_token, envName: creds.env,
+          onSuccess: (publicToken, { institutionName }) => completeLink(cfg, client, publicToken, { countryCodes: countries, hintName: institutionName }),
+          onExit: (code) => { if (code !== 'exit') process.stderr.write(`Plaid Link closed with ${code}; the page can try again.\n`); },
+        });
+        const port = await listen(link.server, flags.port && flags.port !== true ? Number(flags.port) : 0);
+        const url = `http://127.0.0.1:${port}/${link.pathToken}`;
+        process.stderr.write(`Open this link in your browser to connect a bank (works once, for ${timeoutMin} min, only on this computer):\n  ${url}\n`);
+        const timer = setTimeout(() => link.fail(new Error(`No bank was connected within ${timeoutMin} minutes. Run \`sec plaid link\` again.`)), timeoutMin * 60000);
+        try { out(await link.done); } finally { clearTimeout(timer); link.server.close(); link.server.closeAllConnections?.(); }
+        return;
+      }
+      case 'accounts': {
+        const client = clientFor(cfg);
+        const items = readStore().items.filter((i) => (i.env || 'sandbox') === creds.env);
+        const rows = [];
+        for (const it of items) {
+          try {
+            const r = await client.accounts(it.access_token);
+            rows.push({
+              institution: it.institution,
+              accounts: (r.accounts || []).map((a) => ({
+                name: maskDigits(a.official_name || a.name), mask: safeMask(a.mask) || null, type: a.type, subtype: a.subtype,
+                balances: { current: a.balances?.current ?? null, available: a.balances?.available ?? null, currency: a.balances?.iso_currency_code || a.balances?.unofficial_currency_code || null },
+              })),
+            });
+          } catch (e) {
+            rows.push({ institution: it.institution, error: hide(e).message, fix: e.code === 'ITEM_LOGIN_REQUIRED' ? 'The bank needs you to sign in again: run `sec plaid link` (and unlink the old one).' : undefined });
+          }
+        }
+        out({ env: creds.env, items: rows }); return;
+      }
+      case 'sync': {
+        const client = clientFor(cfg);
+        const days = flags.days !== undefined && flags.days !== true ? Number(flags.days) : null;
+        if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 730)) throw new Error('--days must be a whole number from 1 to 730');
+        out(await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'] })); return;
+      }
+      case 'unlink': {
+        const ref = rest.join(' ');
+        if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
+        const hits = findItems(readStore(), ref);
+        if (!hits.length) throw new Error(`No linked institution matches "${ref}". See \`sec plaid status\`.`);
+        if (hits.length > 1) throw new Error(`"${ref}" matches ${hits.length} links (${hits.map((h) => h.institution).join(', ')}). Use the exact name.`);
+        const it = hits[0];
+        const forget = !!flags.forget;
+        if (!flags.confirmed) {
+          throw new Exit(4, forget
+            ? `--forget deletes this computer's only access token for ${it.institution} even if Plaid can't revoke it (it then stays connected at Plaid until removed at dashboard.plaid.com). Get the user's yes, then re-run with --confirmed.`
+            : `This revokes the secretary's access to ${it.institution} at Plaid and forgets it on this computer (expense notes stay). Get the user's yes, then re-run with --confirmed.`);
+        }
+        let revoked = false; let problem = null;
+        if ((it.env || 'sandbox') !== creds.env) problem = `${it.institution} was linked in plaid_env "${it.env}", but this computer is set to "${creds.env}"; switch plaid_env (and its keys) to revoke it`;
+        else if (!creds.clientId || !creds.secret) problem = 'no Plaid keys are set here (`sec plaid key set`)';
+        else {
+          try { await clientFor(cfg).remove(it.access_token); revoked = true; } catch (e) { problem = `Plaid did not confirm the removal (${hide(e).message})`; }
+        }
+        // The access token is the only way to revoke the link, so it is kept unless revoking worked
+        // or the user explicitly chose to forget it anyway.
+        if (!revoked && !forget) throw new Error(`Not unlinked: ${problem}. The bank stays linked and its token is kept. Fix that and retry, or re-run with --forget --confirmed to drop it from this computer only (then remove it at dashboard.plaid.com).`);
+        const warning = revoked ? undefined : `Forgotten on this computer only: ${problem}. Remove the connection at dashboard.plaid.com.`;
+        const fresh = readStore();
+        fresh.items = fresh.items.filter((i) => i.item_id !== it.item_id);
+        writeStore(fresh);
+        logAction(cfg, { action: 'plaid_unlink', target: it.institution, summary: revoked ? 'access revoked' : 'forgotten locally' });
+        out({ unlinked: it.institution, revoked_at_plaid: revoked, warning, note: 'Expense notes from this bank were kept.' }); return;
+      }
+      default: throw new Error('Usage: plaid status|key|link|accounts|sync|unlink');
+    }
+  } catch (e) { throw hide(e); }
 }
 
 function pickInboxError(s) {

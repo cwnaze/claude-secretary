@@ -93,20 +93,31 @@ otherwise. Keep it to as few rounds as possible:
      one it uses the shared Resend key.
    - `email_default_inbox`: where new emails (not replies) go out from.
    Listing inboxes replaces `email_backend`, which is then ignored but kept.
-8. **Permissions** — present the safe defaults and ask only if they want to
+8. **Bank sync (optional)** — ask whether they want card/bank transactions
+   imported as expenses automatically. It needs their own Plaid account
+   (dashboard.plaid.com; Sandbox is free for trying it, Production needs Plaid's
+   approval). Ask for the environment (`plaid_env`: `sandbox` or `production`).
+   Best: they run `printf '%s %s' "<client_id>" "<secret>" | sec plaid key set --env <env>`
+   themselves so the secret never enters the chat; if they paste them to you, pass
+   `--set plaid_client_id=... --set plaid_secret=... --set plaid_env=...`: written only to
+   `~/.claude-secretary.json`, never the vault. Never repeat the secret back. After
+   `sec init`, linking a bank is `sec plaid link` (expenses skill, *Bank sync*).
+   Optionally ask how Plaid categories should map to their budget categories
+   (`plaid_category_map`); the defaults are fine to start.
+9. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,
    `manage_calendar: ask`. Explain off / ask / auto in one line each. Never
    suggest `auto` yourself.
-9. **Automatic briefings** — a morning brief and an evening recap, written on
+10. **Automatic briefings** — a morning brief and an evening recap, written on
    their own. Ask whether they want them, and at what times / on which days
    (defaults 07:30 and 18:00, Mon–Fri). `--set briefing_morning=` (blank)
    turns one off.
-10. **Time tracking** — on by default: the dashboard shows Start and Finish on
+11. **Time tracking** — on by default: the dashboard shows Start and Finish on
    the block they're in, and Claude learns how long each kind of task really
    takes to size new blocks. Mention it in one line; ask only if they want it
    off (`time_tracking=false`) or want tasks grouped by course code or #tag
    instead of title (`time_group_by=code|tag|prefix`).
-11. **Are you a student?** If no, leave `study_support` off and skip this. If yes:
+12. **Are you a student?** If no, leave `study_support` off and skip this. If yes:
     `study_support=on`, the school and term name (optional), term dates
     (`term_start`, `term_end`, YYYY-MM-DD), and their school's calendar link: any
     LMS (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) can export an
