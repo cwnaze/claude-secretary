@@ -11,7 +11,7 @@ import { zonedToUtc, formatLocal } from '../skills/secretary/scripts/lib/tz.mjs'
 import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secretary/scripts/lib/yaml.mjs';
 import { classify, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
-import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription } from '../skills/secretary/scripts/lib/dashboard.mjs';
+import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription, maskNumbers } from '../skills/secretary/scripts/lib/dashboard.mjs';
 import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/apple.mjs';
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { briefingJobs, claudeArgs, cronLine, plist } from '../skills/secretary/scripts/lib/schedule.mjs';
@@ -499,6 +499,50 @@ test('dashboard server: contacts list links follow-ups and meetings to people', 
     assert.equal(d.people[0].overdue_days, null);
   } finally { server.close(); }
 });
+test('dashboard server: expenses month vs budget, reimbursements and invoices', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);
+  const exp = (title, ...f) => run('note', 'new', '--type', 'expense', '--title', title, ...f.flatMap((x) => ['--field', x]));
+  exp('Blue Bottle', 'date=2026-11-05', 'vendor=Blue Bottle', 'amount=12.50', 'category=Food', 'payment=Visa 4111 1111 1111 1111');
+  exp('Flight', 'date=2026-11-20', 'vendor=Delta', 'amount=300', 'category=travel', 'reimbursable=true', 'reimbursed=false');
+  exp('Hotel', 'date=2026-10-02', 'vendor=Hilton', 'amount=200', 'category=travel', 'reimbursable=true');
+  exp('Paid back', 'date=2026-10-03', 'amount=50', 'category=travel', 'reimbursable=true', 'reimbursed=true');
+  exp('Smudged', 'date=2026-11-07', 'amount=??', 'category=food');
+  exp('Rent', 'date=2026-11-01', 'vendor=Landlord', 'amount=1500', 'category=rent');
+  exp('Acct 1234 5678 9012 3456', 'reimbursable=true');
+  run('note', 'new', '--type', 'budget', '--title', 'Budget', '--field', 'limit_food=100', '--field', 'limit_travel=250');
+  run('note', 'new', '--type', 'invoice', '--title', 'Acme INV-104', '--field', 'direction=receivable', '--field', 'counterparty=[[Acme]]',
+    '--field', 'number=INV-104', '--field', 'amount=1200', '--field', 'due=2020-01-01', '--field', 'status=sent');
+  run('note', 'new', '--type', 'invoice', '--title', 'Rent', '--field', 'amount=900', '--field', 'status=paid', '--field', 'due=2020-01-01');
+  const getConfig = () => withHome(home, loadConfig);
+  const server = createServer({ uiDir: home, getConfig });
+  const port = await listen(server, 0);
+  try {
+    const d = await (await fetch(`http://127.0.0.1:${port}/api/expenses?month=2026-11`)).json();
+    assert.equal(d.month, '2026-11');
+    assert.equal(d.total, 1812.5);
+    assert.deepEqual(d.expenses.map((e) => e.vendor), ['Delta', 'Smudged', 'Blue Bottle', 'Landlord']);
+    assert.equal(d.expenses[1].amount, null);
+    assert.equal(d.unreadable.length, 1);
+    assert.equal(d.expenses[2].payment, 'Visa •••• 1111', 'card numbers are masked');
+    assert.deepEqual(d.categories.map((c) => [c.category, c.spent, c.limit]), [['rent', 1500, null], ['travel', 300, 250], ['food', 12.5, 100]]);
+    assert.deepEqual(d.budget, { path: d.budget.path, limit: 350, spent: 312.5 }, 'unbudgeted rent does not count against the budget');
+    assert.deepEqual(d.previous, { month: '2026-10', total: 250, count: 2 });
+    assert.ok(d.months.includes('2026-11') && d.months.includes('2026-10'));
+    assert.deepEqual(d.reimbursements.items.map((e) => e.vendor), ['Delta', 'Hilton', 'Acct •••• 3456'], 'a number in a title fallback is masked');
+    assert.deepEqual(d.reimbursements.totals_by_currency, { USD: 500 });
+    assert.deepEqual(d.invoices.map((i) => [i.title, i.direction, i.overdue, i.counterparty]), [['Acme INV-104', 'receivable', true, 'Acme']]);
+    assert.equal(d.reimbursements.items[2].title, 'Acct •••• 3456');
+    assert.equal(maskNumbers('INV-2026-000123'), 'INV-2026-000123');
+    assert.equal(maskNumbers('Paid 2026-11-05'), 'Paid 2026-11-05');
+    assert.equal(maskNumbers('acct 0012-3456-7890-12'), 'acct •••• 9012');
+    const bad = await fetch(`http://127.0.0.1:${port}/api/expenses?month=2026-13`);
+    assert.equal(bad.status, 400);
+    const cur = await (await fetch(`http://127.0.0.1:${port}/api/expenses`)).json();
+    assert.equal(cur.month, cur.current_month);
+  } finally { server.close(); }
+});
+
 test('dashboard server: inbox shows triage, drafts, email follow-ups and the outbound log', async () => {
   const { home, run } = sandbox();
   assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);

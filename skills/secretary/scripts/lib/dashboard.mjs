@@ -269,6 +269,75 @@ export function contactsData(cfg, { now = Date.now() } = {}) {
   return { today, vault: path.basename(cfg.vault), root: cfg.root, people: out };
 }
 
+// ---------- expenses ----------
+
+const yes = (v) => v === true || String(v).toLowerCase() === 'true';
+const amountOf = (v) => { const n = Number(v); return v === null || v === undefined || v === '' || Number.isNaN(n) ? null : n; };
+const r2 = (x) => Math.round(x * 100) / 100;
+// Never show anything that looks like a card or account number, even if one was typed into a note:
+// a run of 12+ digits (spaces/dashes allowed between them). Dates and invoice ids like
+// INV-2026-000123 stay readable.
+export const maskNumbers = (v) => (v === null || v === undefined || v === '' ? undefined : plain(v).replace(/\d[\d -]{10,}\d/g, (m) => {
+  const digits = m.replace(/\D/g, '');
+  return digits.length >= 12 ? `•••• ${digits.slice(-4)}` : m;
+}));
+const prevMonth = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+
+// One month of spending against the budget, plus what's still open whatever the month:
+// reimbursements not yet paid back and unpaid invoices. Read-only, like homeData.
+export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
+  const st = cfg.settings; const cur = st.currency || 'USD';
+  const today = todayIn(st.timezone, now);
+  const ym = month || today.slice(0, 7);
+  const all = findNotes(cfg, { type: 'expense' });
+  const row = (e) => ({
+    path: e.path, title: maskNumbers(e.title), date: e.date ? String(e.date).slice(0, 10) : null,
+    vendor: maskNumbers(e.vendor) || maskNumbers(e.title), amount: amountOf(e.amount), currency: s(e.currency) || cur,
+    category: String(e.category || 'uncategorized').toLowerCase(), payment: maskNumbers(e.payment),
+    reimbursable: yes(e.reimbursable), reimbursed: yes(e.reimbursed), receipt: !!e.attachment,
+  });
+  const byDateDesc = (a, b) => String(b.date || '').localeCompare(String(a.date || '')) || a.title.localeCompare(b.title);
+
+  const summary = expenseSummary(cfg, ym);
+  const prev = expenseSummary(cfg, prevMonth(ym));
+  const budgetNote = findNotes(cfg, { type: 'budget' })[0] || null;
+  const limit = r2(summary.categories.reduce((t, c) => t + (c.limit || 0), 0));
+  const months = [...new Set([today.slice(0, 7), ym, ...all.map((e) => String(e.date || '').slice(0, 7))])]
+    .filter((m) => /^\d{4}-\d{2}$/.test(m)).sort().reverse();
+
+  const reimburse = all.filter((e) => yes(e.reimbursable) && !yes(e.reimbursed)).map(row).sort(byDateDesc);
+  const owed = {};
+  for (const r of reimburse) if (r.amount !== null) owed[r.currency] = r2((owed[r.currency] || 0) + r.amount);
+
+  const invoices = findNotes(cfg, { type: 'invoice' })
+    .filter((n) => !['paid', 'void'].includes(String(n.status)))
+    .map((n) => {
+      const due = n.due ? String(n.due).slice(0, 10) : null;
+      return {
+        path: n.path, title: maskNumbers(n.title), direction: String(n.direction) === 'receivable' ? 'receivable' : 'payable',
+        counterparty: maskNumbers(n.counterparty), number: maskNumbers(n.number), amount: amountOf(n.amount), currency: s(n.currency) || cur,
+        issued: n.issued ? String(n.issued).slice(0, 10) : null, due, status: s(n.status) || 'open',
+        overdue: !!due && due < today, days: due ? daysBetween(today, due) : null,
+      };
+    })
+    .sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999')));
+
+  return {
+    today, month: ym, current_month: today.slice(0, 7), months, currency: cur,
+    vault: path.basename(cfg.vault), root: cfg.root,
+    total: summary.totals_by_currency[cur] || 0,
+    totals_by_currency: summary.totals_by_currency,
+    // Spend in categories that have a limit, so the headline compares like with like.
+    budget: budgetNote ? { path: budgetNote.path, limit: limit || null, spent: r2(summary.categories.reduce((t, c) => t + (c.limit ? c.spent : 0), 0)) } : null,
+    categories: summary.categories,
+    previous: { month: prev.month, total: prev.totals_by_currency[cur] || 0, count: prev.count },
+    expenses: all.filter((e) => String(e.date || '').startsWith(ym)).map(row).sort(byDateDesc),
+    unreadable: summary.unreadable_amounts,
+    reimbursements: { items: reimburse, totals_by_currency: owed },
+    invoices,
+  };
+}
+
 // ---------- inbox page ----------
 
 const EMAIL_ACTIONS = new Set(['send_email', 'contact_people']);
