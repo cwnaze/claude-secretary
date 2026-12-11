@@ -8,7 +8,7 @@ import readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import {
   defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
-  expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND,
+  expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND, studyOn,
 } from './config.mjs';
 import { readNoteText, parseInlineList } from './yaml.mjs';
 import { isValidTz } from './tz.mjs';
@@ -113,6 +113,33 @@ export function validateSettings(s) {
   for (const d of list(s.briefing_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`briefing_days: "${d}" is not one of ${DAYS.join(', ')}`);
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
   for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) errs.push(e); }
+  errs.push(...validateStudySettings(s));
+  return errs;
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const WINDOW = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-4]):[0-5]\d$/;
+
+export function validateStudySettings(s) {
+  const errs = [];
+  if (!['on', 'off', 'true', 'false', 'yes', 'no'].includes(String(s.study_support ?? 'off').toLowerCase())) errs.push('study_support must be on or off');
+  for (const k of ['term_start', 'term_end']) {
+    const v = String(s[k] ?? '').trim();
+    if (v && !DATE.test(v)) errs.push(`${k} must be YYYY-MM-DD, or blank`);
+  }
+  if (DATE.test(String(s.term_start ?? '')) && DATE.test(String(s.term_end ?? '')) && String(s.term_end) < String(s.term_start)) errs.push('term_end is before term_start');
+  const int = (k, lo, hi) => { const n = Number(s[k]); if (!Number.isInteger(n) || n < lo || n > hi) errs.push(`${k} must be a whole number from ${lo} to ${hi}`); };
+  int('study_plan_lead_days', 1, 60);
+  int('study_session_min', 15, 240);
+  int('study_max_sessions_per_day', 1, 8);
+  for (const w of list(s.study_preferred_times)) {
+    const m = w.match(WINDOW);
+    if (!m || w.slice(6) <= w.slice(0, 5)) errs.push(`study_preferred_times: "${w}" must be HH:MM-HH:MM with the end after the start`);
+  }
+  for (const d of list(s.study_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`study_days: "${d}" is not one of ${DAYS.join(', ')}`);
+  if (!list(s.exam_patterns).length) errs.push('exam_patterns needs at least one word');
+  try { new RegExp(String(s.course_pattern || '')); if (!String(s.course_pattern || '').trim()) errs.push('course_pattern is empty'); }
+  catch (e) { errs.push(`course_pattern is not a valid regular expression: ${e.message}`); }
   return errs;
 }
 
@@ -251,13 +278,28 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     s.briefing_evening = await ask('Evening recap at (HH:MM)', s.briefing_evening || 'off');
     s.briefing_days = list(await ask('On which days', s.briefing_days.join(',')));
 
+    // 8. Student support (off unless they are a student)
+    if (interactive) log('\n-- Study --\n  For students: exams and assignments from your calendar and school feeds, study plans booked\n  before each exam, and a Study tab on the dashboard.');
+    const student = await choose('Are you a student?', ['y', 'n'], studyOn(s) ? 'y' : 'n');
+    s.study_support = student === 'y' ? 'on' : (interactive ? 'off' : s.study_support);
+    if (interactive && student === 'y') {
+      s.school = await ask('School (optional)', s.school);
+      s.term_name = await ask('Term name (e.g. Fall 2026, optional)', s.term_name);
+      s.term_start = await ask('Term starts (YYYY-MM-DD)', s.term_start);
+      s.term_end = await ask('Term ends (YYYY-MM-DD)', s.term_end);
+      log('  Your school calendar (Canvas, Blackboard, Moodle, Brightspace…) can export a calendar link (.ics).\n  Add it to the calendar feeds above so exams and due dates are found.');
+      s.study_plan_lead_days = Number(await ask('Start a study plan how many days before each exam', String(s.study_plan_lead_days)));
+      s.study_preferred_times = list(await ask('Preferred study times (e.g. 19:00-22:00, blank = your work hours)', s.study_preferred_times.join(', ')));
+      s.course_pattern = await ask('Course code pattern (regular expression)', s.course_pattern);
+    }
+
     // apply --set overrides last
     for (const [k, v] of Object.entries(sets)) {
       if (!(k in defaults) && !isFolderKey(k)) throw new Error(`Unknown setting "${k}"`);
       s[k] = coerce(k, v, defaults);
     }
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'calendar_apple_names']) s[k] = list(s[k]);
-    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools']) s[k] = list(s[k]);
+    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns']) s[k] = list(s[k]);
     for (const k of ['briefing_morning', 'briefing_evening']) if (String(s[k]).trim() === 'off') s[k] = '';
     s.tags = [`${s.tag_prefix}/settings`];
     const errs = validateSettings(s);

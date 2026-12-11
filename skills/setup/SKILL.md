@@ -77,6 +77,17 @@ otherwise. Keep it to as few rounds as possible:
    their own. Ask whether they want them, and at what times / on which days
    (defaults 07:30 and 18:00, Mon–Fri). `--set briefing_morning=` (blank)
    turns one off.
+10. **Are you a student?** If no, leave `study_support` off and skip this. If yes:
+    `study_support=on`, the school and term name (optional), term dates
+    (`term_start`, `term_end`, YYYY-MM-DD), and their school's calendar link: any
+    LMS (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) can export an
+    .ics link; add it to `calendar_feeds`. Ask how many days before an exam study
+    should start (`study_plan_lead_days`, default 10), preferred study times
+    (`study_preferred_times`, e.g. `19:00-22:00`) and days (`study_days`, blank =
+    work days). After `sec init`, run `sec study courses sync` and `sec study scan`
+    and show the courses and exams found; if the course codes look wrong, set
+    `course_pattern` (a regular expression; the default matches CS101, COP3530,
+    MATH 2210). Details: the study skill.
 
 ## 3. Write
 

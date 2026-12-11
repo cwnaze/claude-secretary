@@ -37,6 +37,15 @@ neither, pick by local time: before 15:00 morning, otherwise evening.
      `sec people upsert --stdin` (contacts skill, *From email*). One line in the
      note: "Contacts: added N, updated M." In `suggest` mode, scheduled runs only
      update existing people and list would-be new ones under Heads-up.
+   - **Study** (only when `briefing-data` has a `study` block, i.e.
+     `study_support: on`): run `sec study scan` first (finds new and moved exams,
+     syncs moved study blocks), then use `study`: `sessions_today`, `exams_soon`
+     (within 7 days), `needs_units`, `assignments_due`, `missed_sessions`. Add a
+     `## Study` section: today's study blocks with times, exams this week with a
+     countdown and whether they have a plan, assignments due, and one question per
+     exam in `needs_units` ("Which units does CS101 Midterm cover?"). In the
+     evening recap, list sessions that were missed and offer `sec study
+     reschedule` (see the study skill); don't run it unasked.
 2. **Analyse** — don't just list:
    - Conflicts and double-bookings; back-to-backs with no buffer; events past
      `hard_stop`; meetings that need prep (see the meetings skill).

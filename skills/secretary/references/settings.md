@@ -87,3 +87,22 @@ other shell characters.
 | `keep_in_touch_days` | 90 | Suggested cadence when adding a person |
 | `contacts_from_email` | auto | `auto`: people the user emails with become person notes and get `last_contact` refreshed, without asking. `suggest`: refresh existing people, ask before creating. `off`: never. Automated and shared-inbox addresses are always skipped. |
 | `my_emails` | [] | The user's own addresses; never turned into contacts |
+
+## Study (students)
+| Key | Default | Meaning |
+|---|---|---|
+| `study_support` | off | `on` turns on everything below (`sec study …`, the briefing's `study` block, the dashboard's Study tab). Off: none of it runs and no study notes or folders are made. |
+| `school`, `term_name` | "" | Shown on the Study tab; `term_name` becomes the course notes' `term` |
+| `term_start`, `term_end` | "" | YYYY-MM-DD. Bound the exam scan (blank end: 120 days ahead) |
+| `study_plan_lead_days` | 10 | Days before an exam its plan starts (and when it is flagged as needing one) |
+| `study_session_min` | 90 | Length of a learn block |
+| `study_max_sessions_per_day` | 2 | Cap across all courses |
+| `study_preferred_times` | [] | Windows like `19:00-22:00`; blank = work_start to hard_stop |
+| `study_days` | [] | Days study may be booked; blank = work_days |
+| `study_debrief` | true | Book a 30-minute debrief the day before each exam |
+| `exam_patterns` | exam, midterm, final, quiz, test | Whole words (any case) that mark an event as an assessment |
+| `course_pattern` | `\b[A-Z]{2,4}[ -]?\d{3,4}[A-Z]?\b` | Regular expression for course codes in event titles (CS101, COP3530, MATH 2210). Codes are compared ignoring spaces and hyphens |
+| `engram_home` | "" | Reserved for an optional engram install; nothing uses it yet |
+
+School calendars come in through `calendar_feeds`: any LMS that exports an iCalendar link
+(Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) works the same way.
