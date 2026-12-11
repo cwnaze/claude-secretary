@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Use the vault's own folders (#27): an optional `folder_<type>` setting (e.g. `folder_person: 04 People`, relative to the vault) files that note type there instead of in Secretary's folder. `sec find` also searches mapped folders, and a note there without a Secretary `type` counts as the folder's type (`type_from_folder: true`), so existing people and meetings are seen and not duplicated. `init` validates the paths (inside the vault, a real note type), skips making an empty twin folder, and `sec check` reports mapped folders that don't exist. `uninstall --remove-vault` still deletes only the Secretary folder, so mapped folders outside it are kept.
 - Feed URLs stay out of the vault (#28): `calendar_feeds` is stored in the machine-local pointer file `~/.claude-secretary.json` (mode 600, re-applied on every write) instead of the synced `Settings.md`, since feed links often carry a private token. A Settings.md that still has feeds keeps working; `sec check` flags it and re-running `sec init` moves them. Each computer sharing a vault now sets its own feeds.
 - `sec` as a terminal command (#10): `npm install -g claude-secretary` now puts `sec` on your PATH next to `claude-secretary` (npm makes the Windows shims), so it works outside Claude Code too.
 - Setup finds Obsidian vaults in iCloud Drive automatically: Obsidian's iCloud folder and any vault elsewhere in iCloud Drive, on macOS and with iCloud for Windows. `sec vaults` now returns `[{path, icloud}]`.

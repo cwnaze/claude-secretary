@@ -12,7 +12,7 @@ import {
 } from './config.mjs';
 import { readNoteText } from './yaml.mjs';
 import { isValidTz } from './tz.mjs';
-import { ensureLayout } from './vault.mjs';
+import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
 
@@ -104,6 +104,7 @@ export function validateSettings(s) {
   }
   for (const d of list(s.briefing_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`briefing_days: "${d}" is not one of ${DAYS.join(', ')}`);
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
+  for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) errs.push(e); }
   return errs;
 }
 
@@ -244,7 +245,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
 
     // apply --set overrides last
     for (const [k, v] of Object.entries(sets)) {
-      if (!(k in defaults)) throw new Error(`Unknown setting "${k}"`);
+      if (!(k in defaults) && !isFolderKey(k)) throw new Error(`Unknown setting "${k}"`);
       s[k] = coerce(k, v, defaults);
     }
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'calendar_apple_names']) s[k] = list(s[k]);

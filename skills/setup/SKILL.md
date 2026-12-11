@@ -34,6 +34,11 @@ otherwise. Keep it to as few rounds as possible:
    secretary notes (default `Secretary`). Say which ones are in iCloud.
 2. **Organise by** — `folders` (sub-folders per type) or `tags` (flat folder,
    grouped by `#secretary/<type>` tags). Switching later is safe.
+   If the vault already keeps people or meeting notes in its own folders (look
+   at its top-level folders), offer to use those instead of new ones:
+   `folder_person` / `folder_meeting` (or any `folder_<type>`), relative to the
+   vault's top, e.g. `--set "folder_person=04 People"`. Otherwise Secretary
+   makes a second note for people and meetings that already have one.
 3. **About you** — name, timezone (default: system zone), working days and
    hours, hard stop time, writing tone, VIPs.
 4. **Calendar** — `remote-ics` (Claude edits a local `.ics` and uploads it,
