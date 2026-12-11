@@ -143,12 +143,12 @@ function PlanRow({ p, d }: { p: Plan; d: On }) {
 
 const meet = (m: Meeting) => [m.days?.map((x) => x.slice(0, 1).toUpperCase() + x.slice(1, 3)).join(' '), m.start && m.end ? `${m.start}–${m.end}` : '', m.location, m.who].filter(Boolean).join(' · ');
 
-function Courses({ d }: { d: On }) {
+function Courses({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
   if (!d.courses.length) return <p className={s.empty}>No course notes yet. Ask Claude to &ldquo;sync my courses&rdquo;, which reads course codes from your calendar (<code>sec study courses sync</code>).</p>;
   return (
     <ul>
       {d.courses.map((c: Course) => (
-        <li key={c.path} className={s.row}>
+        <li key={c.path} className={s.row} data-c={colorOf(c.code)}>
           <div>
             <a href={obsidian(d.vault, c.path)} className={s.title}>{c.code}{c.name ? ` · ${c.name}` : ''}</a>
             {c.meetings.length > 0 && <span className={s.sub}>Class: {c.meetings.map(meet).join('; ')}</span>}
@@ -258,7 +258,7 @@ function StudyPage({ d }: { d: On }) {
 
           <section aria-labelledby="courses-h">
             <h2 id="courses-h" className={s.h2}>Courses</h2>
-            <Courses d={d} />
+            <Courses d={d} colorOf={colorOf} />
           </section>
 
           <section aria-labelledby="load-h">
