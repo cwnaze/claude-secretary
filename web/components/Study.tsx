@@ -18,7 +18,9 @@ const DAY_ABBR = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const unlink = (v: string) => v.replace(/^\[\[|\]\]$/g, '');
 const hours = (min: number) => (min >= 60 ? `${Math.round((min / 60) * 10) / 10} h` : `${min} min`);
 const when = (local: string, today: string) => (local.length > 10 ? `${relativeDay(local.slice(0, 10), today)} ${clockAmPm(minutesOf(local))}` : relativeDay(local, today));
-const inDays = (n: number) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
+// "CS101 Midterm" → "Midterm". Plain string ops: course codes come from the vault and may hold regex characters.
+const stripCode = (title: string, code: string) => (title.startsWith(code) ? title.slice(code.length).trimStart() || title : title);
+const inDays =(n: number) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
 
 // Each course keeps one of six palette slots, by the order the courses first appear.
 function useCourseColors(d: On) {
@@ -155,7 +157,7 @@ function Courses({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
             {c.office_hours.length > 0 && <span className={s.sub}>Office hours: {c.office_hours.map(meet).join('; ')}</span>}
             {c.vault_hub && <span className={s.sub}><a href={obsidian(d.vault, unlink(c.vault_hub))}>Course notes</a></span>}
           </div>
-          <span className={s.sub}>{c.next_assessment ? `${c.next_assessment.title.replace(new RegExp(`^${c.code}\\s*`), '')} ${inDays(c.next_assessment.days)}` : ''}</span>
+          <span className={s.sub}>{c.next_assessment ? `${stripCode(c.next_assessment.title, c.code)} ${inDays(c.next_assessment.days)}` : ''}</span>
         </li>
       ))}
     </ul>

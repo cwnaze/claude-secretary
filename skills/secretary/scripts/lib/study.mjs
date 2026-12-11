@@ -34,7 +34,16 @@ export function requireStudy(settings) {
 export const courseKey = (code) => String(code || '').replace(/[\s-]/g, '').toUpperCase();
 const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const slug = (t) => norm(t).replace(/ /g, '-');
-export const isStudyBlock = (summary) => / · /.test(String(summary || ''));
+// Study blocks are recognised by UID: our own events (X-CLAUDE-SECRETARY) that a plan booked.
+// Never by title, so "MATH 2210 Final Exam · Room 101" or "Lunch · Sam" are ordinary events.
+export function studyUids(cfg) {
+  const set = new Set();
+  for (const p of findNotes(cfg, { type: 'study-plan' })) {
+    for (const x of Array.isArray(p.sessions) ? p.sessions : []) if (x && x.calendar_uid) set.add(String(x.calendar_uid));
+  }
+  return set;
+}
+export const isStudyBlock = (e, uids) => !!e && !!e.ours && uids.has(String(e.uid));
 
 function courseRe(settings) {
   try { return new RegExp(String(settings.course_pattern || ''), 'g'); } catch { return null; }
@@ -60,14 +69,27 @@ export function parseCourse(summary, settings) {
   return { code, key: courseKey(code), rest };
 }
 
-// An exam or quiz event → { code, key, kind, title }, else null.
+// Words that make a title a piece of work to hand in rather than a sitting, unless a strong
+// exam word is there too ("CS101 Final Project", "Unit Test Cases due" are not exams).
+const WORK = /\b(project|assignment|homework|hw|submission|submit|due|lab|paper|essay|report|problem set|pset|worksheet|reading|discussion|presentation|case study)\b/i;
+const WEAK = new Set(['final', 'test', 'finals', 'tests']);
+function strongRe(settings) {
+  const words = (settings.exam_patterns || []).map((w) => String(w).trim().toLowerCase()).filter((w) => w && !WEAK.has(w))
+    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`\\b(${[...new Set(['exam', 'midterm', 'quiz', ...words])].join('|')})\\b`, 'i');
+}
+
+// Deadline-shaped: all-day, or zero length (how LMS feeds export due dates).
+export const deadlineShaped = (e) => !!e.allDay || e.end === e.start;
+
+// An exam or quiz title → { code, key, kind, title }, else null.
 export function classifyAssessment(summary, settings) {
-  if (isStudyBlock(summary)) return null;
   const ex = examRe(settings);
   const c = parseCourse(summary, settings);
   if (!ex || !c) return null;
   const hit = String(summary).match(ex);
   if (!hit) return null;
+  if (WORK.test(summary) && !strongRe(settings).test(summary)) return null;
   const kind = /quiz/i.test(hit[1]) ? 'quiz' : 'exam';
   const title = c.rest || hit[1].replace(/^./, (x) => x.toUpperCase());
   return { code: c.code, key: c.key, kind, title };
@@ -89,11 +111,11 @@ const localDate = (v) => String(v || '').slice(0, 10);
 
 // Assessments seen on the calendars, merged across sources: the same exam in the local
 // calendar and in a school feed is one assessment (course + title), dated by the local copy.
-export function detectAssessments(events, settings) {
+export function detectAssessments(events, settings, uids = new Set()) {
   const tz = settings.timezone;
   const byKey = new Map();
   for (const e of events) {
-    if (e.status === 'CANCELLED') continue;
+    if (e.status === 'CANCELLED' || isStudyBlock(e, uids) || deadlineShaped(e)) continue;
     const a = classifyAssessment(e.summary, settings);
     if (!a) continue;
     const day = e.allDay ? formatLocal(e.start, tz).slice(0, 10) : formatLocal(e.start, tz).slice(0, 10);
@@ -120,7 +142,7 @@ export async function scan(cfg, { now = Date.now(), days = null, dryRun = false 
   const s = cfg.settings; const tz = s.timezone;
   const { from, to } = scanRange(s, now, days);
   const cal = await collectEvents(s, from, to);
-  const found = detectAssessments(cal.events, s);
+  const found = detectAssessments(cal.events, s, studyUids(cfg));
   const notes = findNotes(cfg, { type: 'assessment' });
   const res = { from: formatLocal(from, tz), to: formatLocal(to, tz), found: found.length, new: [], moved: [], updated: [], due_for_plan: [], needs_units: [], followups_created: [], warnings: cal.warnings, dry_run: dryRun || undefined };
 
@@ -220,13 +242,13 @@ export async function syncCourses(cfg, { now = Date.now(), dryRun = false } = {}
   const s = cfg.settings; const tz = s.timezone;
   const { from, to } = termRange(s, now);
   const cal = await collectEvents(s, from, to);
-  const groups = new Map();
+  const groups = new Map(); const uids = studyUids(cfg);
   for (const e of cal.events) {
-    if (isStudyBlock(e.summary)) continue;
+    if (isStudyBlock(e, uids)) continue;
     const c = parseCourse(e.summary, s);
     if (!c) continue;
     const g = groups.get(c.key) || { code: c.code, events: [] };
-    if (!classifyAssessment(e.summary, s)) g.events.push(e);
+    if (!classifyAssessment(e.summary, s) || deadlineShaped(e)) g.events.push(e);
     groups.set(c.key, g);
   }
   const existing = findNotes(cfg, { type: 'course' });
@@ -279,22 +301,16 @@ export function findAssessment(cfg, ref) {
 const planNotes = (cfg) => findNotes(cfg, { type: 'study-plan' });
 const sessionsOf = (p) => (Array.isArray(p.sessions) ? p.sessions.filter((x) => x && typeof x === 'object') : []);
 
-// Study sessions already booked per local day (across every course), from plan notes and from
-// study blocks on the calendar that no plan knows about.
+// Study sessions already booked per local day (across every course), from the plan notes.
 export function loadByDay(cfg, events, tz) {
-  const day = new Map(); const course = new Map(); const seen = new Set();
+  const day = new Map(); const course = new Map();
   const bump = (d, key) => { day.set(d, (day.get(d) || 0) + 1); if (key) { const set = course.get(d) || new Set(); set.add(key); course.set(d, set); } };
   for (const p of planNotes(cfg)) {
     if (p.status === 'canceled') continue;
     for (const x of sessionsOf(p)) {
       if (x.status === 'canceled' || !x.start) continue;
-      if (x.calendar_uid) seen.add(String(x.calendar_uid));
       bump(localDate(x.start), courseKey(p.course));
     }
-  }
-  for (const e of events) {
-    if (!isStudyBlock(e.summary) || seen.has(e.uid)) continue;
-    bump(formatLocal(e.start, tz).slice(0, 10), parseCourse(e.summary, cfg.settings)?.key);
   }
   return { day, course };
 }
@@ -527,6 +543,7 @@ export async function planReschedule(cfg, { now = Date.now() } = {}) {
   const moves = []; const dropped = [];
   const plans = planNotes(cfg).filter((p) => p.status === 'active');
   const order = { learn: 0, exam: 1, debrief: 2, reps: 3 };
+  const work = [];
   for (const p of plans) {
     const a = assessments.find((n) => linkTo(n.title) === String(p.assessment || ''));
     if (!a || !a.date) continue;
@@ -534,10 +551,18 @@ export async function planReschedule(cfg, { now = Date.now() } = {}) {
     const missed = sessionsOf(p).filter((x) => effectiveStatus(x, now, tz) === 'missed').sort((x, y) => order[x.phase] - order[y.phase]);
     if (!missed.length) continue;
     if (!(startMs > now)) { for (const x of missed) dropped.push({ plan: p.title, id: x.id, title: x.title, reason: 'the exam has passed' }); continue; }
-    const { busy, events } = await busyFor(cfg, now, startMs);
-    const load = loadByDay(cfg, events, tz);
-    // the missed session's own day no longer counts toward the cap
-    for (const x of missed) { const d = localDate(x.start); if (load.day.get(d)) load.day.set(d, load.day.get(d) - 1); }
+    work.push({ p, a, startMs, missed });
+  }
+  if (!work.length) return { moves, dropped };
+  // One busy list and one daily load for every plan, so moves from two plans can't double-book
+  // a slot or together pass the daily cap.
+  const horizon = Math.max(...work.map((w) => w.startMs));
+  const { busy, events } = await busyFor(cfg, now, horizon);
+  const load = loadByDay(cfg, events, tz);
+  // a missed session's own day no longer counts toward the cap
+  for (const w of work) for (const x of w.missed) { const d = localDate(x.start); if (load.day.get(d)) load.day.set(d, load.day.get(d) - 1); }
+  work.sort((x, y) => x.startMs - y.startMs); // the soonest exam picks first
+  for (const { p, a, startMs, missed } of work) {
     for (const x of missed) {
       const minutesList = x.phase === 'learn' ? [...new Set([Number(x.minutes) || 90, 60, 45])] : [Number(x.minutes) || 30];
       let placed = null;
@@ -626,11 +651,12 @@ export async function studyData(cfg, { now = Date.now() } = {}) {
   const fmt = fmtEvents(cal.events, tz, s.all_day_is_busy);
   const assignments = []; const week = [];
   const weekEnd = addDays(today, 7);
-  fmt.forEach((f) => {
+  const uids = studyUids(cfg);
+  fmt.forEach((f, i) => {
     const c = parseCourse(f.summary, s);
-    const due = deadlineOf(f) || (f.allDay && c && !isStudyBlock(f.summary) ? `${f.start}T23:59` : null); // an all-day course item is due that day
-    const exam = classifyAssessment(f.summary, s);
-    const study = isStudyBlock(f.summary);
+    const study = isStudyBlock(cal.events[i], uids);
+    const due = deadlineOf(f) || (f.allDay && c && !study ? `${f.start}T23:59` : null); // an all-day course item is due that day
+    const exam = !deadlineShaped(f) && classifyAssessment(f.summary, s);
     if (c && due && !exam && !study && due.slice(0, 10) >= addDays(today, -7) && due.slice(0, 10) <= addDays(today, 14)) {
       assignments.push({ course: c.code, title: c.rest || f.summary, due, overdue: due < nowLocal, link: undefined });
     }

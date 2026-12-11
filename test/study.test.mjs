@@ -104,16 +104,21 @@ test('study scan: exams from calendar and feed, deduped, idempotent; a moved exa
     ev('hist-final', 'HIST 210 Final Exam', 20, '09:00', '11:00'),
     CLASS,
     ev('dentist', 'Dentist', 3, '09:00', '10:00'),
-    ev('blk', 'CS101 Midterm · Learn (1/2)', 2, '19:00', '20:30', ['X-CLAUDE-SECRETARY:1']),
+    ev('room', 'MATH 2210 Final Exam · Room 101', 30, '09:00', '11:00'),
+    ev('lunch', 'Lunch · Sam', 2, '12:00', '13:00', ['X-CLAUDE-SECRETARY:1']),
+    ev('proj', 'CS101 Final Project', 4, '13:00', '14:00'),
+    allDay('utc', 'CS101 Unit Test Cases due', 5),
   ));
   seedFeed(home, cal(
     ev('lms-mid', 'Midterm [CS101-02]', 8, '14:00', '15:30'),
     ev('lms-quiz', 'Quiz 3 [BIO-110L]', 3, '10:00', '10:20'),
+    ev('lms-proj', 'Final Project Submission [CS101-02]', 6, '23:59', '23:59'),
+    ev('lms-test', 'Test 2 [CS101-02]', 7, '23:59', '23:59'),
     allDay('lms-hw4', 'Homework 4 [CS101-02]', 2),
   ));
   const r = run('study', 'scan');
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.json.new.map((x) => x.title).sort(), ['BIO-110L Quiz 3', 'CS101 Midterm', 'HIST 210 Final Exam']);
+  assert.deepEqual(r.json.new.map((x) => x.title).sort(), ['BIO-110L Quiz 3', 'CS101 Midterm', 'HIST 210 Final Exam', 'MATH 2210 Final Exam · Room 101'], 'projects, due items and deadline-shaped events are not exams; a " · " title is not a study block');
   assert.ok(!JSON.stringify(r.json).includes('abc123'), 'feed URL never printed');
   const mid = run('find', '--type', 'assessment', '--where', 'course=CS101').json[0];
   assert.deepEqual([mid.calendar_uid, ...mid.uids].sort(), ['lms-mid', 'mid-1'], 'calendar and feed copies are one assessment');
@@ -126,7 +131,7 @@ test('study scan: exams from calendar and feed, deduped, idempotent; a moved exa
   const again = run('study', 'scan').json;
   assert.equal(again.new.length, 0); assert.equal(again.moved.length, 0); assert.equal(again.followups_created.length, 0);
   assert.equal(run('find', '--type', 'followup').json.length, 1, 'exactly one units follow-up');
-  assert.equal(run('find', '--type', 'assessment').json.length, 3);
+  assert.equal(run('find', '--type', 'assessment').json.length, 4);
 
   fs.writeFileSync(ics, fs.readFileSync(ics, 'utf8').replace(`DTSTART;TZID=America/New_York:${stamp(8, '14:00')}`, `DTSTART;TZID=America/New_York:${stamp(9, '16:00')}`)
     .replace(`DTEND;TZID=America/New_York:${stamp(8, '15:30')}`, `DTEND;TZID=America/New_York:${stamp(9, '17:30')}`));
@@ -136,7 +141,7 @@ test('study scan: exams from calendar and feed, deduped, idempotent; a moved exa
   assert.equal(run('find', '--type', 'assessment', '--where', 'course=CS101').json[0].date, `${day(9)}T16:00`);
 
   const courses = run('study', 'courses', 'sync').json;
-  assert.deepEqual(courses.created.map((c) => c.code).sort(), ['BIO-110L', 'CS101', 'HIST 210']);
+  assert.deepEqual(courses.created.map((c) => c.code).sort(), ['BIO-110L', 'CS101', 'HIST 210', 'MATH 2210']);
   const cs = run('study', 'courses').json.find((c) => c.code === 'CS101');
   assert.equal(cs.meetings.length, 1); assert.equal(cs.meetings[0].start, '10:00'); assert.equal(cs.meetings[0].days.length, 7);
   assert.equal(run('study', 'courses', 'sync').json.created.length, 0, 'courses sync is idempotent');
@@ -240,6 +245,52 @@ test('study sync and reschedule: moved blocks are picked up by UID; missed ones 
   assert.equal(after.status, 'planned'); assert.equal(after.rescheduled_from, `${day(-1)}T19:00`);
   assert.equal(run('study', 'done', 'cs101-midterm-old').code, 0);
   assert.equal(run('find', '--type', 'study-plan').json[0].sessions.find((x) => x.id === 'cs101-midterm-old').status, 'done');
+});
+
+// A plan note written directly, with sessions in the frontmatter.
+function writePlan(run, home, { title, course, assessment, sessions }) {
+  const f = run('note', 'new', '--type', 'study-plan', '--title', title, '--field', `course=${course}`, '--field', `assessment=[[${assessment}]]`, '--field', 'status=active');
+  assert.equal(f.code, 0, f.err);
+  const file = f.json.absolute;
+  fs.writeFileSync(file, setNoteFields(fs.readFileSync(file, 'utf8'), { sessions }));
+  run('note', 'set', run('find', '--type', 'assessment').json.find((a) => a.title === assessment).path, `plan=[[${title}]]`);
+}
+
+test('study reschedule: missed sessions from two plans share one busy list and the daily cap', () => {
+  const { home, run, ics } = student(['permission_manage_calendar=auto', 'study_max_sessions_per_day=1', 'study_preferred_times=08:00-22:00']);
+  fs.writeFileSync(ics, cal(ev('e1', 'CS101 Midterm', 6, '14:00', '15:30'), ev('e2', 'HIST 210 Exam 1', 7, '14:00', '15:30')));
+  run('study', 'scan');
+  const past = (summary) => run('ics', 'add', '--summary', summary, '--start', `${day(-1)}T19:00`, '--duration', '90', '--confirmed').json.added;
+  const u1 = past('CS101 Midterm · Learn'); const u2 = past('HIST 210 Exam 1 · Learn');
+  writePlan(run, home, { title: 'CS101 Midterm study plan', course: 'CS101', assessment: 'CS101 Midterm', sessions: [{ id: 'a-s1', phase: 'learn', title: 'Learn · U1', calendar_uid: u1, start: `${day(-1)}T19:00`, minutes: 90, status: 'planned' }] });
+  writePlan(run, home, { title: 'HIST 210 Exam 1 study plan', course: 'HIST 210', assessment: 'HIST 210 Exam 1', sessions: [{ id: 'b-s1', phase: 'learn', title: 'Learn · Ch 1', calendar_uid: u2, start: `${day(-1)}T19:00`, minutes: 90, status: 'planned' }] });
+  const r = run('study', 'reschedule');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.moves.length, 2);
+  const days = r.json.moves.map((m) => m.to.slice(0, 10));
+  assert.notEqual(days[0], days[1], 'one session per day across both plans');
+  for (const m of r.json.moves) assert.ok(m.to > `${day(0)}T00:00` && m.to < `${day(6)}T14:00`);
+});
+
+test('study plan: titles with " · " are not study blocks and do not count toward the cap', () => {
+  const { run, ics } = student(['study_max_sessions_per_day=1']);
+  fs.writeFileSync(ics, cal(ev('x', 'CS101 Quiz 9 exam', 3, '14:00', '15:00'),
+    ...[0, 1, 2].map((n) => ev(`lunch-${n}`, 'Lunch · Sam', n, '12:00', '12:30', ['X-CLAUDE-SECRETARY:1']))));
+  run('study', 'scan');
+  const r = run('study', 'plan', 'CS101 Quiz 9 exam', '--units', 'U1');
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.json.sessions.length >= 2, 'lunch events left room under the cap');
+});
+
+test('frontmatter: deeper nesting is kept verbatim and never rewritten lossy', () => {
+  const deep = 'obj:\n  nested:\n    deeper: 1\nlist:\n  - id: a\n    tags:\n      - x\nkeep: 1';
+  const d = parseFrontmatter(deep);
+  assert.equal(d.obj, null, 'unmodelled map is null, not flattened');
+  assert.equal(d.list, null, 'block list inside an item is unmodelled');
+  assert.equal(d.keep, 1);
+  const next = setNoteFields(`---\n${deep}\n---\n`, { keep: 2 });
+  assert.match(next, /obj:\n {2}nested:\n {4}deeper: 1\nlist:\n {2}- id: a\n {4}tags:\n {6}- x\nkeep: 2/);
+  assert.deepEqual(parseFrontmatter('tags:\n- a\n- b\nm:\n  k: v\n  e:'), { tags: ['a', 'b'], m: { k: 'v', e: null } });
 });
 
 test('briefing data and GET /api/study: study block, assignments, empty states', async () => {

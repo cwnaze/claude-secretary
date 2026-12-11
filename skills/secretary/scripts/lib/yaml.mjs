@@ -81,29 +81,35 @@ export function parseEntries(fm) {
     if (!cur) { entries.push({ key: null, raw: [line], known: false }); continue; }
     cur.raw.push(line);
     if (cur.block) { cur.value += (cur.value ? '\n' : '') + line.trim(); continue; }
-    const li = line.match(/^(\s*)-\s?(.*)$/);
+    if (line.trim() === '' || !cur.known) continue;
+    // Only one level is modelled, and each level must sit at exactly one indent: list items at
+    // the list's indent, item keys at the item's key column, map keys at the map's indent.
+    // Anything else (deeper maps, lists inside items) marks the entry unmodelled: its value
+    // becomes null and its raw lines are kept verbatim on rewrite.
+    const li = line.match(/^(\s*)-(?:\s+(.*)|\s*)$/);
     const indent = line.match(/^\s*/)[0].length;
     const km = line.trim().match(MAP_KEY);
-    if (li && cur.item && li[1].length >= cur.itemIndent) {
-      cur.known = false; // a block list inside a list item: not modelled
-    } else if (li && (cur.value === null || Array.isArray(cur.value))) {
+    if (li && (cur.value === null || Array.isArray(cur.value)) && (cur.listIndent === undefined || li[1].length === cur.listIndent)) {
       if (!Array.isArray(cur.value)) cur.value = [];
-      const item = li[2];
+      cur.listIndent = li[1].length;
+      const item = li[2] ?? '';
       const ik = /^["'[]/.test(item) ? null : item.match(MAP_KEY);
       if (ik) {
         cur.item = { [ik[1]]: parseNested(ik[2]) };
-        cur.itemIndent = li[1].length + 1;
+        cur.itemIndent = line.length - item.length;
         cur.value.push(cur.item);
       } else { cur.item = null; cur.value.push(parseScalar(item)); }
-    } else if (cur.item && km && indent > cur.itemIndent - 1 && !li) {
+    } else if (!li && km && cur.item && indent === cur.itemIndent) {
       cur.item[km[1]] = parseNested(km[2]);
-    } else if ((cur.value === null || isMap(cur.value)) && indent > 0 && km && !li) {
-      if (cur.value === null) cur.value = {};
+    } else if (!li && km && indent > 0
+      && (cur.value === null || (isMap(cur.value) && indent === cur.mapIndent))) {
+      if (cur.value === null) { cur.value = {}; cur.mapIndent = indent; }
       cur.value[km[1]] = parseNested(km[2]);
-    } else if (line.trim() !== '') {
-      cur.known = false; // deeper nesting or something we don't model
+    } else {
+      cur.known = false;
     }
   }
+  for (const e of entries) if (e.key && !e.known && (Array.isArray(e.value) || isMap(e.value))) e.value = null;
   return entries;
 }
 
