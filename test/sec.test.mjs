@@ -297,6 +297,43 @@ test('guard: classifies gated sec commands inside Bash command lines', () => {
     ['env -i nohup sec email send --to a@b.co', [[S, false]]],
     ['(sec email send --to a@b.co --confirmed)', [[S, true]]],
     ['sec ics add --summary A --confirmed && sec email send --to a@b.co --confirmed', [[C, true], [S, true]]],
+    // options before the subcommand swallow the next word, exactly as sec parses them
+    ['sec --to x@y.z email send --confirmed', [[S, true]]],
+    ['sec --vault ~/V ics add --confirmed', [[C, true]]],
+    ['sec --subject hi email send --to a@b.co --confirmed yes', [[S, true]]],
+    ['sec --set a=b email send --confirmed', [[S, true]]],
+    ['sec email --dry-run send', []], // --dry-run takes "send" as its value, so sec runs `email`
+    ['sec ics add --dry-run --summary X --confirmed', [[C, true]]], // ics add has no dry run
+    ['sec --help email send --confirmed', []],
+    // shells, eval and wrappers
+    ['bash -lc "sec email send --to a@b.co --confirmed"', [[S, true]]],
+    ['sh -ec \'sec ics publish\'', [[C, true]]],
+    ['zsh -o pipefail -c "sec email send --confirmed"', [[S, true]]],
+    ['bash -l script.sh', []],
+    ['eval "sec email send --to a@b.co --confirmed"', [[S, true]]],
+    ['eval sec ics delete abc --confirmed', [[C, true]]],
+    ['timeout 10s sec email send --to a@b.co --confirmed', [[S, true]]],
+    ['timeout -k 5 -s KILL 30 sec ics add --summary X --confirmed', [[C, true]]],
+    ['sudo -u casey HOME=/x sec email send --confirmed', [[S, true]]],
+    ['sudo -E -- sec ics publish', [[C, true]]],
+    ['nice -n 5 nohup sec email send --confirmed', [[S, true]]],
+    ['nice -10 sec ics add --summary X', [[C, false]]],
+    ['command sec email send --confirmed', [[S, true]]],
+    ['exec -a foo sec email send --confirmed', [[S, true]]],
+    ['time -p sec ics delete abc --confirmed', [[C, true]]],
+    ['/usr/bin/env -u HOME FOO=1 sec email send --confirmed', [[S, true]]],
+    ['env -S "sec email send --confirmed"', [[S, true]]],
+    ['echo a@b.co | xargs -I{} sec email send --to {} --subject x --text y', [[S, true]]], // args arrive at run time
+    ['xargs -n 1 sec ics delete', [[C, true]]],
+    ['timeout 5 bash -c "eval sec email send --confirmed"', [[S, true]]],
+    ['sec email send --to a@b.co --stdin <<\'END-X\'\nsec ics publish\nEND-X', [[S, false]]],
+    ['cat <<-END.TXT\n\tsec email send --confirmed\n\tEND.TXT', []],
+    ['command -v sec', []],
+    ['timeout 10 sec email list', []],
+    ['sudo -u casey sec ics list', []],
+    ['eval "echo sec email send"', []],
+    ['xargs -I{} sec email read {}', []],
+    ['env FOO=bar node --import x.mjs /p/sec.mjs email send --dry-run --to a@b.co', []],
     // negatives: reads, previews, help, mentions in text, other programs
     ['sec email list', []],
     ['sec email read abc --html', []],
@@ -369,6 +406,8 @@ test('guard hook: gates sec email send and sec ics writes run through Bash', () 
   sec('init', '--non-interactive', '--set', 'permission_send_email=ask');
   assert.equal(hook(`${send} --confirmed`), 'ask');
   assert.equal(hook(send), null);
+  assert.equal(hook('sec --to a@b.co email send --subject Hi --text yo --confirmed'), 'ask', 'options before the subcommand');
+  assert.equal(hook('bash -lc "timeout 10s sec email send --to a@b.co --confirmed"'), 'ask');
   // manage_calendar defaults to ask
   assert.equal(hook('sec ics add --summary X --start now --duration 30 --confirmed'), 'ask');
   assert.equal(hook('sec ics publish'), 'ask');

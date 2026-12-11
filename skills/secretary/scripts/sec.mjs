@@ -17,6 +17,7 @@ import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
 import { apiBackend } from './lib/email.mjs';
+import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
 import { installSchedule, removeSchedule, installedJobs, briefingJobs, scheduler, findClaude } from './lib/schedule.mjs';
 
@@ -73,22 +74,7 @@ Times are in your Settings timezone: 2026-11-10, 2026-11-10T14:30, today, tomorr
 Exit codes: 0 ok, 1 error, 3 permission off, 4 needs user confirmation.`;
 
 // ---------- arg parsing ----------
-function parseArgs(argv) {
-  const pos = []; const flags = {}; const multi = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--')) {
-      let [k, v] = a.slice(2).split(/=(.*)/s);
-      if (v === undefined) {
-        const nx = argv[i + 1];
-        if (nx !== undefined && !nx.startsWith('--')) { v = nx; i++; } else v = true;
-      }
-      if (['set', 'field', 'tag', 'where'].includes(k)) (multi[k] ||= []).push(v);
-      else flags[k] = v;
-    } else pos.push(a);
-  }
-  return { pos, flags, multi };
-}
+// parseArgs lives in lib/args.mjs so the guard hook parses command lines exactly like sec.
 const kv = (arr = []) => Object.fromEntries(arr.map((s) => {
   const i = String(s).indexOf('=');
   if (i < 1) throw new Error(`Expected key=value, got "${s}"`);

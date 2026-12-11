@@ -38,6 +38,7 @@ skills/<name>/SKILL.md           9 skills: setup, secretary (core), briefing, in
 skills/secretary/references/     settings.md (every setting), vault.md (note schemas), safety.md (permission model)
 skills/secretary/scripts/sec.mjs the helper CLI (arg parsing, commands, views, ics subcommands)
 skills/secretary/scripts/lib/
+  args.mjs      parseArgs(): sec's argument parser, shared with the guard so it reads sec command lines exactly like sec
   config.mjs    pointer file + Settings.md loading, defaultSettings(), permission(), SETTINGS_BODY
   vault.mjs     createNote / setFields / appendToNote / findNotes / logAction / ensureLayout, TYPE_FOLDERS
   yaml.mjs      minimal frontmatter parser/serializer (flat keys, scalars, lists) that preserves unknown keys
@@ -88,7 +89,8 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   1. `sec ics add|update|delete|publish` and `sec email send` → `gate()` in sec.mjs (exit 3/4).
   2. `hooks/guard.mjs` on every MCP tool call: deny (off), Claude Code approval prompt (ask),
      no output (auto / unclassified / secretary not set up). Unreadable config → deny gated calls.
-     It also runs on `Bash`: `classifyBash()` in `lib/guard.mjs` finds gated `sec` commands
+     It also runs on `Bash`: `classifyBash()` in `lib/guard.mjs` (using sec's own `parseArgs`, unwrapping
+     sh -c, eval and env/sudo/timeout/xargs-style wrappers) finds gated `sec` commands
      (`email send`, `ics add|update|delete|publish`; never reads, `--dry-run` or `--help`) and
      applies the same decisions. Under `ask` it prompts only when sec would act (`--confirmed`,
      or `ics publish`), since sec exits 4 otherwise. This matters because skills pre-allow

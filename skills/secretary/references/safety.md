@@ -28,14 +28,30 @@ The secretary's own gated commands are checked twice:
 - `sec ics add|update|delete|publish` enforce `manage_calendar` and
   `sec email send` (the `resend` email backend) enforces `send_email` themselves
   (exit 3 when off, 4 without `--confirmed` when ask).
-- The same guard hook also runs on **Bash** commands. It finds those `sec`
-  commands in a command line (`sec …`, `node …/sec.mjs …`, after `VAR=x`
-  assignments, in `&&` / `;` / `|` chains, subshells and `sh -c`), ignoring quoted
-  text and heredoc bodies. It denies them when the permission is `off`, and when
-  it is `ask` and the command carries `--confirmed` (or is `ics publish`) it shows
-  Claude Code's approval prompt, so the user approves the send even though skills
-  pre-allow `Bash(sec *)`. `--dry-run`, `--help` and read commands
-  (`email list|read|status`, `ics list|free|show`) are never gated.
+- The same guard hook also runs on **Bash** commands. It reads sec's arguments
+  with sec's own parser (so `sec --to x email send` is seen as `email send`).
+  It finds those commands wherever they appear in a command line:
+  - `sec …` and `node …/sec.mjs …`, including after `VAR=x` assignments;
+  - in `&&` / `;` / `|` chains, subshells and `$(…)`;
+  - inside `sh`/`bash`/`zsh -c` (also clustered, like `-lc`) and `eval`;
+  - behind wrappers: `env` (also `-S`), `sudo`, `doas`, `timeout`, `nice`,
+    `nohup`, `command`, `exec`, `time`, `stdbuf`, `ionice` and `xargs`. With
+    `xargs`, arguments arrive at run time, so the command counts as confirmed.
+
+  It ignores quoted text and heredoc bodies. It denies these commands when the
+  permission is `off`. When it is `ask` and the command would act (`--confirmed`,
+  or `ics publish`), it shows Claude Code's approval prompt, so the user approves
+  the send even though skills pre-allow `Bash(sec *)`. `--help`, `--dry-run` on
+  `email send` / `ics publish`, and read commands (`email list|read|status`,
+  `ics list|free|show`) are never gated.
+
+  **Out of reach for the hook**, where only sec's own exit codes gate:
+  - a command name built from variables (`$S email send`) or produced by `$(…)`;
+  - commands inside script files (`bash script.sh`, `source x`);
+  - text piped into a shell (`echo … | sh`);
+  - aliases and functions.
+
+  These are the reasons never to add `--confirmed` on your own.
 
 On exit 4, show the user the exact email (`--dry-run` prints it) and add
 `--confirmed` only after an explicit yes. Never add `--confirmed` on your own,
