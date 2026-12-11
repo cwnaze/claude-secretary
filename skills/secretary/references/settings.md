@@ -109,7 +109,10 @@ inbox_work_addresses: [you@your-domain.com]
 | `inbox_<name>_from` | Resend only, required: the sender for this inbox |
 | `resend_api_key_<name>` | Pointer file only: this inbox's own Resend key. `$RESEND_API_KEY_<NAME>` overrides it; without either the shared `RESEND_API_KEY` / `resend_api_key` is used. Set with `pbpaste \| sec email key set --inbox <name>` |
 
-Names are lowercase letters, digits and `_`, starting with a letter (at most 32).
+Names are lowercase letters, digits and `_`, starting with a letter (at most 32). `default` is reserved
+(it is the single `email_backend` inbox, whose key is the shared one). With `email_default_inbox` set to a
+connector inbox, `sec email send` without `--inbox` refuses rather than sending from another inbox; `sec email read`
+only tags an email with an inbox it was sent to (by `inbox_<name>_addresses`).
 `sec email list` with no `--inbox` reads every API inbox and tags each email with its
 `inbox`; `sec email send --inbox <name>` sends from that inbox (default
 `email_default_inbox`). Connector inboxes are read and answered with the MCP tool, where

@@ -460,7 +460,7 @@ async function emailCommand(cfg, sub, rest, flags) {
         }
         emails.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
         const res = {
-          inboxes: targets.map((i) => i.name), has_more: Object.values(hasMore).some(Boolean), emails,
+          inboxes: targets.map((i) => i.name), has_more: Object.values(hasMore).some(Boolean) || emails.length > limit, emails: emails.slice(0, limit),
         };
         if (targets.length === 1) res.backend = targets[0].provider;
         if (targets.length > 1) res.has_more_by_inbox = hasMore;
@@ -473,12 +473,22 @@ async function emailCommand(cfg, sub, rest, flags) {
         let targets;
         if (flags.inbox !== undefined) targets = [pickInbox(s, flags.inbox)];
         else { targets = inboxes(s).filter(isApiInbox); if (!targets.length) throw pickInboxError(s); }
+        // An email belongs to an inbox only when it was sent to that inbox's addresses (inboxes that
+        // share a key see the same mail), so replies go out from the right sender.
         let lastErr = null;
         for (const i of targets) {
-          try { out({ inbox: i.name, ...readableReceived(await API_BACKENDS[i.provider].client(cfg, i).getReceived(rest[0]), { html: !!flags.html }) }); return; } catch (e) {
-            lastErr = e;
-            if (targets.length === 1 || (e.status !== 404 && e.status !== 403)) throw e; // a not-found here may be another inbox's id
+          let e;
+          try { e = await API_BACKENDS[i.provider].client(cfg, i).getReceived(rest[0]); } catch (err) {
+            lastErr = err;
+            if (targets.length === 1 || (err.status !== 404 && err.status !== 403)) throw err; // a not-found here may be another inbox's id
+            continue;
           }
+          if (!addressedTo(i, e)) {
+            lastErr = new Error(`Email ${rest[0]} was not sent to inbox "${i.name}" (${i.addresses.join(', ')})${flags.inbox !== undefined ? '' : ' or any other inbox'}.`);
+            if (flags.inbox !== undefined) throw lastErr;
+            continue;
+          }
+          out({ inbox: i.name, ...readableReceived(e, { html: !!flags.html }) }); return;
         }
         throw lastErr;
       }

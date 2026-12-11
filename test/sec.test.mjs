@@ -1350,6 +1350,12 @@ test('inboxes: legacy single backend, mixed list, validation, own addresses, per
   assert.ok(errs({ email_default_inbox: 'gone' }).some((e) => /email_default_inbox/.test(e)));
   assert.ok(errs({ inbox_personal_server: 'a b;rm' }).some((e) => /inbox_personal_server/.test(e)));
   assert.deepEqual(errs({ email_backend: 'resend', resend_from: '' }), [], 'the legacy resend_from rule is off once inboxes are listed');
+  assert.ok(errs({ email_inboxes: ['default', 'work'] }).some((e) => /"default" is reserved/.test(e)), '"default" would map to the shared key');
+  // A connector default is never swapped for another inbox (#41 review).
+  const oneApi = { ...base, email_inboxes: ['personal', 'work'], inbox_personal_provider: 'connector', inbox_work_provider: 'resend', inbox_work_from: 'me@work.co' };
+  assert.throws(() => pickInbox({ ...oneApi, email_default_inbox: 'personal' }), /default inbox "personal" uses the connector.*--inbox/);
+  assert.equal(pickInbox({ ...oneApi, email_default_inbox: '' }).name, 'work', 'no default: the only API inbox');
+  assert.equal(pickInbox({ ...oneApi, email_default_inbox: 'personal' }, 'work').name, 'work');
 
   // Keys: RESEND_API_KEY_<INBOX>, then resend_api_key_<inbox>, then the shared key.
   const ptr = { resend_api_key: 're_Shared_1234567890', resend_api_key_work: 're_Work_1234567890' };
@@ -1746,4 +1752,43 @@ test('time: ratio estimates need time_min_samples planned sessions', () => {
   assert.equal(est.enough_data, true);
   assert.equal(est.basis, 'median', 'one planned session is not enough for a ratio');
   assert.equal(est.suggested_min, 45);
+});
+
+test('CLI email: read and list respect each inbox\'s addresses when inboxes share a key (#41 review)', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-test-'));
+  const srv = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url.startsWith('/emails/receiving/')) {
+      const id = req.url.split('/').pop();
+      if (id === 'x1') res.end(JSON.stringify({ id: 'x1', from: 'lead@y.co', to: ['sales@work.co'], subject: 'Quote', text: 'Price?' }));
+      else { res.statusCode = 404; res.end(JSON.stringify({ message: 'not found' })); }
+      return;
+    }
+    const data = Array.from({ length: 4 }, (_, i) => ({ id: `m${i}`, from: 'a@b.co', to: [i % 2 ? 'sales@work.co' : 'me@work.co'], subject: `S${i}`, created_at: `2026-12-0${i + 1}` }));
+    res.end(JSON.stringify({ object: 'list', has_more: false, data }));
+  });
+  const port = await listen(srv, 0);
+  const run = (args) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [SEC, ...args], { env: { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', RESEND_API_KEY: 're_Shared_1234567890', SECRETARY_RESEND_API_URL: `http://127.0.0.1:${port}` } });
+    let o = ''; let e = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { e += d; });
+    p.on('close', (code) => { let json = null; try { json = JSON.parse(o); } catch { /* not json */ } resolve({ code, out: o, err: e, json }); });
+    p.stdin.end();
+  });
+  try {
+    const sets = ['email_inboxes=work, sales', 'inbox_work_provider=resend', 'inbox_work_from=me@work.co', 'inbox_work_addresses=me@work.co',
+      'inbox_sales_provider=resend', 'inbox_sales_from=sales@work.co', 'inbox_sales_addresses=sales@work.co'].flatMap((x) => ['--set', x]);
+    assert.equal((await run(['init', '--non-interactive', '--vault', path.join(home, 'V'), ...sets])).code, 0);
+    assert.equal((await run(['init', '--non-interactive', '--set', 'email_inboxes=default'])).code, 1, '"default" is reserved');
+    const rd = await run(['email', 'read', 'x1']);
+    assert.equal(rd.code, 0, rd.err);
+    assert.equal(rd.json.inbox, 'sales', 'tagged by the address it was sent to, not the first inbox with the key');
+    const wrong = await run(['email', 'read', 'x1', '--inbox', 'work']);
+    assert.equal(wrong.code, 1);
+    assert.match(wrong.err, /not sent to inbox "work"/);
+    assert.equal((await run(['email', 'read', 'x1', '--inbox', 'sales'])).json.inbox, 'sales');
+    const ls = await run(['email', 'list', '--limit', '3']);
+    assert.equal(ls.code, 0, ls.err);
+    assert.deepEqual(ls.json.emails.map((e) => [e.id, e.inbox]), [['m3', 'sales'], ['m2', 'work'], ['m1', 'sales']], 'merged list is capped at --limit');
+    assert.equal(ls.json.has_more, true);
+  } finally { srv.close(); }
 });

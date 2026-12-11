@@ -407,6 +407,7 @@ function InboxEditor({ ib, n, onChange, onRemove }: { ib: InboxDraft; n: number;
         <input id={`${id}-name`} className={`${s.input} ${s.inboxName}`} type="text" spellCheck={false} placeholder="work" value={ib.name} onChange={(e) => set('name', e.target.value)} />
         <button type="button" className={s.link} onClick={onRemove}>Remove</button>
       </div>
+      {name === 'default' && <p className={s.warn}>&ldquo;default&rdquo; is reserved for the single-inbox setup. Pick another name.</p>}
       <div className={s.segment} role="radiogroup" aria-label={`Provider for ${name || 'this inbox'}`}>
         {PROVIDERS.map((o) => (
           <label key={o.value} className={s.seg}>

@@ -80,6 +80,8 @@ export function validateInboxes(s) {
   const seen = new Set();
   for (const n of names) {
     if (!INBOX_NAME.test(n)) errs.push(`email_inboxes: "${n}" must be lowercase letters, digits or _ (starting with a letter, at most 32)`);
+    // "default" is the legacy single inbox, whose key is the shared resend_api_key every inbox falls back to.
+    else if (n === LEGACY_INBOX) errs.push(`email_inboxes: "${LEGACY_INBOX}" is reserved for the single email_backend inbox; pick another name`);
     if (seen.has(n)) errs.push(`email_inboxes: "${n}" is listed twice`);
     seen.add(n);
   }
@@ -152,8 +154,9 @@ function noApiError(s, inbox) {
     : `email_backend is "${s.email_backend}": no email backend that \`sec email\` can use. Options: ${Object.keys(API_BACKENDS).join(', ')} (set with /secretary:setup).`);
 }
 
-// The inbox a command acts on. `name` from --inbox; otherwise the default inbox when it is
-// API-backed, else the only API inbox. With several API inboxes and no default, asks for --inbox.
+// The inbox a command acts on. `name` from --inbox; otherwise email_default_inbox, which must be
+// API-backed (a connector default is never swapped for another inbox). With no default set: the
+// first inbox if API-backed, else the only API inbox; with several, asks for --inbox.
 export function pickInbox(s, name, { api = true } = {}) {
   const all = inboxes(s);
   if (name !== undefined && name !== true && str(name)) {
@@ -163,6 +166,12 @@ export function pickInbox(s, name, { api = true } = {}) {
     return i;
   }
   if (!api) return defaultInbox(s);
+  const want = str(s.email_default_inbox);
+  const chosen = want && all.find((x) => x.name === want);
+  if (chosen) {
+    if (isApiInbox(chosen)) return chosen;
+    throw new Error(`The default inbox "${chosen.name}" uses the connector: send through the connected email tool${chosen.server ? ` (${chosen.server})` : ''}, or pass --inbox <name> to send from another inbox.`);
+  }
   const d = defaultInbox(s);
   if (d && isApiInbox(d)) return d;
   const apis = all.filter(isApiInbox);
