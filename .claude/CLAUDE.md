@@ -58,9 +58,12 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
 
 ## How it fits together
 
-- **State**: `~/.claude-secretary.json` (or `$SECRETARY_CONFIG`) holds only `{vault, root}`.
-  Everything else is frontmatter in `<vault>/<root>/Settings.md` (default root `Secretary`).
-  `loadConfig()` = `defaultSettings()` overlaid with Settings.md frontmatter.
+- **State**: `~/.claude-secretary.json` (or `$SECRETARY_CONFIG`, mode 600) holds `{vault, root}`
+  plus the machine-only settings in `MACHINE_ONLY` (`calendar_feeds`: feed links often carry a
+  private token, and the vault syncs). Everything else is frontmatter in
+  `<vault>/<root>/Settings.md` (default root `Secretary`). `loadConfig()` = `defaultSettings()`
+  overlaid with Settings.md frontmatter, then with the pointer's machine-only keys. A Settings.md
+  that still holds feeds is read but flagged by `sec check`; `sec init` moves them out.
 - **Skills** never touch the vault directly; they call `sec` (`sec note new|set|append`,
   `sec find`, views, `sec ics ...`). Skill bodies say: use `sec`, else
   `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"`. Each skill has
@@ -70,8 +73,11 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   (`--confirmed`) or a `--force` for risky edits. Skills rely on these codes. Don't change them.
 - **Notes**: every note gets `type`, `tags: [<tag_prefix>/<type>]`, `created`. Placement depends on
   `organize_by`: `folders` → `TYPE_FOLDERS[type]` (expenses under `Expenses/YYYY-MM`), `tags` →
-  flat in the root. Queries always go by the `type` property (`findNotes`), never by folder, which
-  is why switching modes is safe. Duplicate titles get ` 2`, ` 3`.
+  flat in the root. A `folder_<type>` setting (vault-relative, see `folderOverrides()`) overrides
+  both. Queries always go by the `type` property (`findNotes`), never by folder, which is why
+  switching modes is safe. The one exception: `findNotes` also walks mapped folders, and a note
+  there with no Secretary type counts as the folder's type (`type_from_folder: true`), so notes
+  from before Secretary are seen. Duplicate titles get ` 2`, ` 3`.
 - **Permissions**: `permission_{send_email,send_invites,contact_people,manage_calendar}` ∈ `off|ask|auto`.
   Defaults off/off/off/ask. Unknown values → `off`. Enforced in three places:
   1. `sec ics add|update|delete|publish` → `gate()` in sec.mjs (exit 3/4).

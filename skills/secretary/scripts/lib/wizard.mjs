@@ -7,12 +7,12 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import {
-  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig,
+  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
   expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND,
 } from './config.mjs';
 import { readNoteText } from './yaml.mjs';
 import { isValidTz } from './tz.mjs';
-import { ensureLayout } from './vault.mjs';
+import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
 
@@ -110,6 +110,7 @@ export function validateSettings(s) {
   }
   for (const d of list(s.briefing_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`briefing_days: "${d}" is not one of ${DAYS.join(', ')}`);
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
+  for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) errs.push(e); }
   return errs;
 }
 
@@ -186,6 +187,9 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     const prev = readSettingsAt({ vault: vaultPath, root: rootFolder })
       ?? readSettingsAt(prevPtr) ?? {};
     Object.assign(s, Object.fromEntries(Object.entries(prev).filter(([, v]) => v !== null)));
+    // Machine-only settings (feed URLs) live in this computer's pointer file, not the vault.
+    // Merge in any copy still in Settings.md so moving it out never loses a URL.
+    for (const k of MACHINE_ONLY) if (prevPtr?.[k] !== undefined) s[k] = mergeLists(prevPtr[k], prev[k]);
 
     // 2. Organisation
     s.organize_by = await choose('Organise notes by', ['folders', 'tags'], s.organize_by);
@@ -247,7 +251,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
 
     // apply --set overrides last
     for (const [k, v] of Object.entries(sets)) {
-      if (!(k in defaults)) throw new Error(`Unknown setting "${k}"`);
+      if (!(k in defaults) && !isFolderKey(k)) throw new Error(`Unknown setting "${k}"`);
       s[k] = coerce(k, v, defaults);
     }
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'calendar_apple_names']) s[k] = list(s[k]);
@@ -257,9 +261,10 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     const errs = validateSettings(s);
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
-    const ptr = { vault: vaultPath, root: rootFolder };
+    const ptr = { vault: vaultPath, root: rootFolder, ...Object.fromEntries(MACHINE_ONLY.map((k) => [k, s[k]])) };
     writePointer(ptr);
     const { type, tags, ...rest } = s;
+    for (const k of MACHINE_ONLY) delete rest[k]; // rewriting Settings.md also drops any copy left there
     const sp = writeSettings(ptr, { type: 'settings', tags, ...rest });
     const cfg = loadConfig();
     ensureLayout(cfg);

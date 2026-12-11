@@ -56,6 +56,12 @@ export function defaultSettings() {
   };
 }
 
+// Settings kept in the pointer file (~/.claude-secretary.json, mode 600, never synced)
+// instead of Settings.md, which lives in the vault and syncs with it. Feed URLs often
+// carry a private token (a secret Gist's path is the credential), so they stay on this
+// computer. Each computer that shares a vault sets its own.
+export const MACHINE_ONLY = ['calendar_feeds'];
+
 export function pointerPath() {
   return process.env.SECRETARY_CONFIG || path.join(os.homedir(), '.claude-secretary.json');
 }
@@ -71,6 +77,7 @@ export function readPointer() {
 export function writePointer(obj) {
   const p = pointerPath();
   fs.writeFileSync(p, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 });
+  fs.chmodSync(p, 0o600); // `mode` only applies when the file is created; an older pointer may be wider
   return p;
 }
 
@@ -98,13 +105,25 @@ export function loadConfig({ required = true } = {}) {
   const sp = settingsPath(ptr);
   let settings = defaultSettings();
   let settingsFound = false;
+  let vaultData = {};
   if (fs.existsSync(sp)) {
     settingsFound = true;
-    const { data } = readNoteText(fs.readFileSync(sp, 'utf8'));
-    settings = { ...settings, ...stripNulls(data) };
+    vaultData = stripNulls(readNoteText(fs.readFileSync(sp, 'utf8')).data);
+    settings = { ...settings, ...vaultData };
   }
-  return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr };
+  // Machine-only keys come from the pointer. A Settings.md written before they moved
+  // still works, but `sec check` flags it until `sec init` moves them out of the vault.
+  const inVault = MACHINE_ONLY.filter((k) => vaultData[k] !== undefined && listOf(vaultData[k]).length);
+  // Both lists count, so a feed added to Settings.md by hand (or by an older version on
+  // another computer) isn't silently dropped once the pointer has the key.
+  for (const k of MACHINE_ONLY) if (ptr[k] !== undefined) settings[k] = mergeLists(ptr[k], vaultData[k]);
+  return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr, machineOnlyInVault: inVault };
 }
+
+// Union of two list-ish values (arrays or comma strings), order kept, duplicates dropped.
+export const mergeLists = (...vs) => [...new Set(vs.flatMap(listOf))];
+
+const listOf = (v) => (Array.isArray(v) ? v : String(v ?? '').split(',')).map((x) => String(x).trim()).filter(Boolean);
 
 function stripNulls(o) {
   const out = {};
@@ -149,7 +168,9 @@ Each outbound action is one of:
   Placeholders: \`{file}\`, \`{bucket}\`, \`{key}\`.
 - **calendar_backend: connector** — Claude uses a connected calendar tool (Google, Outlook).
 - **calendar_feeds** — extra read-only ICS URLs (e.g. Canvas, iCloud public calendar
-  links) counted as busy time. Works on any computer.
+  links) counted as busy time. Works on any computer. Not stored in this note: feed
+  links often contain private keys, so they're kept in \`~/.claude-secretary.json\` on
+  each computer (set them with \`sec init --set calendar_feeds=...\`).
 - **calendar_apple: macos** — also read Apple Calendar (Calendar.app) directly on a Mac,
   limited to \`calendar_apple_names\` if set. Ignored with a warning on other computers.
 

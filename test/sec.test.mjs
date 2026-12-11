@@ -660,3 +660,74 @@ test('CLI: calendar_apple setting is validated, names are a list', () => {
   assert.equal(s.calendar_apple, 'off');
   assert.deepEqual(s.calendar_apple_names, ['Work', 'Class Times']);
 });
+
+test('folder_<type>: file into folders the vault already has, and see the notes there (#27)', () => {
+  const { home, run } = sandbox();
+  const vault = path.join(home, 'V');
+  fs.mkdirSync(path.join(vault, '04 People', 'Personal'), { recursive: true });
+  fs.writeFileSync(path.join(vault, '04 People', 'Personal', 'Jane Doe.md'), '---\ncreated: 2026-01-01\n---\nMet at the club.\n');
+  fs.writeFileSync(path.join(vault, '04 People', 'Bob Typed.md'), '---\ntype: person\nemail: bob@example.com\n---\n');
+  fs.writeFileSync(path.join(vault, '04 People', 'Other Kind.md'), '---\ntype: reference\n---\n'); // not a Secretary type: the folder decides
+  assert.equal(run('init', '--non-interactive', '--vault', vault, '--set', 'folder_person=04 People', '--set', `timezone=${NY}`).code, 0);
+  assert.ok(!fs.existsSync(path.join(vault, 'Secretary', 'People')), 'no empty twin of a mapped folder');
+  assert.ok(fs.existsSync(path.join(vault, 'Secretary', 'Meetings')), 'unmapped types keep their folders');
+
+  const people = run('find', '--type', 'person').json;
+  const byTitle = Object.fromEntries(people.map((p) => [p.title, p]));
+  assert.deepEqual(Object.keys(byTitle).sort(), ['Bob Typed', 'Jane Doe', 'Other Kind']);
+  assert.equal(byTitle['Jane Doe'].type_from_folder, true);
+  assert.equal(byTitle['Bob Typed'].type_from_folder, undefined);
+  assert.equal(byTitle['Jane Doe'].path, path.join('04 People', 'Personal', 'Jane Doe.md'));
+
+  const made = run('note', 'new', '--type', 'person', '--title', 'New Person');
+  assert.equal(made.code, 0, made.err);
+  assert.equal(made.json.created, path.join('04 People', 'New Person.md'));
+  assert.equal(run('find', '--type', 'person').json.length, 4);
+  assert.equal(run('find', '--type', 'meeting').json.length, 0, 'mapped notes stay their own type');
+  assert.ok(run('check').json.ok.some((x) => /person notes go in your folder 04 People/.test(x)));
+
+  // Only folders inside the vault, and only real note types.
+  for (const bad of ['folder_person=../outside', 'folder_person=/abs/path', 'folder_person=.', 'folder_person=./', 'folder_widget=Stuff']) {
+    const r = run('init', '--non-interactive', '--set', bad);
+    assert.equal(r.code, 1, bad);
+  }
+  assert.equal(run('init', '--non-interactive', '--set', 'folder_meeting=03 Meetings').code, 0);
+  assert.ok(run('check').json.problems.some((p) => /folder_meeting: 03 Meetings doesn't exist/.test(p)));
+});
+
+test('feeds: kept in the pointer file, never in the synced Settings.md (#28)', () => {
+  const { home, run } = sandbox();
+  const secret = 'https://gist.githubusercontent.com/u/0123456789abcdef0123456789abcdef/raw/cal.ics';
+  const vault = path.join(home, 'V');
+  const pointer = path.join(home, '.claude-secretary.json');
+  const settingsFile = path.join(vault, 'Secretary', 'Settings.md');
+  assert.equal(run('init', '--non-interactive', '--vault', vault, '--set', `calendar_feeds=${secret}`).code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [secret]);
+  assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('gist.githubusercontent'), 'no feed URL in the vault');
+  assert.equal(loadConfigIn(home).settings.calendar_feeds[0], secret);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(pointer).mode & 0o777, 0o600);
+
+  // Re-running init keeps the feeds without being given them again.
+  assert.equal(run('init', '--non-interactive', '--set', 'timezone=America/Chicago').code, 0);
+  assert.deepEqual(loadConfigIn(home).settings.calendar_feeds, [secret]);
+
+  // A Settings.md from before the move still works, is flagged, and init moves it out.
+  const legacy = 'webcal://p01-caldav.icloud.com/published/2/legacysecret';
+  fs.writeFileSync(pointer, JSON.stringify({ vault, root: 'Secretary' }));
+  fs.writeFileSync(settingsFile, setNoteFields(fs.readFileSync(settingsFile, 'utf8'), { calendar_feeds: [legacy] }));
+  assert.deepEqual(loadConfigIn(home).settings.calendar_feeds, [legacy]);
+  assert.ok(run('check').json.problems.some((p) => /calendar_feeds is in Settings\.md/.test(p)));
+  assert.equal(run('init', '--non-interactive').code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [legacy]);
+  assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('legacysecret'));
+  assert.ok(!run('check').json.problems.some((p) => /calendar_feeds/.test(p)));
+
+  // A pointer that already has the key (even empty) doesn't hide or delete a feed in Settings.md.
+  const added = 'https://example.com/added-by-hand.ics';
+  fs.writeFileSync(pointer, JSON.stringify({ vault, root: 'Secretary', calendar_feeds: [] }));
+  fs.writeFileSync(settingsFile, setNoteFields(fs.readFileSync(settingsFile, 'utf8'), { calendar_feeds: [added] }));
+  assert.deepEqual(loadConfigIn(home).settings.calendar_feeds, [added]);
+  assert.equal(run('init', '--non-interactive').code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [added]);
+  assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('added-by-hand'));
+});
