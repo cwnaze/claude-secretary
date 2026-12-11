@@ -81,3 +81,24 @@ export interface Person {
 }
 
 export interface ContactsData { today: string; vault: string; root: string; people: Person[] }
+
+// Shape of GET /api/expenses (expensesData in dashboard.mjs).
+export interface Expense {
+  path: string; title: string; date: string | null; vendor: string; amount: number | null; currency: string;
+  category: string; payment?: string; reimbursable: boolean; reimbursed: boolean; receipt: boolean;
+}
+export interface Invoice {
+  path: string; title: string; direction: 'payable' | 'receivable'; counterparty?: string; number?: string;
+  amount: number | null; currency: string; issued: string | null; due: string | null; status: string; overdue: boolean; days: number | null;
+}
+export interface ExpensesData {
+  today: string; month: string; current_month: string; months: string[]; currency: string; vault: string; root: string;
+  total: number; totals_by_currency: Record<string, number>;
+  budget: { path: string; limit: number | null } | null;
+  categories: Category[];
+  previous: { month: string; total: number; count: number };
+  expenses: Expense[];
+  unreadable: string[];
+  reimbursements: { items: Expense[]; totals_by_currency: Record<string, number> };
+  invoices: Invoice[];
+}
