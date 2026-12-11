@@ -117,7 +117,7 @@ export function loadConfig({ required = true } = {}) {
   // Both lists count, so a feed added to Settings.md by hand (or by an older version on
   // another computer) isn't silently dropped once the pointer has the key.
   for (const k of MACHINE_ONLY) if (ptr[k] !== undefined) settings[k] = mergeLists(ptr[k], vaultData[k]);
-  return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr, machineOnlyInVault: inVault };
+  return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr, pointerPath: pointerPath(), machineOnlyInVault: inVault };
 }
 
 // Union of two list-ish values (arrays or comma strings), order kept, duplicates dropped.
