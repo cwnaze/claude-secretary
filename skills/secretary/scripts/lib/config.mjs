@@ -86,6 +86,8 @@ export function defaultSettings() {
     exam_patterns: ['exam', 'midterm', 'final', 'quiz', 'test'],
     course_pattern: DEFAULT_COURSE_PATTERN,
     engram_home: '',
+    // Letter grades: "LETTER=MIN %", highest first. A course note's own grade_scale overrides it.
+    grade_scale: ['A=93', 'A-=90', 'B+=87', 'B=83', 'B-=80', 'C+=77', 'C=73', 'C-=70', 'D+=67', 'D=63', 'D-=60', 'F=0'],
   };
 }
 
@@ -298,6 +300,8 @@ exam or quiz; \`course_pattern\` is the regular expression for course codes in e
 - With time tracking on, Start/Finish on a study block marks the session done; a block that
   passes with no Start counts as missed. Sessions you mark by hand are never changed.
 \`engram_home\` (optional): the engram study app, auto-detected when blank, \`off\` to ignore it.
+\`grade_scale\` maps letters to minimum percentages (\`A=93\`, \`B+=87\`…); a course note can set its
+own. Category weights, scores and the what-if calculator live on the course and exam notes.
 
 Never put passwords, API keys or account numbers in this note.
 `;

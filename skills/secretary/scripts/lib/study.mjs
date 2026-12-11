@@ -14,6 +14,7 @@ import { parseWhen, todayIn, addDays, daysBetween, formatLocal, partsInTz, zoned
 import { fmtEvents } from './views.mjs';
 import { deadlineOf } from './dashboard.mjs';
 import { sessions as timeSessions } from './timelog.mjs';
+import { gradesSummary, gradeAlerts } from './grades.mjs';
 import { attachEngram } from './engram.mjs';
 
 export const PHASES = ['learn', 'reps', 'exam', 'debrief'];
@@ -772,6 +773,7 @@ export async function studyData(cfg, { now = Date.now() } = {}) {
     assignments,
     courses: courseRows,
     workload: [...workload.values()].sort((a, b) => a.course.localeCompare(b.course)),
+    grades: gradesSummary(cfg),
     warnings: cal.warnings,
   };
   // Optional engram links and numbers (lib/engram.mjs); absent when engram isn't installed.
@@ -789,6 +791,7 @@ export function briefingBlock(d) {
     needs_units: d.needs_units,
     assignments_due: d.assignments.filter((a) => a.due.slice(0, 10) <= addDays(d.today, 7)).map(({ course, title, due, overdue }) => ({ course, title, due, overdue })),
     missed_sessions: d.missed_sessions,
+    grade_alerts: gradeAlerts(d.grades || []),
   };
 }
 

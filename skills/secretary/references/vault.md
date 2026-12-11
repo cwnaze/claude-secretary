@@ -158,9 +158,16 @@ meetings:                       # class times, counted as busy when booking stud
     end: "11:30"
     location: Hall 101
 office_hours: []                # same shape as meetings, plus `who`; see study_office_hours
-grading:                        # % weights (optional)
+grading:                        # category → % of the final grade (optional; snake_case keys)
   exams: 50
   homework: 50
+grading_counts:                 # optional: how many items each category will have in all,
+  homework: 10                  #   so unrecorded future work counts as remaining
+drop_lowest:                    # optional: lowest N scores dropped per category
+  homework: 1
+grade_scale: [A=90, B=80, C=70, D=60, F=0]   # optional; overrides the grade_scale setting
+grade_goal: A-                  # optional letter or %; the briefing warns when it slips
+total_points: 1000              # optional, for courses graded by points (no `grading`)
 vault_hub: "[[CS101]]"          # the course's own hub note, if any
 ```
 
@@ -181,9 +188,34 @@ format: ""
 materials: ""
 plan: "[[CS101 Midterm study plan]]"
 units_followup: "[[Which units does CS101 Midterm cover]]"
-score:                          # filled in afterwards
-weight:
+score:                          # filled in afterwards (`sec study grade`)
+max: 100                        # points possible (default 100); score > max is extra credit
+category: ""                    # optional grading key; otherwise matched from name, then kind
+weight:                         # optional % of the course grade, carved out of its category
+extra_credit: false             # true: a bonus on top (needs `weight`)
+excused: false                  # true: left out of the grade
 ```
+`sec study grade "<course> <item>" 18/20` also creates an assessment note for work that has
+none yet (homework, labs), with `source: grade`. Grade math (`sec study grades`, `whatif`):
+- **Weighted** when the course has `grading`: a category's average is the mean of its items'
+  percentages (items count equally; `drop_lowest` drops the lowest), times its weight. An item's
+  own `weight` is taken out of its category. A category counts `grading_counts.<key>` items
+  if set, else the items on record; a fully graded category without a count is assumed complete,
+  and a category with nothing on record is all remaining work. Weights under 100% leave the
+  rest as remaining work; over 100% are scaled down (with a warning).
+- **Missing weights**: an item matching no category and having no `weight` is excluded and listed
+  in `unknown_weight`, never guessed. An `excused` item still takes one of its category's
+  `grading_counts` slots. Items with their own `weight` that use up a category's whole weight
+  leave nothing remaining there. Category matching: `category`, then an exact match of the
+  name, a word pair, a word or `kind`; then a word naming a key's qualifier ("Final" →
+  `final_exam`); then synonyms (midterm/final/test → exams, hw/assignment → homework), where a key
+  named for another sitting never matches ("Final" is never a midterm). "Final Project",
+  "Midterm Paper" and other project/paper/essay/report/presentation items are not exams. When
+  two keys fit equally, the item is listed in `unknown_weight` (set its `category`).
+- **Points** when nothing has weights: sum of scores over sum of max; remaining = `total_points`
+  minus what's graded, or the ungraded items on record.
+- **What-if**: every remaining item is assumed to get the same score; `needed` is that score
+  (rounded up to 0.1). Over 100 means only extra credit could reach it (`reachable: false`).
 
 **study-plan**: one per assessment (title = `<assessment> study plan`). The calendar stays the
 source of truth for *when*; `sec study sync` copies moved times back here by `calendar_uid`.

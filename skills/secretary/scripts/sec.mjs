@@ -24,8 +24,9 @@ import { installSchedule, removeSchedule, installedJobs, scheduledJobs, schedule
 import { studyOn } from './lib/config.mjs';
 import { plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
+import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
-import { requireStudy, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
+import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
 
@@ -85,6 +86,11 @@ Study (only with study_support: on)
                                  sessions done/missed from the time log
   study reschedule [--dry-run] [--confirmed] [--publish]   Move missed sessions to free time before the exam
                                  (connector backend: outputs calendar_updates to apply with the connector)
+  study grade <assessment> <score>[/<max>] [--max N] [--category C] [--weight PCT] [--extra-credit] [--dry-run]
+  study grade <course> "<item>" <score>[/<max>]   Same; creates the assessment note if the item has none
+                                 Scores: 18/20, 88%, 88 (keeps the note's max). Edits the note in place
+  study grades [<course>]         Weighted %, letter, counted vs remaining weight, needed for the next letter
+  study whatif <course> [--target A-|85]   Score needed on the remaining work (every letter without --target)
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--open]      Serve the read-only web dashboard on localhost
 Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
@@ -923,8 +929,34 @@ async function studyCommand(cfg, sub, rest, flags) {
       const pub = calMoves.length && !connector ? afterWrite(cfg, flags, 'reschedule study sessions') : null;
       out({ ...view, skipped, calendar_updates: calendarUpdates, next: calendarUpdates ? 'Move each event with the calendar connector (calendar_uid is its event ID) to start/end; the plan notes already have the new times.' : undefined, file: file || undefined, backup: bak || undefined, published: pub ? pub.status === 0 : false }); return;
     }
+    case 'grade': {
+      if (rest.length < 2) throw new Error('Usage: study grade <assessment> <score>[/<max>]  or  study grade <course> "<item>" <score>[/<max>]');
+      const spec = rest[rest.length - 1]; const words = rest.slice(0, -1);
+      const ref = words.join(' ');
+      // "<course> <item>" as separate words, or one title like "CS101 Homework 3": the course part
+      // is only needed to create a note for an item that has none yet.
+      const pc = parseCourse(flags.course && flags.course !== true ? `${flags.course} ${ref}` : ref, s);
+      const course = flags.course && flags.course !== true ? String(flags.course) : pc ? pc.code : null;
+      const name = pc ? pc.rest : ref;
+      const opt = (k) => (flags[k] === undefined || flags[k] === true ? undefined : flags[k]);
+      const weight = opt('weight') === undefined ? undefined : Number(String(opt('weight')).replace(/%$/, ''));
+      if (weight !== undefined && !(weight >= 0 && weight <= 100)) throw new Error('--weight must be a percentage from 0 to 100');
+      const r = recordGrade(cfg, {
+        ref, course, name, spec, max: opt('max') ?? null, category: opt('category'), weight,
+        extraCredit: flags['extra-credit'] === undefined ? undefined : flags['extra-credit'] !== 'false', kind: opt('kind'), dryRun,
+      });
+      out(r); return;
+    }
+    case 'grades': {
+      if (rest.length) { out(standingFor(cfg, rest.join(' '))); return; }
+      out(allStandings(cfg)); return;
+    }
+    case 'whatif': {
+      if (!rest.length) throw new Error('Usage: study whatif <course> [--target A-|85]');
+      out(whatIf(standingFor(cfg, rest.join(' ')), flags.target === undefined || flags.target === true ? null : String(flags.target))); return;
+    }
     case 'engram': return studyEngram(cfg, rest, flags);
-    default: throw new Error('Usage: study status|scan|sync|courses [sync]|sessions|plan|booked|done|missed|reschedule|engram');
+    default: throw new Error('Usage: study status|scan|sync|courses [sync]|sessions|plan|booked|done|missed|reschedule|engram|grade|grades|whatif');
   }
 }
 
