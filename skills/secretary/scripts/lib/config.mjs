@@ -42,6 +42,7 @@ export function defaultSettings() {
     calendar_apple_names: [],
     all_day_is_busy: false,
     email_backend: 'connector',
+    resend_from: '',
     messaging_backend: 'none',
     permission_send_email: 'off',
     permission_send_invites: 'off',
@@ -61,6 +62,9 @@ export function defaultSettings() {
 // carry a private token (a secret Gist's path is the credential), so they stay on this
 // computer. Each computer that shares a vault sets its own.
 export const MACHINE_ONLY = ['calendar_feeds'];
+// Secrets kept only in the pointer file and never put in the settings object, so
+// `sec config`, briefings and the dashboard can't print them. Read with resendKey().
+export const MACHINE_SECRETS = ['resend_api_key'];
 
 export function pointerPath() {
   return process.env.SECRETARY_CONFIG || path.join(os.homedir(), '.claude-secretary.json');
@@ -117,7 +121,10 @@ export function loadConfig({ required = true } = {}) {
   // Both lists count, so a feed added to Settings.md by hand (or by an older version on
   // another computer) isn't silently dropped once the pointer has the key.
   for (const k of MACHINE_ONLY) if (ptr[k] !== undefined) settings[k] = mergeLists(ptr[k], vaultData[k]);
-  return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr, pointerPath: pointerPath(), machineOnlyInVault: inVault };
+  // A secret pasted into Settings.md by hand is never used or echoed; `sec check` flags it.
+  const secretsInVault = MACHINE_SECRETS.filter((k) => settings[k] !== undefined && String(settings[k]).trim());
+  for (const k of MACHINE_SECRETS) delete settings[k];
+  return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr, pointerPath: pointerPath(), machineOnlyInVault: inVault, secretsInVault };
 }
 
 // Union of two list-ish values (arrays or comma strings), order kept, duplicates dropped.
@@ -173,6 +180,14 @@ Each outbound action is one of:
   each computer (set them with \`sec init --set calendar_feeds=...\`).
 - **calendar_apple: macos** — also read Apple Calendar (Calendar.app) directly on a Mac,
   limited to \`calendar_apple_names\` if set. Ignored with a warning on other computers.
+
+## Email
+- **email_backend: connector** — Claude uses a connected email tool (Gmail, Outlook).
+- **email_backend: resend** — Claude sends from \`resend_from\` (an address on a domain
+  verified in Resend) with \`sec email send\`, and reads mail Resend received for that
+  domain with \`sec email list\`. Sending still follows \`permission_send_email\`. The API key
+  is never stored in this note: set \`RESEND_API_KEY\` or run \`sec email key set\` on each
+  computer (it is kept in \`~/.claude-secretary.json\`).
 
 ## Automatic briefings
 \`briefing_morning\` (what to do today) and \`briefing_evening\` (recap and what's left)

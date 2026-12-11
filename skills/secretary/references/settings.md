@@ -9,6 +9,10 @@ computer and never synced, so each computer that shares a vault sets its own fee
 Set any key non-interactively with `sec init --non-interactive --set key=value`
 (lists are comma-separated), or edit the note in Obsidian.
 
+Secrets are never settings: the Resend API key (`resend_api_key`) is accepted by
+`sec init --set` and the wizard but written only to the pointer file (mode 600),
+never to Settings.md, and never printed in full. See "Email backends" below.
+
 ## Profile
 | Key | Default | Meaning |
 |---|---|---|
@@ -55,8 +59,28 @@ Values substituted into `{bucket}`/`{key}`/`{file}` may not contain `"`, `` ` ``
 ## Backends
 | Key | Default | Meaning |
 |---|---|---|
-| `email_backend` | connector | `connector` or `none` |
+| `email_backend` | connector | `connector`, `resend` or `none` |
 | `messaging_backend` | none | `connector` or `none` |
+
+## Email backends
+- **connector** — a connected email tool (Gmail, Outlook…) via MCP. Sends are gated by
+  the guard hook.
+- **resend** — [Resend](https://resend.com) with the user's own domain. `sec email send`
+  sends (gated by `permission_send_email` exactly like `sec ics` writes: exit 3 when off,
+  4 without `--confirmed` when ask); `sec email list` / `sec email read <id>` read mail
+  Resend received (`GET /emails/receiving`). Each send is logged in `Log.md`.
+- **none** — no email; triage only what the user pastes.
+
+| Key | Default | Where | Meaning |
+|---|---|---|---|
+| `resend_from` | — | Settings.md | Sender, e.g. `Your Name <you@your-domain.com>`. Must be on a domain verified in Resend. Required when `email_backend` is `resend` |
+| `resend_api_key` | — | pointer file only | Resend API key (`re_...`). `$RESEND_API_KEY` overrides it. Set with `sec init --set resend_api_key=...`, the wizard, or `pbpaste \| sec email key set` (stdin, keeps it out of shell history); remove with `sec email key clear` |
+
+Receiving needs inbound (receiving) turned on for a domain in the Resend dashboard,
+with its MX record pointing at Resend; mail sent to that domain is then listed by
+`sec email list`. Without it, `email list` is empty and only sending works. The key
+needs full access (a sending-only key can't list received mail). A key pasted into
+Settings.md by hand is ignored and flagged by `sec check`; `sec init` removes it.
 
 ## Permissions
 | Key | Default |

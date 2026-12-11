@@ -45,6 +45,8 @@ skills/secretary/scripts/lib/
   ics.mjs       RFC 5545 parse, RRULE expansion, freeSlots, byte-preserving add/rewrite/patch of VEVENTs
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
+  email.mjs     API_BACKENDS registry for `sec email` (resend today); add providers here
+  resend.mjs    Resend client (global fetch): send / listReceived / getReceived, key lookup (env > pointer), redactKey/scrub
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
@@ -64,6 +66,8 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   `<vault>/<root>/Settings.md` (default root `Secretary`). `loadConfig()` = `defaultSettings()`
   overlaid with Settings.md frontmatter, then with the pointer's machine-only keys. A Settings.md
   that still holds feeds is read but flagged by `sec check`; `sec init` moves them out.
+  Secrets (`MACHINE_SECRETS`: `resend_api_key`) also live only in the pointer but are kept out of
+  the settings object entirely, so `sec config`/the dashboard can't print them.
 - **Skills** never touch the vault directly; they call `sec` (`sec note new|set|append`,
   `sec find`, views, `sec ics ...`). Skill bodies say: use `sec`, else
   `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"`. Each skill has
@@ -80,7 +84,7 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   from before Secretary are seen. Duplicate titles get ` 2`, ` 3`.
 - **Permissions**: `permission_{send_email,send_invites,contact_people,manage_calendar}` ∈ `off|ask|auto`.
   Defaults off/off/off/ask. Unknown values → `off`. Enforced in three places:
-  1. `sec ics add|update|delete|publish` → `gate()` in sec.mjs (exit 3/4).
+  1. `sec ics add|update|delete|publish` and `sec email send` → `gate()` in sec.mjs (exit 3/4).
   2. `hooks/guard.mjs` on every MCP tool call: deny (off), Claude Code approval prompt (ask),
      no output (auto / unclassified / secretary not set up). Unreadable config → deny gated calls.
   3. Skill instructions (`sec can <action>` before acting) for anything the hook can't see.

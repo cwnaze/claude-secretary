@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseCalendar, occurrences, addEvent, rewriteEvent, freeSlots } from '../skills/secretary/scripts/lib/ics.mjs';
 import { zonedToUtc, formatLocal } from '../skills/secretary/scripts/lib/tz.mjs';
@@ -14,6 +14,8 @@ import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secr
 import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription } from '../skills/secretary/scripts/lib/dashboard.mjs';
 import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/apple.mjs';
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
+import { createResend, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
+import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
 import { briefingJobs, claudeArgs, cronLine, plist } from '../skills/secretary/scripts/lib/schedule.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -746,4 +748,163 @@ test('feeds: kept in the pointer file, never in the synced Settings.md (#28)', (
   assert.equal(run('init', '--non-interactive').code, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [added]);
   assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('added-by-hand'));
+});
+
+// ---------- Resend email backend (#4) ----------
+const RKEY = 're_TestKey_0123456789abcdef';
+
+// A fetch stand-in that records requests and answers from a script; no network.
+function mockFetch(reply) {
+  const calls = [];
+  const f = async (url, init = {}) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
+    const { status = 200, json } = reply(url, init) || {};
+    return new Response(JSON.stringify(json ?? {}), { status, headers: { 'content-type': 'application/json' } });
+  };
+  return { f, calls };
+}
+
+test('resend: request shape for send, list and read', async () => {
+  const { f, calls } = mockFetch((url) => (url.includes('/receiving/') ? { json: { id: 'r1', from: 'x@y.co', subject: 'S', html: '<p>Hi <b>there</b></p><script>bad()</script>', headers: { a: 1 }, download_url: 'https://x' } }
+    : url.includes('/receiving') ? { json: { object: 'list', has_more: false, data: [] } } : { json: { id: 'e1' } }));
+  const c = createResend({ key: RKEY, fetch: f, base: 'https://api.test/' });
+  const payload = buildSendPayload({ from: 'Me <me@example.com>', to: 'a@b.co, c@d.co', cc: 'e@f.co', subject: ' Hi ', text: 'Body' });
+  assert.deepEqual(payload, { from: 'Me <me@example.com>', to: ['a@b.co', 'c@d.co'], subject: 'Hi', cc: ['e@f.co'], text: 'Body' });
+  assert.deepEqual(await c.send(payload, { idempotencyKey: 'k1' }), { id: 'e1' });
+  assert.equal(calls[0].url, 'https://api.test/emails');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].headers.Authorization, `Bearer ${RKEY}`);
+  assert.equal(calls[0].headers['Idempotency-Key'], 'k1');
+  assert.equal(calls[0].headers['Content-Type'], 'application/json');
+  assert.deepEqual(calls[0].body, payload);
+  await c.listReceived({ limit: 5, after: 'abc', to: undefined });
+  assert.equal(calls[1].url, 'https://api.test/emails/receiving?limit=5&after=abc');
+  assert.equal(calls[1].method, 'GET');
+  const r = readableReceived(await c.getReceived('r1'));
+  assert.equal(calls[2].url, 'https://api.test/emails/receiving/r1');
+  assert.equal(r.text, 'Hi there');
+  assert.ok(!('headers' in r) && !('download_url' in r) && !('html' in r));
+  assert.throws(() => c.getReceived('../emails'), /Usage/);
+  // Validation happens before any request.
+  for (const bad of [{ to: 'a@b.co', subject: 'x', text: 't' }, { from: 'me@x.co', subject: 'x', text: 't' }, { from: 'me@x.co', to: 'nope', subject: 'x', text: 't' },
+    { from: 'me@x.co', to: 'a@b.co', text: 't' }, { from: 'me@x.co', to: 'a@b.co', subject: 'x' }]) assert.throws(() => buildSendPayload(bad));
+  assert.throws(() => createResend({ key: '', fetch: f }), /No Resend API key/);
+});
+
+test('resend: keys are redacted in errors and status; settings validated', async () => {
+  const { f } = mockFetch(() => ({ status: 401, json: { name: 'validation_error', message: `API key ${RKEY} is invalid` } }));
+  const c = createResend({ key: RKEY, fetch: f, base: 'https://api.test' });
+  await assert.rejects(c.send({ from: 'a@b.co', to: ['c@d.co'], subject: 's', text: 't' }), (e) => {
+    assert.equal(e.status, 401);
+    assert.ok(!e.message.includes(RKEY) && e.message.includes('re_…cdef'), e.message);
+    return true;
+  });
+  const boom = createResend({ key: RKEY, fetch: async () => { throw new Error(`socket ${RKEY}`); }, base: 'https://api.test' });
+  await assert.rejects(boom.listReceived(), (e) => !e.message.includes(RKEY));
+  assert.equal(redactKey(RKEY), 're_…cdef');
+  assert.ok(!scrub('x re_Other_9876543210 y').includes('9876543210'));
+  assert.deepEqual(resendKey({ resend_api_key: 're_ptr' }, { RESEND_API_KEY: 're_env' }), { key: 're_env', source: 'env RESEND_API_KEY' });
+  assert.equal(resendKey({ resend_api_key: 're_ptr' }, {}).source, 'pointer file');
+  const base = defaultSettings();
+  assert.deepEqual(validateSettings({ ...base, email_backend: 'resend', resend_from: 'Me <me@example.com>' }), []);
+  assert.ok(validateSettings({ ...base, email_backend: 'resend' }).some((e) => /resend_from/.test(e)));
+  assert.ok(validateSettings({ ...base, resend_from: 'not an address' }).some((e) => /resend_from/.test(e)));
+  assert.ok(validateSettings({ ...base, email_backend: 'smtp' }).some((e) => /email_backend/.test(e)));
+});
+
+test('CLI email: send is gated by permission_send_email, key stays out of the vault and output (#4)', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-test-'));
+  const got = [];
+  const srv = http.createServer((req, res) => {
+    let b = ''; req.on('data', (c) => { b += c; });
+    req.on('end', () => {
+      got.push({ method: req.method, url: req.url, auth: req.headers.authorization, idem: req.headers['idempotency-key'], body: b ? JSON.parse(b) : null });
+      res.setHeader('content-type', 'application/json');
+      if (req.url.startsWith('/emails/receiving')) res.end(JSON.stringify({ object: 'list', has_more: true, data: [{ id: 'in1', from: 'Ana <ana@x.co>', to: ['me@example.com'], subject: 'Lunch?', created_at: '2026-12-09', attachments: [] }] }));
+      else if (b.includes('fail@')) { res.statusCode = 422; res.end(JSON.stringify({ name: 'validation_error', message: `bad ${RKEY}` })); }
+      else res.end(JSON.stringify({ id: 'sent-1' }));
+    });
+  });
+  const port = await listen(srv, 0);
+  // Async spawn: the mock API runs in this process, so the event loop must stay free.
+  const run = (args, { stdin = '', env = {} } = {}) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [SEC, ...args], { env: { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', RESEND_API_KEY: '', SECRETARY_RESEND_API_URL: `http://127.0.0.1:${port}`, ...env } });
+    let o = ''; let e = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { e += d; });
+    p.on('close', (code) => { let json = null; try { json = JSON.parse(o); } catch { /* not json */ } resolve({ code, out: o, err: e, json }); });
+    p.stdin.end(stdin);
+  });
+  try {
+    const vault = path.join(home, 'V');
+    const pointer = path.join(home, '.claude-secretary.json');
+    const settingsFile = path.join(vault, 'Secretary', 'Settings.md');
+    const logFile = path.join(vault, 'Secretary', 'Log.md');
+    const send = ['email', 'send', '--to', 'ana@x.co', '--subject', 'Hello', '--text', 'Hi Ana'];
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'email_backend=resend'])).code, 1, 'resend needs a sender');
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'resend_api_key=not-a-key'])).code, 1);
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'email_backend=resend', '--set', 'resend_from=Me <me@example.com>', '--set', 'resend_api_key=re_FromSet_1234567890'])).code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(pointer, 'utf8')).resend_api_key, 're_FromSet_1234567890', '--set stores the key in the pointer file');
+    assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('re_FromSet'));
+    assert.equal((await run(send)).code, 3, 'default permission_send_email is off');
+
+    // The key via stdin replaces it; never in Settings.md, config, check or status output.
+    assert.equal((await run(['email', 'key', 'set'], { stdin: 'garbage\n' })).code, 1);
+    const ks = await run(['email', 'key', 'set'], { stdin: `${RKEY}\n` });
+    assert.equal(ks.code, 0);
+    assert.ok(!ks.out.includes(RKEY));
+    assert.equal(JSON.parse(fs.readFileSync(pointer, 'utf8')).resend_api_key, RKEY);
+    assert.equal((await run(['init', '--non-interactive', '--set', 'timezone=America/Chicago'])).code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(pointer, 'utf8')).resend_api_key, RKEY, 're-running init keeps the key');
+    for (const args of [['config'], ['check'], ['email', 'status']]) assert.ok(!(await run(args)).out.includes(RKEY), args.join(' '));
+    assert.equal((await run(['email', 'status'])).json.key, 're_…cdef');
+
+    // ask: exit 4 until --confirmed; dry-run shows the email and sends nothing.
+    assert.equal((await run(['init', '--non-interactive', '--set', 'permission_send_email=ask'])).code, 0);
+    assert.equal((await run(send)).code, 4);
+    const dry = await run([...send, '--dry-run']);
+    assert.equal(dry.code, 0);
+    assert.deepEqual(dry.json.email.to, ['ana@x.co']);
+    assert.equal(got.length, 0, 'nothing reached the API yet');
+    const ok = await run([...send, '--confirmed', '--cc', 'bo@x.co']);
+    assert.equal(ok.code, 0, ok.err);
+    assert.equal(ok.json.id, 'sent-1');
+    assert.equal(got[0].method, 'POST');
+    assert.equal(got[0].url, '/emails');
+    assert.equal(got[0].auth, `Bearer ${RKEY}`);
+    assert.ok(got[0].idem);
+    assert.deepEqual(got[0].body, { from: 'Me <me@example.com>', to: ['ana@x.co'], subject: 'Hello', cc: ['bo@x.co'], text: 'Hi Ana' });
+
+    // auto: sends without --confirmed; RESEND_API_KEY overrides the pointer; failures are logged and redacted.
+    assert.equal((await run(['init', '--non-interactive', '--set', 'permission_send_email=auto'])).code, 0);
+    assert.equal((await run(send, { env: { RESEND_API_KEY: 're_FromEnv_1234567890' } })).code, 0);
+    assert.equal(got[1].auth, 'Bearer re_FromEnv_1234567890');
+    const fail = await run(['email', 'send', '--to', 'fail@x.co', '--subject', 'S', '--text', 'T']);
+    assert.equal(fail.code, 1);
+    assert.ok(/422/.test(fail.err) && !fail.err.includes(RKEY), fail.err);
+    const log = fs.readFileSync(logFile, 'utf8');
+    assert.match(log, /send_email \| ana@x.co \| Hello \(resend sent-1\) \| done/);
+    assert.match(log, /send_email \| fail@x.co \| S \| failed \(422\)/);
+
+    // Receiving: list hits GET /emails/receiving with the paging params.
+    const ls = await run(['email', 'list', '--limit', '5', '--after', 'in0']);
+    assert.equal(ls.code, 0, ls.err);
+    assert.equal(got.at(-1).url, '/emails/receiving?limit=5&after=in0');
+    assert.equal(ls.json.emails[0].subject, 'Lunch?');
+    assert.equal((await run(['email', 'list', '--limit', '500'])).code, 1);
+
+    // Nothing secret in the vault; a key pasted into Settings.md is ignored and flagged.
+    for (const f of [settingsFile, logFile]) assert.ok(!fs.readFileSync(f, 'utf8').includes('re_'), f);
+    fs.writeFileSync(settingsFile, setNoteFields(fs.readFileSync(settingsFile, 'utf8'), { resend_api_key: 're_InVault_1234567890' }));
+    assert.ok((await run(['check'])).json.problems.some((p) => /resend_api_key is in Settings\.md/.test(p)));
+    assert.ok(!(await run(['config'])).out.includes('re_InVault'));
+    assert.equal((await run(['init', '--non-interactive'])).code, 0);
+    assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('re_InVault'), 'init drops it from the vault');
+
+    assert.equal((await run(['email', 'key', 'clear'])).code, 0);
+    assert.ok(!('resend_api_key' in JSON.parse(fs.readFileSync(pointer, 'utf8'))));
+    assert.equal((await run(send)).code, 1, 'no key, no send');
+
+    // connector backend: `sec email` points at the email tool instead.
+    assert.equal((await run(['init', '--non-interactive', '--set', 'email_backend=connector'])).code, 0);
+    assert.match((await run(send)).err, /connected email tool/);
+  } finally { srv.close(); }
 });

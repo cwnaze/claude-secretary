@@ -7,7 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import {
-  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
+  defaultSettings, readPointer, writePointer, pointerPath, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
   expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND,
 } from './config.mjs';
 import { readNoteText } from './yaml.mjs';
@@ -15,6 +15,7 @@ import { isValidTz } from './tz.mjs';
 import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
+import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resend.mjs';
 
 export function obsidianConfigPaths() {
   const h = os.homedir();
@@ -84,6 +85,7 @@ export function discoverVaults() {
   return [...new Set(out)];
 }
 
+const pointerPathHint = () => pointerPath().replace(os.homedir(), '~');
 const list = (s) => (Array.isArray(s) ? s : String(s || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -97,7 +99,10 @@ export function validateSettings(s) {
     const n = Number(s[k]);
     if (!Number.isInteger(n) || n < 0 || (k === 'default_meeting_min' && n === 0)) errs.push(`${k} must be a whole number${k === 'default_meeting_min' ? ' above 0' : ', 0 or more'}`);
   }
-  for (const k of ['email_backend', 'messaging_backend']) if (!['connector', 'none'].includes(s[k])) errs.push(`${k} must be connector or none`);
+  if (!['connector', 'resend', 'none'].includes(s.email_backend)) errs.push('email_backend must be connector, resend or none');
+  if (!['connector', 'none'].includes(s.messaging_backend)) errs.push('messaging_backend must be connector or none');
+  if (String(s.resend_from ?? '').trim() && !validAddress(s.resend_from)) errs.push('resend_from must be an email address, e.g. "Your Name <you@your-domain.com>"');
+  if (s.email_backend === 'resend' && !String(s.resend_from ?? '').trim()) errs.push('email_backend resend needs resend_from (the address to send from, on a domain verified in Resend)');
   if (!['folders', 'tags'].includes(s.organize_by)) errs.push('organize_by must be folders or tags');
   if (!/^[A-Za-z0-9_\-/]+$/.test(String(s.tag_prefix))) errs.push('tag_prefix may only contain letters, numbers, _ - /');
   if (!['remote-ics', 'connector'].includes(s.calendar_backend)) errs.push('calendar_backend must be remote-ics or connector');
@@ -134,6 +139,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
   // the end of step 1, once the vault/root are actually known. Nothing reads
   // `s` before then (step 2 is the first use).
   const s = { ...defaults };
+  const secrets = {}; // machine-local secrets (the Resend API key): pointer file only, never Settings.md
   let rl = null;
   const ask = async (q, def = '') => {
     if (!interactive) return def;
@@ -233,8 +239,15 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     s.calendar_feeds = list(await ask('Extra read-only calendar feeds counted as busy (URLs, comma-separated, optional)', s.calendar_feeds.join(', ')));
 
     // 5. Email / messaging
-    if (interactive) log('\n-- Email & messaging --\n  These are connected inside Claude, not here. See the README for connector setup.');
-    s.email_backend = await choose('Email', ['connector', 'none'], s.email_backend);
+    if (interactive) log('\n-- Email & messaging --\n  connector: a connected email tool inside Claude (Gmail, Outlook; see the README)\n  resend:    send and receive through Resend (resend.com) with your own domain');
+    s.email_backend = await choose('Email', ['connector', 'resend', 'none'], s.email_backend);
+    if (s.email_backend === 'resend') {
+      s.resend_from = await ask('Send from (an address on a domain verified in Resend, e.g. Your Name <you@your-domain.com>)', s.resend_from);
+      const cur = resendKey(prevPtr, {});
+      if (interactive) log(`  API key: kept in ${pointerPathHint()} on this computer only, never in the vault.\n  RESEND_API_KEY in the environment overrides it.${cur.key ? ` Current: ${redactKey(cur.key)}` : ''}`);
+      const k = await ask(cur.key ? 'Resend API key (Enter keeps the current one)' : 'Resend API key (re_..., Enter to set it later)', '');
+      if (k) secrets[KEY_FIELD] = k;
+    }
     s.messaging_backend = await choose('Messaging (Slack etc.)', ['connector', 'none'], s.messaging_backend);
 
     // 6. Permissions
@@ -251,6 +264,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
 
     // apply --set overrides last
     for (const [k, v] of Object.entries(sets)) {
+      if (k === KEY_FIELD) { secrets[KEY_FIELD] = String(v).trim(); continue; } // machine-local secret, never Settings.md
       if (!(k in defaults) && !isFolderKey(k)) throw new Error(`Unknown setting "${k}"`);
       s[k] = coerce(k, v, defaults);
     }
@@ -259,12 +273,17 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     for (const k of ['briefing_morning', 'briefing_evening']) if (String(s[k]).trim() === 'off') s[k] = '';
     s.tags = [`${s.tag_prefix}/settings`];
     const errs = validateSettings(s);
+    if (secrets[KEY_FIELD] && !validKey(secrets[KEY_FIELD])) errs.push('resend_api_key must look like a Resend API key (re_...)');
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
     const ptr = { vault: vaultPath, root: rootFolder, ...Object.fromEntries(MACHINE_ONLY.map((k) => [k, s[k]])) };
+    // The Resend key is machine-local too: keep the old one unless a new one was given ('' removes it).
+    const key = KEY_FIELD in secrets ? secrets[KEY_FIELD] : prevPtr?.[KEY_FIELD];
+    if (key) ptr[KEY_FIELD] = key;
     writePointer(ptr);
     const { type, tags, ...rest } = s;
     for (const k of MACHINE_ONLY) delete rest[k]; // rewriting Settings.md also drops any copy left there
+    delete rest[KEY_FIELD]; // and any API key pasted into it by hand
     const sp = writeSettings(ptr, { type: 'settings', tags, ...rest });
     const cfg = loadConfig();
     ensureLayout(cfg);
