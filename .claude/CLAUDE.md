@@ -32,13 +32,13 @@ bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs
 hooks/hooks.json                 PreToolUse hook on matcher "mcp__.*" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
 cli/claude-secretary.mjs         npm bin: init | install | config | check | uninstall (shells out to `claude plugin ...`)
-skills/<name>/SKILL.md           9 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses
+skills/<name>/SKILL.md           10 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses, study
 skills/secretary/references/     settings.md (every setting), vault.md (note schemas), safety.md (permission model)
 skills/secretary/scripts/sec.mjs the helper CLI (arg parsing, commands, views, ics subcommands)
 skills/secretary/scripts/lib/
   config.mjs    pointer file + Settings.md loading, defaultSettings(), permission(), SETTINGS_BODY
   vault.mjs     createNote / setFields / appendToNote / findNotes / logAction / ensureLayout, TYPE_FOLDERS
-  yaml.mjs      minimal frontmatter parser/serializer (flat keys, scalars, lists) that preserves unknown keys
+  yaml.mjs      minimal frontmatter parser/serializer (flat keys, scalars, lists, one level of maps / lists of maps) that preserves unknown keys
   tz.mjs        Intl-based zone math: zonedToUtc, partsInTz, parseWhen ("today", "+3d", "2026-11-10T14:00")
   ics.mjs       RFC 5545 parse, RRULE expansion, freeSlots, byte-preserving add/rewrite/patch of VEVENTs
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
@@ -49,9 +49,10 @@ skills/secretary/scripts/lib/
   schedule.mjs  automatic briefings: launchd plists / crontab lines running `claude -p "/secretary:briefing <kind> scheduled"`
   dashboard.mjs homeData() for GET /api/home (events, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts
   server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD only, serves ui/ + /api/*
+  study.mjs     study support (study_support: on): exam detection, scan, courses, plan placement, sync, reschedule, studyData() for `sec study status`, briefing-data and GET /api/study
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
-test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
+test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs); test/study.test.mjs for study support
 ```
 
 ## How it fits together
@@ -168,7 +169,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 ```bash
 H=$(mktemp -d); export HOME=$H
 claude plugin marketplace add ./ && claude plugin install secretary@cwnaze
-claude plugin details secretary          # 9 skills, 1 PreToolUse hook, token cost
+claude plugin details secretary          # 10 skills, 1 PreToolUse hook, token cost
 node skills/secretary/scripts/sec.mjs init --non-interactive --vault "$H/V"
 echo '{"tool_name":"mcp__claude_ai_Gmail__send_email","tool_input":{}}' | node hooks/guard.mjs   # → deny
 ```
