@@ -39,6 +39,8 @@ export function folderSettingError(key, value) {
   if (!v) return null; // blank = Secretary's own folder
   if (path.isAbsolute(v) || /^[A-Za-z]:/.test(v) || /^[\\/~]/.test(v)) return `${key} must be a folder inside the vault, relative to its top (e.g. "04 People")`;
   if (v.split(/[\\/]/).includes('..')) return `${key} may not contain ".."`;
+  // "." or "./" would map the whole vault, so every untyped note anywhere would count as this type.
+  if (v.split(/[\\/]/).every((p) => p === '' || p === '.')) return `${key} must name a folder inside the vault, not the vault itself`;
   return null;
 }
 

@@ -621,7 +621,7 @@ test('folder_<type>: file into folders the vault already has, and see the notes 
   assert.ok(run('check').json.ok.some((x) => /person notes go in your folder 04 People/.test(x)));
 
   // Only folders inside the vault, and only real note types.
-  for (const bad of ['folder_person=../outside', 'folder_person=/abs/path', 'folder_widget=Stuff']) {
+  for (const bad of ['folder_person=../outside', 'folder_person=/abs/path', 'folder_person=.', 'folder_person=./', 'folder_widget=Stuff']) {
     const r = run('init', '--non-interactive', '--set', bad);
     assert.equal(r.code, 1, bad);
   }
