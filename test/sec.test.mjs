@@ -536,6 +536,12 @@ test('plugin manifests are consistent', () => {
   assert.equal(market.plugins[0].name, plugin.name);
   assert.equal(plugin.version, pkg.version, 'plugin.json and package.json versions must match');
   assert.ok(!/^(claude|anthropic)/.test(plugin.name), 'reserved prefix');
+  // `npm install -g` puts both commands on PATH; each must be a shipped node script.
+  for (const [name, rel] of Object.entries({ 'claude-secretary': 'cli/claude-secretary.mjs', sec: 'skills/secretary/scripts/sec.mjs' })) {
+    assert.equal(pkg.bin[name], rel, `package.json bin.${name}`);
+    assert.match(fs.readFileSync(path.join(root, rel), 'utf8'), /^#!\/usr\/bin\/env node\r?\n/, `${rel} needs a node shebang`);
+    assert.ok(pkg.files.some((f) => rel.startsWith(f)), `${rel} must be in package.json files`);
+  }
   const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
   assert.equal(hooks.hooks.PreToolUse[0].matcher, 'mcp__.*');
   // Windows has no exec bit and can't run a shebang script directly; Claude Code runs it
