@@ -349,13 +349,15 @@ test('CLI note fields: inline lists keep wikilinks and drop quotes', () => {
   assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V')).code, 0);
   const r = run('note', 'new', '--type', 'meeting', '--title', 'M',
     '--field', 'attendees=["[[Jane Doe]]", "[[Sam Lee|Sam]]"]', '--field', 'others=[[[A]], [[B|x, y]]]',
-    '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'counterpart=[[Jane Doe]]');
+    '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'counterpart=[[Jane Doe]]',
+    '--field', 'pair=[[Jane Doe]], [[Sam Lee]]');
   assert.equal(r.code, 0, r.err);
   const { data } = readNoteText(fs.readFileSync(r.json.absolute, 'utf8'));
   assert.deepEqual(data.attendees, ['[[Jane Doe]]', '[[Sam Lee|Sam]]']);
   assert.deepEqual(data.others, ['[[A]]', '[[B|x, y]]']);
   assert.deepEqual(data.aliases, ['Jane', 'jane@acme.com']);
   assert.equal(data.counterpart, '[[Jane Doe]]');
+  assert.equal(data.pair, '[[Jane Doe]], [[Sam Lee]]'); // not a flow list: links stay whole
 });
 
 test('people upsert: creates correspondents, refreshes known people, skips machines and self', () => {
