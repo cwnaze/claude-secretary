@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { TopBar } from '@/components/TopBar';
-import { DayPage } from '@/components/DayPage';
+import { DayPage, type TrackAction } from '@/components/DayPage';
 import { DayNotes } from '@/components/DayNotes';
 import { EventDetails } from '@/components/EventDetails';
 import { Message } from '@/components/Message';
@@ -22,7 +22,23 @@ export default function Home() {
   const [ready, setReady] = useState(false);
   const [open, setOpen] = useState<CalEvent | null>(null);
   useEffect(() => { setDate(readDate()); setReady(true); }, []);
-  const state = useHome(ready ? date : null);
+  const [refresh, setRefresh] = useState(0);
+  const state = useHome(ready ? date : null, refresh);
+
+  // The dashboard's second write (after Settings): one start/finish row in today's Time log note.
+  // The server records its own clock and checks the block is on today's calendar.
+  const onTrack = useCallback(async (e: CalEvent, action: TrackAction) => {
+    let res: Response;
+    try {
+      res = await fetch('/api/timelog', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+        body: JSON.stringify({ action, uid: e.uid ?? '', summary: e.uid ? '' : (e.summary ?? ''), start: e.start }),
+      });
+    } catch { throw new Error('The time was not logged: the dashboard server stopped answering.'); }
+    const body = await res.json().catch(() => null);
+    setRefresh((n) => n + 1);
+    if (!res.ok) throw new Error(body?.message || 'The time was not logged.');
+  }, []);
 
   const go = useCallback((d: string | null) => {
     setDate(d);
@@ -74,6 +90,7 @@ export default function Home() {
           onStep={(n) => go(addDays(data.date, n) === today ? null : addDays(data.date, n))}
           onToday={() => go(null)}
           onOpen={setOpen}
+          onTrack={onTrack}
         />
         <DayNotes data={data} today={today} />
       </main>

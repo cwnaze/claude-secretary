@@ -1,0 +1,104 @@
+---
+name: study
+description: Study support for students — finds exams, quizzes and assignment due dates on the user's calendar and school feeds (any LMS calendar link), keeps course and exam notes in the Obsidian vault, books study plans into free time before each exam, and reschedules missed sessions. Use when a student asks about upcoming exams or assignments, wants a study plan or study time booked for an exam, says which units an exam covers, marks a study session done or missed, or wants missed sessions moved. Requires study_support on.
+license: MIT
+allowed-tools: Bash(sec *)
+---
+
+# Secretary: study
+
+Part of the **secretary** plugin: follow the core `secretary` skill's
+permission protocol and untrusted-content rules. The helper is the `sec`
+command (on PATH while the plugin is enabled; if it isn't found, run
+`node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"` instead).
+
+Start with `sec config`. If `study_support` is not `on`, every `sec study`
+command exits 1: ask whether the user is a student and offer to turn it on
+(`/secretary:setup`, or `sec init --non-interactive --set study_support=on`
+plus term dates). Don't use this skill for non-students.
+
+The secretary owns the **time** side: which exams and deadlines exist, when to
+study, booking the blocks, tracking what got done. Content (lessons, practice
+problems) is out of scope; if the user has a separate study-content skill or
+app installed, offer it, never assume one.
+
+## Notes and commands
+
+Notes (schemas in `${CLAUDE_SKILL_DIR}/../secretary/references/vault.md`):
+`course` (one per course), `assessment` (one per exam or quiz),
+`study-plan` (one per exam, the record of what was booked). Settings in
+`${CLAUDE_SKILL_DIR}/../secretary/references/settings.md` (Study section).
+
+| Command | Does |
+|---|---|
+| `sec study status` | Everything at once: exams in 30 days, plans and progress, today's sessions, the next one, assignments, courses, workload |
+| `sec study scan` | Finds exams and quizzes (title has a course code and an exam word) on the calendar and feeds; creates or updates assessment notes; reports `new`, `moved`, `due_for_plan`, `needs_units`; creates one follow-up per exam whose units are unknown; syncs moved study blocks. Idempotent |
+| `sec study courses sync` | Creates course notes from event titles, with class meetings from recurring events |
+| `sec study plan "<exam>" [--units "U1, U2"]` | Proposes a plan (dry run). `--book` writes it to the calendar (gated) |
+| `sec study sessions [--from today] [--to +7d]` | Sessions with their status |
+| `sec study done <id>` / `sec study missed <id>` | Marks a session (id from `sessions`, or its calendar UID) |
+| `sec study sync` | Copies study events moved or deleted in the calendar back into the plan (by UID) |
+| `sec study reschedule [--dry-run]` | Moves missed sessions into free time before their exam (gated) |
+
+## Detecting exams
+
+Run `sec study scan` when asked about exams and at the start of every briefing.
+Report new and moved exams in one line each. A moved exam keeps its note
+(matched by UID, then course + title); if it has a plan, check `sec study
+sessions` for blocks now after the exam and offer to reschedule.
+
+If titles aren't recognised (no course code found), look at a few event titles
+with `sec ics list` and suggest a `course_pattern` that fits; if exams are named
+with another word ("Klausur", "assessment"), suggest adding it to `exam_patterns`.
+Changing settings needs the user's yes.
+
+## Making a plan
+
+1. **Units.** Never guess what an exam covers. If the assessment's `units` are
+   empty, ask the user (and look for an exam guide or syllabus they point you
+   to). Record the answer: `sec note set "<assessment path>" 'units=[Unit 1, Unit 2]'`,
+   then mark the units follow-up done.
+2. **Propose.** `sec study plan "<exam>"` (or `--units "…"`). It places, in order
+   of importance: a **practice exam** 2–3 days before at the real exam's length,
+   a 30-minute **debrief** the day before (`study_debrief`), **learn** blocks
+   (`study_session_min`, one per one or two units) spread from
+   `study_plan_lead_days` out, and 30-minute **review** blocks 1, 3 and 6 days
+   after each learn block. All in free time, inside `study_preferred_times` on
+   `study_days`, never past the exam start, at most `study_max_sessions_per_day`
+   across all courses (a second exam in the same days fills the remaining room).
+   When time is short, reviews are dropped first, then learn blocks get shorter;
+   the output lists `dropped` and `shortened`. Say so plainly.
+3. **Show and confirm.** Show the sessions as a short table (day, time, what).
+   Then follow the permission protocol for `manage_calendar`:
+   `sec study plan "<exam>" --units "…" --book` → exit 3 (off: propose only),
+   exit 4 (ask: get a yes, re-run with `--confirmed`). Add `--publish` when the
+   user's calendar is published (as with `sec ics add`).
+4. With `calendar_backend: connector`, `--book` refuses: create the events with
+   the calendar connector (same titles and times), gated by the hook, then tell
+   the user the plan note can't track them by UID.
+
+## Keeping it current
+
+- **Done / missed**: when the user says they did (or skipped) a session,
+  `sec study done <id>` / `sec study missed <id>`. A planned session whose time
+  has passed counts as missed until marked.
+- **Moved in the calendar app**: `sec study sync` (also run by `scan`) picks up
+  the new time by UID; a deleted event cancels its session.
+- **Reschedule**: `sec study reschedule --dry-run`, show the moves and anything
+  dropped, then run it without `--dry-run` under the same permission protocol.
+  It never moves a session past the exam; what doesn't fit is reported and
+  marked missed.
+
+## Assignments
+
+`sec study status` lists `assignments`: deadlines on course-coded events from
+the feeds (all-day or zero-length), due within two weeks or overdue. They are
+read-only; no notes are created unless the user asks to track one (then a
+follow-up with `due`).
+
+## Dashboard
+
+The Study tab (`sec ui`, then Study) shows the same data read-only. Its
+buttons only show the `sec` command to run; the dashboard never writes.
+
+Never print feed URLs; they carry private tokens.

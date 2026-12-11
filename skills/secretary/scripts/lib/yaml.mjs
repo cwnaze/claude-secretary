@@ -1,7 +1,10 @@
 // Minimal YAML-frontmatter support for Obsidian notes.
 // Handles the subset Obsidian Properties produce: flat keys whose values are
-// scalars (string, number, boolean, null, date) or lists (block or inline).
-// Keys this module does not understand are preserved verbatim on rewrite.
+// scalars (string, number, boolean, null, date) or lists (block or inline),
+// plus one level of nesting: a map of scalars (`grading:\n  exams: 50`) and a
+// list of such maps (`sessions:\n  - id: s1\n    start: …`), whose values may
+// be inline lists. Keys this module does not understand are preserved verbatim
+// on rewrite.
 
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
@@ -61,6 +64,15 @@ export function parseInlineList(value) {
   return splitInlineList(s.slice(1, -1)).filter((x) => x !== null && x !== '');
 }
 
+const MAP_KEY = /^([A-Za-z_][A-Za-z0-9_\-]*):(?:\s+(.*)|\s*)$/;
+// A value inside a nested map: an inline list, or a scalar ("[[Link]]" stays a scalar).
+function parseNested(raw) {
+  const r = String(raw ?? '').trim();
+  if (r.startsWith('[') && r.endsWith(']') && !r.startsWith('[[')) return splitInlineList(r.slice(1, -1));
+  return parseScalar(r);
+}
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 // Returns ordered entries: [{ key, value, raw: [lines], known: bool }]
 export function parseEntries(fm) {
   const lines = fm.split(/\r?\n/);
@@ -82,16 +94,36 @@ export function parseEntries(fm) {
     }
     if (!cur) { entries.push({ key: null, raw: [line], known: false }); continue; }
     cur.raw.push(line);
-    const li = line.match(/^\s*-\s?(.*)$/);
-    if (li && !cur.block && (cur.value === null || Array.isArray(cur.value))) {
+    if (cur.block) { cur.value += (cur.value ? '\n' : '') + line.trim(); continue; }
+    if (line.trim() === '' || !cur.known) continue;
+    // Only one level is modelled, and each level must sit at exactly one indent: list items at
+    // the list's indent, item keys at the item's key column, map keys at the map's indent.
+    // Anything else (deeper maps, lists inside items) marks the entry unmodelled: its value
+    // becomes null and its raw lines are kept verbatim on rewrite.
+    const li = line.match(/^(\s*)-(?:\s+(.*)|\s*)$/);
+    const indent = line.match(/^\s*/)[0].length;
+    const km = line.trim().match(MAP_KEY);
+    if (li && (cur.value === null || Array.isArray(cur.value)) && (cur.listIndent === undefined || li[1].length === cur.listIndent)) {
       if (!Array.isArray(cur.value)) cur.value = [];
-      cur.value.push(parseScalar(li[1]));
-    } else if (cur.block) {
-      cur.value += (cur.value ? '\n' : '') + line.trim();
-    } else if (line.trim() !== '') {
-      cur.known = false; // nested map or something we don't model
+      cur.listIndent = li[1].length;
+      const item = li[2] ?? '';
+      const ik = /^["'[]/.test(item) ? null : item.match(MAP_KEY);
+      if (ik) {
+        cur.item = { [ik[1]]: parseNested(ik[2]) };
+        cur.itemIndent = line.length - item.length;
+        cur.value.push(cur.item);
+      } else { cur.item = null; cur.value.push(parseScalar(item)); }
+    } else if (!li && km && cur.item && indent === cur.itemIndent) {
+      cur.item[km[1]] = parseNested(km[2]);
+    } else if (!li && km && indent > 0
+      && (cur.value === null || (isMap(cur.value) && indent === cur.mapIndent))) {
+      if (cur.value === null) { cur.value = {}; cur.mapIndent = indent; }
+      cur.value[km[1]] = parseNested(km[2]);
+    } else {
+      cur.known = false;
     }
   }
+  for (const e of entries) if (e.key && !e.known && (Array.isArray(e.value) || isMap(e.value))) e.value = null;
   return entries;
 }
 
@@ -120,10 +152,31 @@ export function formatScalar(v) {
   return needsQuote(s) ? JSON.stringify(s) : s;
 }
 
+// Inside a flow list, commas and brackets need quotes too.
+function formatFlowItem(v) {
+  const f = formatScalar(v);
+  return typeof v === 'string' && !f.startsWith('"') && /[,[\]{}]/.test(f) ? JSON.stringify(v) : f;
+}
+const formatNested = (v) => (Array.isArray(v) ? `[${v.map(formatFlowItem).join(', ')}]` : formatScalar(v));
+function mapLines(o, indent) {
+  return Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => {
+    const f = formatNested(v);
+    return `${indent}${k}:${f === '' ? '' : ` ${f}`}`;
+  });
+}
+
 export function formatEntry(key, value) {
   if (Array.isArray(value)) {
     if (value.length === 0) return [`${key}: []`];
-    return [`${key}:`, ...value.map((v) => `  - ${formatScalar(v)}`)];
+    return [`${key}:`, ...value.flatMap((v) => {
+      if (!isMap(v)) return [`  - ${formatScalar(v)}`];
+      const ls = mapLines(v, '    ');
+      return ls.length ? [`  - ${ls[0].trimStart()}`, ...ls.slice(1)] : [];
+    })];
+  }
+  if (isMap(value)) {
+    const ls = mapLines(value, '  ');
+    return ls.length ? [`${key}:`, ...ls] : [`${key}: []`];
   }
   const f = formatScalar(value);
   return [f === '' ? `${key}:` : `${key}: ${f}`];

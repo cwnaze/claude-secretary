@@ -37,11 +37,12 @@ the user's explicit confirmation (or `--force` after confirming a risky edit).
 |---|---|
 | "What's on today?", morning/evening/weekly brief, automatic briefs | `/secretary:briefing` |
 | Go through email, draft replies, screen requests | `/secretary:inbox` |
-| Find a time, book/move/cancel events, conflicts | `/secretary:calendar` |
+| Find a time, book/move/cancel events, conflicts; "I'm starting/done with X", how long tasks take | `/secretary:calendar` |
 | Prep for a meeting, take minutes, action items | `/secretary:meetings` |
 | To-dos, promises, waiting-on, nudges, weekly review | `/secretary:followups` |
 | People, birthdays, keep in touch, "who is X" | `/secretary:contacts` |
 | Receipts, expenses, invoices, budget | `/secretary:expenses` |
+| Exams, study plans, courses, assignments (students) | `/secretary:study` |
 | First-time setup or reconfigure | `/secretary:setup` |
 
 ## Permission protocol (non-negotiable)

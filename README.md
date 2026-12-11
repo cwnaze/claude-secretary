@@ -65,6 +65,7 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 | `/secretary:followups` | To-dos, promises you made, things you're waiting on, nudges, weekly review |
 | `/secretary:contacts` | Person notes, birthdays, last contact, keep-in-touch reminders; people you email with are added automatically (`contacts_from_email`) |
 | `/secretary:expenses` | Receipts, reimbursements, invoices/bills, monthly budget |
+| `/secretary:study` | For students (`study_support: on`): exams and assignments from the calendar and school feeds, study plans booked before each exam, rescheduling missed sessions, Study tab |
 
 You don't have to type the commands: "brief me", "when am I free Thursday?" or
 "triage my inbox" load the right skill on their own.
@@ -142,6 +143,17 @@ calendar access. On Windows or Linux, share an iCloud calendar as a Public
 Calendar and add its `webcal://` link as a feed. Apple Calendar is read-only
 either way.
 
+## Time tracking
+
+Press Start and Finish on the dashboard (or ask Claude: "I'm starting the problem set",
+`sec time start|finish`) and each day's times are kept in a Time log note. Claude groups blocks
+into kinds of task (by title, course code, prefix or #tag: `time_group_by`) and compares what
+you planned with what it took. When it books a new block, it sizes it from that history:
+`sec time estimate "Homework 6" --duration 60` might suggest 90 minutes if homework usually
+runs 50% over, and `sec ics free --for "Homework 6"` looks for a slot that long. It never moves
+events you already have. `sec time stats` shows the numbers per kind. Turn it off with
+`time_tracking: false`.
+
 ## Vault layout
 
 Pick `organize_by: folders` or `tags` in setup:
@@ -217,13 +229,17 @@ same vault and doesn't need Claude Code running. The home page is today's briefi
 with the current time marked, drafts held for your OK, blocked send attempts, follow-ups due,
 people to reach this week, and this month's spend. Contacts is your address book: search,
 who's due a catch-up or has a birthday coming, and for each person their details, open
-follow-ups, meetings and notes. Rows open the note in Obsidian. The Settings
+follow-ups, meetings and notes. Rows open the note in Obsidian. During a block on today's
+calendar, the home page shows **Start**, then **Finish**: the times go in a Time log note in
+your vault, and Claude uses them to learn how long each kind of task really takes (see
+[Time tracking](#time-tracking)). The Settings
 page edits `Settings.md`: permissions, profile, working hours, calendar, briefing times and vault
 options, checked by the same validation as setup. The other sections aren't built yet.
 
-The server only listens on 127.0.0.1 and refuses requests for any other host name. Its one write
-is the Settings page: it changes only the keys you edited in `Settings.md` (your own notes and extra
-keys stay), and only accepts JSON from a localhost page. The upload command and the tools a
+The server only listens on 127.0.0.1 and refuses requests for any other host name. It writes
+in two places only. The Settings page changes only the keys you edited in `Settings.md` (your own
+notes and extra keys stay). Start and Finish add one row to that day's Time log note, for a block
+that is on today's calendar, at the server's clock. Both only accept JSON from a localhost page. The upload command and the tools a
 scheduled briefing may use can't be changed from the page; edit those in Obsidian. Calendar feed
 links are shown shortened, because they often contain private keys. It follows your system's light or dark setting.
 
