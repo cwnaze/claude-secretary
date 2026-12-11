@@ -51,7 +51,7 @@ skills/secretary/scripts/lib/
   timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
   schedule.mjs  automatic briefings: launchd plists / crontab lines running `claude -p "/secretary:briefing <kind> scheduled"`
-  dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts
+  dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings and POST /api/timelog (localhost Origin + JSON + size cap), serves ui/ + /api/*
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes

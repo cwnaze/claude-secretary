@@ -11,7 +11,7 @@ import { zonedToUtc, formatLocal } from '../skills/secretary/scripts/lib/tz.mjs'
 import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secretary/scripts/lib/yaml.mjs';
 import { classify, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
-import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription } from '../skills/secretary/scripts/lib/dashboard.mjs';
+import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription, maskNumbers } from '../skills/secretary/scripts/lib/dashboard.mjs';
 import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/apple.mjs';
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { briefingJobs, claudeArgs, cronLine, plist } from '../skills/secretary/scripts/lib/schedule.mjs';
@@ -316,7 +316,7 @@ test('dashboard: briefing body, triage buckets, deadlines and event links', () =
     '## 🗑️ Archive', '14 newsletters and promos.', '', '## Notes', '- not a bucket',
   ].join('\n'));
   assert.deepEqual(buckets.map((b) => [b.name, b.count]), [['Urgent', 1], ['Reply', 2], ['Archive', 14]]);
-  assert.deepEqual(buckets[0].items[0], { from: 'Jane', subject: 'Q3 plan', summary: 'Sign-off by Fri' });
+  assert.deepEqual(buckets[0].items[0], { from: 'Jane', subject: 'Q3 plan', summary: 'Sign-off by Fri', action: 'Drafted' });
 
   // Canvas: all-day assignment = due 11:59 pm; zero-length timed event = due at that time
   assert.equal(deadlineOf({ uid: 'event-assignment-1', allDay: true, start: '2026-11-12', end: '2026-11-13' }), '2026-11-12T23:59');
@@ -388,13 +388,15 @@ test('CLI note fields: inline lists keep wikilinks and drop quotes', () => {
   assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V')).code, 0);
   const r = run('note', 'new', '--type', 'meeting', '--title', 'M',
     '--field', 'attendees=["[[Jane Doe]]", "[[Sam Lee|Sam]]"]', '--field', 'others=[[[A]], [[B|x, y]]]',
-    '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'counterpart=[[Jane Doe]]');
+    '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'counterpart=[[Jane Doe]]',
+    '--field', 'pair=[[Jane Doe]], [[Sam Lee]]');
   assert.equal(r.code, 0, r.err);
   const { data } = readNoteText(fs.readFileSync(r.json.absolute, 'utf8'));
   assert.deepEqual(data.attendees, ['[[Jane Doe]]', '[[Sam Lee|Sam]]']);
   assert.deepEqual(data.others, ['[[A]]', '[[B|x, y]]']);
   assert.deepEqual(data.aliases, ['Jane', 'jane@acme.com']);
   assert.equal(data.counterpart, '[[Jane Doe]]');
+  assert.equal(data.pair, '[[Jane Doe]], [[Sam Lee]]'); // not a flow list: links stay whole
 });
 
 test('people upsert: creates correspondents, refreshes known people, skips machines and self', () => {
@@ -497,6 +499,92 @@ test('dashboard server: contacts list links follow-ups and meetings to people', 
     assert.equal(d.people[0].overdue_days, null);
   } finally { server.close(); }
 });
+test('dashboard server: expenses month vs budget, reimbursements and invoices', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);
+  const exp = (title, ...f) => run('note', 'new', '--type', 'expense', '--title', title, ...f.flatMap((x) => ['--field', x]));
+  exp('Blue Bottle', 'date=2026-11-05', 'vendor=Blue Bottle', 'amount=12.50', 'category=Food', 'payment=Visa 4111 1111 1111 1111');
+  exp('Flight', 'date=2026-11-20', 'vendor=Delta', 'amount=300', 'category=travel', 'reimbursable=true', 'reimbursed=false');
+  exp('Hotel', 'date=2026-10-02', 'vendor=Hilton', 'amount=200', 'category=travel', 'reimbursable=true');
+  exp('Paid back', 'date=2026-10-03', 'amount=50', 'category=travel', 'reimbursable=true', 'reimbursed=true');
+  exp('Smudged', 'date=2026-11-07', 'amount=??', 'category=food');
+  exp('Rent', 'date=2026-11-01', 'vendor=Landlord', 'amount=1500', 'category=rent');
+  exp('Acct 1234 5678 9012 3456', 'reimbursable=true');
+  run('note', 'new', '--type', 'budget', '--title', 'Budget', '--field', 'limit_food=100', '--field', 'limit_travel=250');
+  run('note', 'new', '--type', 'invoice', '--title', 'Acme INV-104', '--field', 'direction=receivable', '--field', 'counterparty=[[Acme]]',
+    '--field', 'number=INV-104', '--field', 'amount=1200', '--field', 'due=2020-01-01', '--field', 'status=sent');
+  run('note', 'new', '--type', 'invoice', '--title', 'Rent', '--field', 'amount=900', '--field', 'status=paid', '--field', 'due=2020-01-01');
+  const getConfig = () => withHome(home, loadConfig);
+  const server = createServer({ uiDir: home, getConfig });
+  const port = await listen(server, 0);
+  try {
+    const d = await (await fetch(`http://127.0.0.1:${port}/api/expenses?month=2026-11`)).json();
+    assert.equal(d.month, '2026-11');
+    assert.equal(d.total, 1812.5);
+    assert.deepEqual(d.expenses.map((e) => e.vendor), ['Delta', 'Smudged', 'Blue Bottle', 'Landlord']);
+    assert.equal(d.expenses[1].amount, null);
+    assert.equal(d.unreadable.length, 1);
+    assert.equal(d.expenses[2].payment, 'Visa •••• 1111', 'card numbers are masked');
+    assert.deepEqual(d.categories.map((c) => [c.category, c.spent, c.limit]), [['rent', 1500, null], ['travel', 300, 250], ['food', 12.5, 100]]);
+    assert.deepEqual(d.budget, { path: d.budget.path, limit: 350, spent: 312.5 }, 'unbudgeted rent does not count against the budget');
+    assert.deepEqual(d.previous, { month: '2026-10', total: 250, count: 2 });
+    assert.ok(d.months.includes('2026-11') && d.months.includes('2026-10'));
+    assert.deepEqual(d.reimbursements.items.map((e) => e.vendor), ['Delta', 'Hilton', 'Acct •••• 3456'], 'a number in a title fallback is masked');
+    assert.deepEqual(d.reimbursements.totals_by_currency, { USD: 500 });
+    assert.deepEqual(d.invoices.map((i) => [i.title, i.direction, i.overdue, i.counterparty]), [['Acme INV-104', 'receivable', true, 'Acme']]);
+    assert.equal(d.reimbursements.items[2].title, 'Acct •••• 3456');
+    assert.equal(maskNumbers('INV-2026-000123'), 'INV-2026-000123');
+    assert.equal(maskNumbers('Paid 2026-11-05'), 'Paid 2026-11-05');
+    assert.equal(maskNumbers('acct 0012-3456-7890-12'), 'acct •••• 9012');
+    const bad = await fetch(`http://127.0.0.1:${port}/api/expenses?month=2026-13`);
+    assert.equal(bad.status, 400);
+    const cur = await (await fetch(`http://127.0.0.1:${port}/api/expenses`)).json();
+    assert.equal(cur.month, cur.current_month);
+  } finally { server.close(); }
+});
+
+test('dashboard server: inbox shows triage, drafts, email follow-ups and the outbound log', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);
+  const getConfig = () => { const prev = process.env.HOME; process.env.HOME = home; try { return loadConfig(); } finally { process.env.HOME = prev; } };
+  const server = createServer({ uiDir: home, getConfig });
+  const port = await listen(server, 0);
+  const inbox = async () => (await fetch(`http://127.0.0.1:${port}/api/inbox`)).json();
+  try {
+    const empty = await inbox();
+    assert.equal(empty.triage, null);
+    assert.deepEqual([empty.history, empty.drafts, empty.followups.owe, empty.followups.waiting, empty.blocked, empty.sent], [[], [], [], [], [], []]);
+    assert.equal(empty.permissions.send_email, 'off');
+
+    const rows = Array.from({ length: 7 }, (_, i) => `| Sam | Thread ${i} | Needs a yes | Drafted reply |`).join('\n');
+    run('note', 'new', '--type', 'triage', '--title', 'Triage 2020-01-01T0800', '--body', '## 🗑️ Archive (3)\n\n3 newsletters.');
+    run('note', 'new', '--type', 'triage', '--title', 'Triage 2020-01-02T0800',
+      '--body', `Two things need you today.\n\n## 🔴 Urgent\n| From | Subject | Summary | Action taken |\n|---|---|---|---|\n| Jane | Q3 | Sign-off | Draft in Gmail |\n\n## ✉️ Reply\n| Sender | Subject | Summary | Action |\n|---|---|---|---|\n${rows}\n\n## 🗑️ Archive\nArchive: 14 newsletters`);
+    run('note', 'new', '--type', 'draft', '--title', 'Re Q3', '--field', 'status=draft', '--field', 'to=jane@acme.com', '--field', 'subject=Re: Q3', '--field', 'in_reply_to=Q3');
+    run('note', 'new', '--type', 'draft', '--title', 'Gone', '--field', 'status=discarded');
+    run('note', 'new', '--type', 'followup', '--title', 'Send Jane the deck', '--field', 'kind=promise', '--field', 'counterpart=[[Jane Doe|Jane]]', '--field', 'due=2020-01-03', '--field', 'source=email: Q3 plan');
+    run('note', 'new', '--type', 'followup', '--title', 'Contract from Sam', '--field', 'kind=waiting_on', '--field', 'counterpart=[[Sam Lee]]', '--field', 'source=email: Contract');
+    run('note', 'new', '--type', 'followup', '--title', 'Not from mail', '--field', 'kind=promise', '--field', 'source=[[2026-11-10 Standup]]');
+    run('note', 'new', '--type', 'followup', '--title', 'Done one', '--field', 'kind=waiting_on', '--field', 'status=done', '--field', 'source=email: old');
+    run('log', '--action', 'send_email', '--target', 'mcp__claude_ai_Gmail__send_message', '--summary', 'blocked by guard', '--status', 'blocked');
+    run('log', '--action', 'send_email', '--target', 'jane@acme.com', '--summary', 'Re: Q3');
+    run('log', '--action', 'manage_calendar', '--target', 'cal', '--summary', 'moved standup');
+
+    const d = await inbox();
+    assert.equal(d.triage.title, 'Triage 2020-01-02T0800');
+    assert.equal(d.triage.summary, 'Two things need you today.');
+    assert.deepEqual(d.triage.buckets.map((b) => [b.name, b.count, b.items.length]), [['Urgent', 1, 1], ['Reply', 7, 7], ['Archive', 14, 0]]);
+    assert.deepEqual(d.triage.buckets[0].items[0], { from: 'Jane', subject: 'Q3', summary: 'Sign-off', action: 'Draft in Gmail' });
+    assert.deepEqual(d.history.map((h) => [h.title, h.counts]), [['Triage 2020-01-01T0800', [{ name: 'Archive', count: 3 }]]]);
+    assert.deepEqual(d.drafts.map((x) => [x.subject, x.to, x.in_reply_to]), [['Re: Q3', 'jane@acme.com', 'Q3']]);
+    assert.deepEqual(d.followups.owe.map((f) => [f.title, f.counterpart, f.thread, f.overdue]), [['Send Jane the deck', 'Jane', 'Q3 plan', true]]);
+    assert.deepEqual(d.followups.waiting.map((f) => [f.title, f.counterpart, f.due]), [['Contract from Sam', 'Sam Lee', null]]);
+    assert.deepEqual(d.blocked.map((r) => r.target), ['mcp__claude_ai_Gmail__send_message']);
+    assert.deepEqual(d.sent.map((r) => r.summary), ['Re: Q3']);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/inbox`, { method: 'POST' })).status, 405);
+  } finally { server.close(); }
+});
+
 test('dashboard settings: patch Settings.md through validation, same-site JSON only', async () => {
   const { home, run } = sandbox();
   assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'calendar_feeds=https://p01.example.com/published/2/abcdefghijklmnopSECRETTOKEN,webcal://b.example/x.ics').code, 0);

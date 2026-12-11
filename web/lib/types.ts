@@ -93,6 +93,46 @@ export interface Person {
 
 export interface ContactsData { today: string; vault: string; root: string; people: Person[] }
 
+// Shape of GET /api/expenses (expensesData in dashboard.mjs).
+export interface Expense {
+  path: string; title: string; date: string | null; vendor: string; amount: number | null; currency: string;
+  category: string; payment?: string; reimbursable: boolean; reimbursed: boolean; receipt: boolean;
+}
+export interface Invoice {
+  path: string; title: string; direction: 'payable' | 'receivable'; counterparty?: string; number?: string;
+  amount: number | null; currency: string; issued: string | null; due: string | null; status: string; overdue: boolean; days: number | null;
+}
+export interface ExpensesData {
+  today: string; month: string; current_month: string; months: string[]; currency: string; vault: string; root: string;
+  total: number; totals_by_currency: Record<string, number>;
+  budget: { path: string; limit: number | null; spent: number } | null; // spent = spend in budgeted categories only
+  categories: Category[];
+  previous: { month: string; total: number; count: number };
+  expenses: Expense[];
+  unreadable: string[];
+  reimbursements: { items: Expense[]; totals_by_currency: Record<string, number> };
+  invoices: Invoice[];
+}
+
+// Shape of GET /api/inbox (inboxData in dashboard.mjs).
+export interface TriageItem { from: string; subject: string; summary: string; action?: string }
+export interface TriageBucket { name: string; count: number; items: TriageItem[] }
+export interface MailFollowup {
+  path: string; title: string; kind: string; status: string; due: string | null; overdue: boolean;
+  counterpart?: string; thread?: string; last_nudged?: string;
+}
+export interface InboxDraft extends Draft { cc?: string; in_reply_to?: string }
+export interface InboxData {
+  today: string; vault: string; root: string; days: number;
+  permissions: { send_email: Level; contact_people: Level };
+  triage: { title: string; date: string; created: string | null; path: string; summary: string | null; buckets: TriageBucket[] } | null;
+  history: { title: string; date: string; created: string | null; path: string; counts: { name: string; count: number }[] }[];
+  drafts: InboxDraft[];
+  followups: { owe: MailFollowup[]; waiting: MailFollowup[] };
+  blocked: LogRow[];
+  sent: LogRow[];
+}
+
 // Shape of GET /api/settings (skills/secretary/scripts/lib/settings-api.mjs).
 export type SettingValue = string | number | boolean | string[];
 
