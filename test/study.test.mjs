@@ -114,6 +114,10 @@ test('study scan: exams from calendar and feed, deduped, idempotent; a moved exa
     ev('lms-quiz', 'Quiz 3 [BIO-110L]', 3, '10:00', '10:20'),
     ev('lms-proj', 'Final Project Submission [CS101-02]', 6, '23:59', '23:59'),
     ev('lms-test', 'Test 2 [CS101-02]', 7, '23:59', '23:59'),
+    // blocks booked through a calendar connector come back with no marker and no known UID
+    ev('conn-1', 'CS101 Midterm · Learn (1/3)', 1, '19:00', '20:30'),
+    ev('conn-2', 'CS101 Midterm · Practice exam', 5, '14:00', '15:30'),
+    ev('conn-3', 'HIST 210 Final Exam · Debrief', 19, '18:00', '18:30'),
     allDay('lms-hw4', 'Homework 4 [CS101-02]', 2),
   ));
   const r = run('study', 'scan');

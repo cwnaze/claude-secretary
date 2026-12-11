@@ -43,7 +43,12 @@ export function studyUids(cfg) {
   }
   return set;
 }
-export const isStudyBlock = (e, uids) => !!e && !!e.ours && uids.has(String(e.uid));
+// Blocks booked through a calendar connector carry no marker and no UID we know, so when they
+// come back through Apple Calendar or a feed they are recognised by the exact title label()
+// writes: "<assessment> · <phase label>" with an optional " (n/m)", anchored at the end.
+const LABELS = Object.values(PHASE_LABEL);
+const STUDY_TITLE = new RegExp(`^.+ · (${LABELS.join('|')})( \\(\\d+/\\d+\\))?$`);
+export const isStudyBlock = (e, uids) => !!e && ((!!e.ours && uids.has(String(e.uid))) || STUDY_TITLE.test(String(e.summary || '')));
 
 function courseRe(settings) {
   try { return new RegExp(String(settings.course_pattern || ''), 'g'); } catch { return null; }
