@@ -11,8 +11,9 @@ export type ApiState<T> =
   | { status: 'offline' };
 
 // Fetches a read-only /api/* view, refreshing every minute and when the tab regains focus,
-// so a pinned tab keeps up with the vault and the clock. `url` null = wait.
-export function useApi<T>(url: string | null): ApiState<T> {
+// so a pinned tab keeps up with the vault and the clock. `url` null = wait. Bumping `refresh`
+// reloads now (after a write) without going back to the loading state.
+export function useApi<T>(url: string | null, refresh = 0): ApiState<T> {
   const [state, setState] = useState<ApiState<T>>({ status: 'loading' });
   const req = useRef(0);
 
@@ -37,7 +38,7 @@ export function useApi<T>(url: string | null): ApiState<T> {
     const onFocus = () => { if (document.visibilityState === 'visible') load(); };
     document.addEventListener('visibilitychange', onFocus);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', onFocus); };
-  }, [load]);
+  }, [load, refresh]);
 
   return state;
 }

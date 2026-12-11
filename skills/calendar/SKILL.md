@@ -1,6 +1,6 @@
 ---
 name: calendar
-description: Calendar management and scheduling for the user's secretary — find free time, book, move or cancel events, resolve conflicts, protect focus time and draft scheduling emails. Supports a self-hosted ICS file published to Cloudflare R2 (subscribed in Apple Calendar etc.) or a connected calendar (Google, Outlook). Use when the user asks when they're free, to schedule/reschedule/cancel something, to block time, or about conflicts.
+description: Calendar management and scheduling for the user's secretary — find free time, book, move or cancel events, resolve conflicts, protect focus time, track how long tasks really take and size new blocks from it, and draft scheduling emails. Supports a self-hosted ICS file published to Cloudflare R2 (subscribed in Apple Calendar etc.) or a connected calendar (Google, Outlook). Use when the user asks when they're free, to schedule/reschedule/cancel something, to block time, about conflicts, says they're starting or finished a task, or asks how long things take them.
 license: MIT
 allowed-tools: Bash(sec *)
 ---
@@ -13,7 +13,7 @@ command (on PATH while the plugin is enabled; if it isn't found, run
 `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"` instead).
 
 Start with `sec config`; note `calendar_backend`, `timezone`, `work_days`,
-`work_start`/`work_end`, `hard_stop`, `meeting_buffer_min`.
+`work_start`/`work_end`, `hard_stop`, `meeting_buffer_min`, `time_tracking`.
 
 ## Backends
 
@@ -46,12 +46,49 @@ run `sec apple access` and tell the user to allow Full Access when macOS asks.
 - What's on: `sec ics list --from today --to +7d` (connector: calendar tool +
   `sec ics list` for feeds).
 - Free time: `sec ics free --duration 60 --from tomorrow --to +5d`
+  (for a task block, `--for "<task>"` sizes it from the time log; see below)
   - `--after-hours` extends to `hard_stop`; `--include-weekends`; `--buffer 0`.
   - connector backend: export the tool's busy times to a JSON file
     `[{"start":"2026-11-10T14:00","end":"2026-11-10T15:00"}]` and pass `--busy-json file`.
   - Slots are free windows ≥ duration; propose specific start times inside them.
 - Times print in the user's zone. When scheduling with someone elsewhere, show
   both zones ("2:00 PM ET / 11:00 AM PT").
+
+## How long things really take (`time_tracking`)
+
+The user logs when they start and finish a block: Start/Finish on the dashboard
+(`sec ui`), or by telling you. Each day's times are a Time log note. Use them
+when sizing new blocks; never to move or resize existing events on your own.
+
+- "I'm starting the problem set" / "done with it":
+  `sec time start "<task>"` (with `--event <uid>` when it's a block on today's
+  calendar: get the UID from `sec ics list`; it fills in the planned length)
+  and `sec time finish ["<task>"]`. `--at 2026-11-10T14:05` (or `--at
+  -25m`) for "I started at 2:05"; it can't be in the future. Exit 1 with "already started" /
+  "hasn't been started" means nothing was logged; say so.
+- `sec time status`: what's running now and what's finished today.
+- `sec time stats [--days 30]`: per kind of task, the typical actual length,
+  the planned length, and `ratio` (actual ÷ planned; 1.5 = runs 50% over).
+- `sec time estimate "<task>" [--duration MIN]`: `suggested_min` for a new
+  block. `basis: ratio` scales the planned length, `median` is the typical
+  length, `default` means too little history (fewer than `time_min_samples`)
+  and keeps the plan.
+
+**Booking with estimates.** Before proposing a block for a task (study,
+homework, writing, focus work), run `sec time estimate "<task>" --duration
+<what the user asked for>`. If `enough_data` and the suggestion differs from
+the request by 10 minutes or more, say so in one line ("Homework usually runs
+about 40% over what you plan; I'll look for 90 minutes instead of 60. OK?") and
+let the user pick. Then find slots with that length:
+`sec ics free --for "<task>" [--duration MIN]` sizes the search from the same
+estimate (`estimate` in its output says how). Meetings with other people keep
+the length that was agreed; don't stretch them. If tracking is off or the
+history is thin, use the requested length and don't mention estimates.
+
+**Reviewing the week.** When the user plans a week or asks why they keep
+running late, `sec time stats` shows which kinds of task overrun; suggest
+bigger blocks or buffers for those. Propose changes to existing events; make
+them only through the normal steps below, with the user's yes.
 
 ## Changing the calendar (`manage_calendar`)
 

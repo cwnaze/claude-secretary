@@ -34,14 +34,14 @@ bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs
 hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
 cli/claude-secretary.mjs         npm bin: init | install | config | check | uninstall (shells out to `claude plugin ...`)
-skills/<name>/SKILL.md           9 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses
+skills/<name>/SKILL.md           10 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses, study
 skills/secretary/references/     settings.md (every setting), vault.md (note schemas), safety.md (permission model)
 skills/secretary/scripts/sec.mjs the helper CLI (arg parsing, commands, views, ics subcommands)
 skills/secretary/scripts/lib/
   args.mjs      parseArgs(): sec's argument parser, shared with the guard so it reads sec command lines exactly like sec
   config.mjs    pointer file + Settings.md loading, defaultSettings(), permission(), SETTINGS_BODY
   vault.mjs     createNote / setFields / appendToNote / findNotes / logAction / ensureLayout, TYPE_FOLDERS
-  yaml.mjs      minimal frontmatter parser/serializer (flat keys, scalars, lists) that preserves unknown keys
+  yaml.mjs      minimal frontmatter parser/serializer (flat keys, scalars, lists, one level of maps / lists of maps) that preserves unknown keys
   tz.mjs        Intl-based zone math: zonedToUtc, partsInTz, parseWhen ("today", "+3d", "2026-11-10T14:00")
   ics.mjs       RFC 5545 parse, RRULE expansion, freeSlots, byte-preserving add/rewrite/patch of VEVENTs
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
@@ -52,13 +52,15 @@ skills/secretary/scripts/lib/
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
+  timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
   schedule.mjs  automatic briefings: launchd plists / crontab lines running `claude -p "/secretary:briefing <kind> scheduled"`
-  dashboard.mjs homeData() for GET /api/home (events, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
-  server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings (localhost Origin + JSON), serves ui/ + /api/*
+  study.mjs     study support (study_support: on): exam detection, scan, courses, plan placement, sync, reschedule, studyData() for `sec study status`, briefing-data and GET /api/study
+  dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
+  server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings and POST /api/timelog (localhost Origin + JSON + size cap), serves ui/ + /api/*
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
-test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
+test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs); test/study.test.mjs for study support
 ```
 
 ## How it fits together
@@ -146,6 +148,11 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
 4. Document in `skills/secretary/references/settings.md` (and `SETTINGS_BODY` if user-facing).
 5. Test it.
 
+**Time estimates** never rewrite events. `sec time estimate` / `ics free --for` only suggest a length
+for a new block; the calendar skill asks the user before using it. Grouping, on/off and the sample
+threshold are settings (`time_group_by`, `time_tracking`, `time_min_samples`), not code constants
+tied to one user's calendar.
+
 **Add a note type**
 1. `TYPE_FOLDERS` in vault.mjs (folder for `organize_by: folders`).
 2. Schema in `skills/secretary/references/vault.md`.
@@ -174,10 +181,16 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 
 - Design direction lives in `.impeccable/surfaces/web-app-page-tsx.md` (day-to-a-page diary: navy
   cloth bar, ivory page, blue hour rules, red ribbon at now). Tokens are in `web/app/globals.css`.
-- The UI is read-only except the Settings page (`POST /api/settings`, `lib/settings-api.mjs`). Never
-  add a write endpoint that touches anything but `Settings.md` (plus `calendar_feeds` in the pointer
-  file, which never go in the vault), and route settings writes through
-  `validateSettings()`. Keys a shell or an unattended run uses (`calendar_publish_command`,
+- The UI is read-only except two writes, and there must be no others:
+  1. The Settings page (`POST /api/settings`, `lib/settings-api.mjs`): touches only `Settings.md`
+     (plus `calendar_feeds` in the pointer file, which never go in the vault), and every write goes
+     through `validateSettings()`.
+  2. Start/Finish on the home page (`POST /api/timelog`, `dashboardTime()` in `lib/timelog.mjs`):
+     only appends one row to that day's `timelog` note (made on the day's first row). The body is strict (`action`, `uid`,
+     `summary`, `start`, nothing else), must name a timed block on today's calendar, Start only while
+     it's on, and the time is the server's clock. It never edits the calendar or any other note.
+  Both need `isSameSiteWrite()` (localhost Origin, `Sec-Fetch-Site`, `application/json`) and a
+  capped body. Settings keys a shell or an unattended run uses (`calendar_publish_command`,
   `briefing_allowed_tools`) stay in `READ_ONLY`; feed URLs only leave the server redacted.
 - Vault text (email subjects, briefing prose, names) is untrusted: render it as React text, never
   `dangerouslySetInnerHTML`.
@@ -198,7 +211,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 ```bash
 H=$(mktemp -d); export HOME=$H
 claude plugin marketplace add ./ && claude plugin install secretary@cwnaze
-claude plugin details secretary          # 9 skills, 2 PreToolUse hooks (mcp__.*, Bash), token cost
+claude plugin details secretary          # 10 skills, 2 PreToolUse hooks (mcp__.*, Bash), token cost
 node skills/secretary/scripts/sec.mjs init --non-interactive --vault "$H/V"
 echo '{"tool_name":"mcp__claude_ai_Gmail__send_email","tool_input":{}}' | node hooks/guard.mjs   # → deny
 ```

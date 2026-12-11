@@ -90,13 +90,56 @@ export function decide(action, level) {
 // Out of reach (sec's own exit codes still gate these): a command name built from variables
 // or produced by $(…), commands in script files, and text piped into a shell.
 
+const HEREDOC = /^<<(-?)\s*(['"]?)([A-Za-z0-9_][A-Za-z0-9_.-]*)\2/;
+
+// Index just past the `)` that closes a `$(` whose body starts at `start`, or -1 when that
+// can't be told for sure. Skips quoted strings, escapes and heredoc bodies, so a `1)` or `:)`
+// in a commit message written with `$(cat <<'EOF' … EOF)` doesn't end it early.
+export function substitutionEnd(text, start) {
+  let depth = 1; let k = start; const pending = [];
+  while (k < text.length) {
+    const c = text[k];
+    if (c === '\\') { k += 2; continue; }
+    if (c === "'") { const e = text.indexOf("'", k + 1); if (e === -1) return -1; k = e + 1; continue; }
+    if (c === '"') {
+      let e = k + 1;
+      while (e < text.length && text[e] !== '"') e += text[e] === '\\' ? 2 : 1;
+      if (e >= text.length) return -1;
+      k = e + 1; continue;
+    }
+    if (c === '<' && text[k + 1] === '<' && text[k + 2] !== '<') {
+      const m = text.slice(k).match(HEREDOC);
+      if (m) { pending.push({ tag: m[3], strip: m[1] === '-' }); k += m[0].length; continue; }
+    }
+    if (c === '\n' && pending.length) {
+      let p = k + 1;
+      for (const { tag, strip } of pending.splice(0)) {
+        for (;;) {
+          if (p > text.length) return -1; // body never closed
+          const nl = text.indexOf('\n', p); const end = nl === -1 ? text.length : nl;
+          const line = text.slice(p, end);
+          p = end + 1;
+          if ((strip ? line.replace(/^\t+/, '') : line) === tag) break;
+        }
+      }
+      k = p - 1; // continue at the newline ending the tag line
+      if (k >= text.length) return -1;
+      continue;
+    }
+    if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return k + 1;
+    k++;
+  }
+  return -1;
+}
+
 // Splits a command line into simple commands (arrays of words). Quotes are honoured;
 // heredoc bodies are dropped. Best effort, never throws on odd input.
 export function shellCommands(src) {
   const text = String(src ?? '');
-  const cmds = []; cmds.nested = []; let words = []; let w = null; const heredocs = [];
-  const endWord = () => { if (w !== null) { words.push(w); w = null; } };
-  const endCmd = () => { endWord(); if (words.length) cmds.push(words); words = []; };
+  const cmds = []; cmds.nested = []; let words = []; let w = null; const heredocs = []; let dropNext = false;
+  const endWord = () => { if (w !== null) { if (dropNext) dropNext = false; else words.push(w); w = null; } };
+  const endCmd = () => { endWord(); dropNext = false; if (words.length) cmds.push(words); words = []; };
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === '\n') {
@@ -117,13 +160,41 @@ export function shellCommands(src) {
     }
     if (c === "'") { const e = text.indexOf("'", i + 1); w = (w ?? '') + text.slice(i + 1, e === -1 ? text.length : e); i = e === -1 ? text.length : e; continue; }
     if (c === '"') {
+      // Command substitution still runs inside double quotes, so unescaped $(…) and `…` are
+      // classified too. An escaped \` or \$ is plain text (a commit message quoting a command).
       let j = i + 1; let s = '';
-      while (j < text.length && text[j] !== '"') { if (text[j] === '\\' && j + 1 < text.length) { s += text[j + 1]; j += 2; } else s += text[j++]; }
-      // command substitution still runs inside double quotes
-      for (const m of s.matchAll(/\$\(([^)]*)\)?|`([^`]*)`?/g)) cmds.nested.push(m[1] ?? m[2] ?? '');
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === '\\' && j + 1 < text.length) { s += text[j + 1]; j += 2; continue; }
+        if (text[j] === '$' && text[j + 1] === '(') {
+          const k = substitutionEnd(text, j + 2);
+          // Unsure where it ends: treat the rest as plain text (a missed command beats
+          // blocking unrelated work; sec's exit codes still gate it).
+          if (k === -1) { s += text.slice(j); j = text.length; break; }
+          cmds.nested.push(text.slice(j + 2, k - 1)); s += text.slice(j, k); j = k; continue;
+        }
+        if (text[j] === '`') {
+          let k = j + 1;
+          while (k < text.length && text[k] !== '`') k += text[k] === '\\' ? 2 : 1;
+          cmds.nested.push(text.slice(j + 1, k)); s += text.slice(j, k + 1); j = k + 1; continue;
+        }
+        s += text[j++];
+      }
       w = (w ?? '') + s; i = j; continue;
     }
     if (c === '\\' && i + 1 < text.length) { w = (w ?? '') + text[i + 1]; i++; continue; }
+    if ((c === '>' || c === '<') && !(c === '<' && text[i + 1] === '<' && text[i + 2] !== '<')) { // not a heredoc; <<< is a here-string
+      // A redirect ends the word (`send>out.txt`); an fd number before it (2>) and the
+      // target after it are not arguments.
+      if (w !== null && /^\d+$/.test(w)) w = null;
+      endWord();
+      while (/[<>&|]/.test(text[i + 1] ?? '')) i++;
+      if (text[i] === '&' && /[\d-]/.test(text[i + 1] ?? '')) { // >&2, <&-: fd duplication, no target word
+        while (/[\d-]/.test(text[i + 1] ?? '')) i++;
+        continue;
+      }
+      dropNext = true;
+      continue;
+    }
     if (c === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
       const m = text.slice(i).match(/^<<(-?)\s*(['"]?)([A-Za-z0-9_][A-Za-z0-9_.-]*)\2/);
       if (m) { endWord(); heredocs.push({ tag: m[3], strip: m[1] === '-' }); i += m[0].length - 1; continue; }
@@ -159,6 +230,7 @@ const WRAPPERS = {
   xargs: { arg: 'ILnPsdEa', long: ['replace', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'delimiter', 'eof', 'arg-file'], appends: true },
 };
 const SHELLS = ['sh', 'bash', 'zsh', 'dash', 'ksh'];
+const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', '}', 'fi', 'done', 'esac', 'function', 'coproc']);
 
 // Index of the first word after `spec`'s options starting at i, or -1 for a query option.
 function skipOptions(words, i, spec) {
@@ -186,7 +258,9 @@ function skipOptions(words, i, spec) {
 function secInvocation(words) {
   let i = 0; let appends = false;
   for (let guard = 0; guard < 20 && i < words.length; guard++) {
-    while (i < words.length && ASSIGN.test(words[i])) i++;
+    // Reserved words and grouping in front of a command: `if sec …`, `then sec …`, `do …`,
+    // `! sec …`, `{ sec …; }`, and `fi`/`done`/`}` closing an earlier one.
+    while (i < words.length && (ASSIGN.test(words[i]) || KEYWORDS.has(words[i]))) i += words[i] === 'function' ? 2 : 1;
     const prog = words[i];
     if (prog === undefined) return null;
     const b = base(prog);

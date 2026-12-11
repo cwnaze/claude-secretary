@@ -1,0 +1,282 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import { TopBar } from './TopBar';
+import { Message } from './Message';
+import { useApi } from '@/lib/useApi';
+import { obsidian } from '@/lib/obsidian';
+import { addDays, clockAmPm, minutesOf, relativeDay, shortDate } from '@/lib/time';
+import type { Assignment, Course, Exam, Meeting, Plan, Session, StudyData, WeekItem, Workload } from '@/lib/study';
+import s from './Study.module.css';
+
+type On = Extract<StudyData, { enabled: true }>;
+
+const PHASE: Record<string, string> = { learn: 'Learn', reps: 'Review', exam: 'Practice exam', debrief: 'Debrief' };
+const STATUS: Record<string, string> = { planned: 'Planned', moved: 'Moved', done: 'Done', missed: 'Missed', canceled: 'Canceled' };
+const DAY_ABBR = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const unlink = (v: string) => v.replace(/^\[\[|\]\]$/g, '');
+const hours = (min: number) => (min >= 60 ? `${Math.round((min / 60) * 10) / 10} h` : `${min} min`);
+const when = (local: string, today: string) => (local.length > 10 ? `${relativeDay(local.slice(0, 10), today)} ${clockAmPm(minutesOf(local))}` : relativeDay(local, today));
+// "CS101 Midterm" → "Midterm". Plain string ops: course codes come from the vault and may hold regex characters.
+const stripCode = (title: string, code: string) => (title.startsWith(code) ? title.slice(code.length).trimStart() || title : title);
+const inDays =(n: number) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
+
+// Each course keeps one of six palette slots, by the order the courses first appear.
+function useCourseColors(d: On) {
+  return useMemo(() => {
+    const m = new Map<string, number>();
+    const add = (c: string) => { const k = c.replace(/[\s-]/g, '').toUpperCase(); if (k && !m.has(k)) m.set(k, m.size % 6); };
+    d.courses.forEach((c) => add(c.code)); d.exams.forEach((e) => add(e.course)); d.week.forEach((w) => add(w.course));
+    return (c: string) => m.get(c.replace(/[\s-]/g, '').toUpperCase()) ?? 0;
+  }, [d]);
+}
+
+function Cmd({ cmd, label }: { cmd: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button type="button" className={s.cmd} title={`Copy: ${cmd}`} onClick={() => {
+      navigator.clipboard?.writeText(cmd).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {});
+    }}>
+      {copied ? 'Copied' : label}<code>{cmd}</code>
+    </button>
+  );
+}
+
+function NextUp({ d }: { d: On }) {
+  const n = d.next_session;
+  if (!n) {
+    return (
+      <section className={s.next} aria-labelledby="next-h">
+        <h2 id="next-h" className={s.h2}>Next up</h2>
+        <p className={s.empty}>No study blocks booked. Ask Claude for a study plan for your next exam (&ldquo;plan my studying for the CS101 midterm&rdquo;).</p>
+      </section>
+    );
+  }
+  return (
+    <section className={s.next} aria-labelledby="next-h">
+      <h2 id="next-h" className={s.h2}>{n.now ? 'Now' : 'Next up'}</h2>
+      <p className={s.nextWhen}>{n.now ? `Until ${clockAmPm(minutesOf(n.end))}` : when(n.start, d.today)} · {hours(n.minutes)}</p>
+      <p className={s.nextTitle}>{PHASE[n.phase] ?? n.phase}{n.title.includes(' · ') ? ` · ${n.title.split(' · ').slice(1).join(' · ')}` : ''}</p>
+      <p className={s.sub}>{n.plan.replace(/ study plan$/, '')}</p>
+      <div className={s.actions}>
+        <a className={s.button} href={obsidian(d.vault, n.plan_path)}>Open plan</a>
+        <Cmd label="Mark done" cmd={`sec study done ${n.id}`} />
+      </div>
+    </section>
+  );
+}
+
+function ExamCard({ e, d, color }: { e: Exam; d: On; color: number }) {
+  const p = e.plan;
+  const pct = p && p.total ? Math.round((p.done / p.total) * 100) : 0;
+  return (
+    <li className={s.exam} data-c={color}>
+      <div className={s.examHead}>
+        <a href={obsidian(d.vault, e.path)} className={s.title}>{e.title}</a>
+        <span className={s.count} data-soon={e.days <= 7 || undefined}>{inDays(e.days)}</span>
+      </div>
+      <p className={s.sub}>{shortDate(e.date)}{e.date.length > 10 ? `, ${clockAmPm(minutesOf(e.date))}` : ''}{e.location ? ` · ${e.location}` : ''}</p>
+      {p ? (
+        <div className={s.meter} role="meter" aria-valuemin={0} aria-valuemax={p.total} aria-valuenow={p.done} aria-label={`${p.done} of ${p.total} sessions done`}>
+          <span style={{ width: `${pct}%` }} />
+          <small>{p.done} of {p.total} sessions done{p.missed ? ` · ${p.missed} missed` : ''}</small>
+        </div>
+      ) : e.needs_units ? (
+        <p className={s.amber}>Needs units. {e.followup ? <a href={obsidian(d.vault, e.followup)}>Which units does it cover?</a> : 'Tell Claude which units it covers.'}</p>
+      ) : (
+        <p className={s.sub}>{e.kind === 'quiz' ? 'Quiz' : e.days > d.lead_days ? `Plan starts ${d.lead_days} days before` : 'No plan yet'}</p>
+      )}
+      {e.units.length > 0 && <p className={s.sub}>Units: {e.units.join(', ')}</p>}
+      {(e.format || e.materials) && <p className={s.sub}>{[e.format, e.materials].filter(Boolean).join(' · ')}</p>}
+    </li>
+  );
+}
+
+function Week({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
+  const days = Array.from({ length: 7 }, (_, i) => addDays(d.today, i));
+  const byDay = (day: string) => d.week.filter((w) => w.date === day);
+  const label = (w: WeekItem) => (w.kind === 'deadline' ? `Due ${w.due && w.due.length > 10 ? clockAmPm(minutesOf(w.due)) : ''}` : w.all_day ? 'All day' : clockAmPm(minutesOf(w.start)));
+  return (
+    <ol className={s.week}>
+      {days.map((day) => {
+        const items = byDay(day);
+        const dt = new Date(`${day}T00:00:00Z`);
+        return (
+          <li key={day} className={s.day} data-today={day === d.today || undefined}>
+            <span className={s.dayName}>{DAY_ABBR[dt.getUTCDay()]} <b>{dt.getUTCDate()}</b></span>
+            {items.length === 0 ? <span className={s.dayEmpty}>Free</span> : (
+              <ul>
+                {items.map((w, i) => (
+                  <li key={i} className={s.chip} data-kind={w.kind} data-c={colorOf(w.course)}>
+                    <small>{label(w)}</small>{w.summary}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function PlanRow({ p, d }: { p: Plan; d: On }) {
+  return (
+    <li className={s.plan}>
+      <div className={s.examHead}>
+        <a href={obsidian(d.vault, p.path)} className={s.title}>{p.assessment || p.title}</a>
+        <span className={s.sub}>{p.done}/{p.total} done</span>
+      </div>
+      <ol className={s.timeline}>
+        {p.sessions.map((x: Session) => (
+          <li key={x.id} data-status={x.status} title={`${STATUS[x.status] ?? x.status}: ${x.title}`}>
+            <span className={s.dot} aria-hidden="true" />
+            <span className={s.tlWhen}>{x.start ? when(x.start, d.today) : ''}</span>
+            <span className={s.tlWhat}>{x.title || PHASE[x.phase]}</span>
+            <span className={s.tlStatus}>{STATUS[x.status] ?? x.status}</span>
+          </li>
+        ))}
+      </ol>
+      {p.dropped.length > 0 && <p className={s.sub}>Didn&rsquo;t fit: {p.dropped.join('; ')}</p>}
+    </li>
+  );
+}
+
+const meet = (m: Meeting) => [m.days?.map((x) => x.slice(0, 1).toUpperCase() + x.slice(1, 3)).join(' '), m.start && m.end ? `${m.start}–${m.end}` : '', m.location, m.who].filter(Boolean).join(' · ');
+
+function Courses({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
+  if (!d.courses.length) return <p className={s.empty}>No course notes yet. Ask Claude to &ldquo;sync my courses&rdquo;, which reads course codes from your calendar (<code>sec study courses sync</code>).</p>;
+  return (
+    <ul>
+      {d.courses.map((c: Course) => (
+        <li key={c.path} className={s.row} data-c={colorOf(c.code)}>
+          <div>
+            <a href={obsidian(d.vault, c.path)} className={s.title}>{c.code}{c.name ? ` · ${c.name}` : ''}</a>
+            {c.meetings.length > 0 && <span className={s.sub}>Class: {c.meetings.map(meet).join('; ')}</span>}
+            {c.office_hours.length > 0 && <span className={s.sub}>Office hours: {c.office_hours.map(meet).join('; ')}</span>}
+            {c.vault_hub && <span className={s.sub}><a href={obsidian(d.vault, unlink(c.vault_hub))}>Course notes</a></span>}
+          </div>
+          <span className={s.sub}>{c.next_assessment ? `${stripCode(c.next_assessment.title, c.code)} ${inDays(c.next_assessment.days)}` : ''}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Workloads({ rows, max }: { rows: Workload[]; max: number }) {
+  if (!rows.length) return <p className={s.empty}>No study time booked this week or next.</p>;
+  return (
+    <table className={s.load}>
+      <thead><tr><th scope="col">Course</th><th scope="col">This week</th><th scope="col">Next week</th></tr></thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.course}>
+            <th scope="row">{r.course}</th>
+            {[r.this_week, r.next_week].map((m, i) => (
+              <td key={i}><span className={s.bar} style={{ width: `${Math.max(2, (m / max) * 100)}%` }} aria-hidden="true" />{hours(m)}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+export function Study() {
+  const state = useApi<StudyData>('/api/study');
+  const bar = <TopBar current="/study" />;
+  if (state.status === 'not_set_up') {
+    return <>{bar}<Message title="Secretary isn't set up yet"><p>Run <code>/secretary:setup</code> in Claude Code, or <code>npx claude-secretary init</code> in a terminal, then reload this page.</p></Message></>;
+  }
+  if (state.status === 'offline') {
+    return <>{bar}<Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>;
+  }
+  if (state.status === 'loading') return <>{bar}<main className={s.main} aria-busy="true"><div className={s.loading} aria-label="Loading your studies" /></main></>;
+  const d = state.data;
+  if (!d.enabled) {
+    return (
+      <>{bar}
+        <Message title="Study support is off">
+          <p>For students: exams and assignments from your calendar and school feeds, study plans booked before each exam, and this page. Turn it on with <code>/secretary:setup</code> (&ldquo;Are you a student?&rdquo;), or <code>sec init --non-interactive --set study_support=on</code>.</p>
+          <p><a href="/">Back to today&rsquo;s briefing</a></p>
+        </Message>
+      </>
+    );
+  }
+  return <StudyPage d={d} />;
+}
+
+function StudyPage({ d }: { d: On }) {
+  const colorOf = useCourseColors(d);
+  const due = d.assignments.filter((a) => a.due.slice(0, 10) <= addDays(d.today, 7));
+  const maxLoad = Math.max(60, ...d.workload.flatMap((w) => [w.this_week, w.next_week]));
+  const term = [d.school, d.term_name].filter(Boolean).join(' · ');
+  const counts = { '/study': { n: d.needs_units.length + d.missed_sessions, label: `${d.needs_units.length} exams need units, ${d.missed_sessions} missed sessions` } };
+  return (
+    <>
+      <TopBar current="/study" counts={counts} vault={`${d.vault} / ${d.root}`} />
+      <main className={s.main}>
+        <div className={s.left}>
+          <header className={s.head}>
+            <h1>Study</h1>
+            {term && <span className={s.term}>{term}{d.term_end ? ` · ends ${shortDate(d.term_end)}` : ''}</span>}
+          </header>
+          <NextUp d={d} />
+          {d.missed_sessions > 0 && <p className={s.amber}>{d.missed_sessions} missed {d.missed_sessions === 1 ? 'session' : 'sessions'}. <Cmd label="Reschedule" cmd="sec study reschedule --dry-run" /></p>}
+
+          <section aria-labelledby="exams-h">
+            <h2 id="exams-h" className={s.h2}>Upcoming exams <small>next 30 days</small></h2>
+            {d.exams.length === 0
+              ? <p className={s.empty}>No exams or quizzes found on your calendar in the next 30 days. Exams are events whose title has a course code and a word like &ldquo;exam&rdquo; or &ldquo;quiz&rdquo;.</p>
+              : <ul className={s.exams}>{d.exams.map((e) => <ExamCard key={e.path} e={e} d={d} color={colorOf(e.course)} />)}</ul>}
+          </section>
+
+          <section aria-labelledby="week-h">
+            <h2 id="week-h" className={s.h2}>This week</h2>
+            <Week d={d} colorOf={colorOf} />
+          </section>
+
+          <section aria-labelledby="plans-h">
+            <h2 id="plans-h" className={s.h2}>Plans</h2>
+            {d.plans.length === 0 ? <p className={s.empty}>No active study plans.</p> : <ul>{d.plans.map((p) => <PlanRow key={p.path} p={p} d={d} />)}</ul>}
+          </section>
+        </div>
+
+        <div className={s.right}>
+          <section aria-labelledby="due-h">
+            <h2 id="due-h" className={s.h2}>Assignments <small>due this week</small></h2>
+            {due.length === 0 ? <p className={s.empty}>Nothing due in the next 7 days.</p> : (
+              <ul>
+                {due.map((a: Assignment, i) => (
+                  <li key={i} className={s.row} data-c={colorOf(a.course)}>
+                    <div><b className={s.title}>{a.title}</b><span className={s.sub}>{a.course}</span></div>
+                    <span className={a.overdue ? s.overdue : s.sub}>{a.overdue ? 'Overdue · ' : ''}{when(a.due, d.today)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section aria-labelledby="courses-h">
+            <h2 id="courses-h" className={s.h2}>Courses</h2>
+            <Courses d={d} colorOf={colorOf} />
+          </section>
+
+          <section aria-labelledby="load-h">
+            <h2 id="load-h" className={s.h2}>Workload <small>study time booked</small></h2>
+            <Workloads rows={d.workload} max={maxLoad} />
+          </section>
+
+          {d.engram && typeof d.engram.reviews_due === 'number' && (
+            <section aria-labelledby="reviews-h">
+              <h2 id="reviews-h" className={s.h2}>Reviews</h2>
+              <p>{d.engram.reviews_due} due today</p>
+            </section>
+          )}
+          {d.warnings.length > 0 && <p className={s.sub}>Calendar: {d.warnings.join(' · ')}</p>}
+        </div>
+      </main>
+    </>
+  );
+}

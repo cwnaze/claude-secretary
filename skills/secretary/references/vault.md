@@ -30,7 +30,13 @@ that is missing matches `false` or an empty alternative (`status=open|`).
 | expense | `Expenses/YYYY-MM/` | root |
 | invoice | `Expenses/Invoices/` | root |
 | budget | `Expenses/` | root |
+| timelog | `Time log/` | root |
 | note | `Notes/` | root |
+| course | `Study/Courses/` | root |
+| assessment | `Study/Assessments/` | root |
+| study-plan | `Study/Plans/` | root |
+
+The `Study/` folders are only created when `study_support: on`.
 
 Attachments (receipts): `Expenses/Receipts/` (folders) or `Attachments/` (tags).
 `Settings.md` and `Log.md` are always at the root.
@@ -38,6 +44,24 @@ Attachments (receipts): `Expenses/Receipts/` (folders) or `Attachments/` (tags).
 Titles become file names; duplicates get ` 2`, ` 3`…
 
 ## Schemas
+
+**timelog** (one per day, title `Time log YYYY-MM-DD`; written by `sec time` and the dashboard)
+```yaml
+date: 2026-11-10
+```
+The body is a table with one row per start or finish, appended in place:
+```
+| When | Action | Task | Kind | Block | Planned min | Event |
+|---|---|---|---|---|---|---|
+| 2026-11-10T14:03 | start | Focus: thesis |  | 2026-11-10T14:00 | 90 | abc123@claude-secretary |
+| 2026-11-10T15:41 | finish | Focus: thesis |  | 2026-11-10T14:00 | 90 | abc123@claude-secretary |
+```
+`When` is the local time it was logged; `Block` the event's start and `Planned min` its length;
+`Event` its UID (blank for tasks not on the calendar). In cells, `\|` is a literal pipe and `\\` a
+backslash. A start and the next finish with the same UID (title only when there's no UID) and
+block make one session, so renaming an event mid-block is fine. `Kind` is blank unless set with `--kind`; otherwise
+it comes from `time_group_by` when read, so changing that setting regroups old rows. Log new
+rows with `sec time`; don't rewrite old ones.
 
 **followup**
 ```yaml
@@ -103,3 +127,63 @@ status: draft | sent | open | paid | overdue | void
 
 **briefing** (title = `Briefing YYYY-MM-DD`, evening recap `Briefing YYYY-MM-DD evening`; fields `date`, `kind: morning|evening|weekly`), **triage** (title = `Triage YYYY-MM-DDTHHMM`; with several inboxes each bucket table has an `Inbox` column),
 **draft** (fields: `to`, `cc`, `subject`, `channel: email|slack|sms`, `status: draft|sent|discarded`, `in_reply_to`, `inbox` (the inbox it goes out from, with several)).
+
+### Study notes (only with `study_support: on`)
+
+**course**: one per course per term (title = the course code). `sec study courses sync` creates
+them from event titles that match `course_pattern`; class meetings are read from recurring events.
+```yaml
+code: CS101
+name: Intro to Programming      # blank until someone fills it in
+term: Fall 2026                 # from term_name
+instructor: "[[Jane Doe]]"
+tas: []
+meetings:                       # class times, counted as busy when booking study blocks
+  - days: [mon, wed]
+    start: "10:40"
+    end: "11:30"
+    location: Hall 101
+office_hours: []                # same shape as meetings, plus `who`
+grading:                        # % weights (optional)
+  exams: 50
+  homework: 50
+vault_hub: "[[CS101]]"          # the course's own hub note, if any
+```
+
+**assessment**: one per exam or quiz (title = `<CODE> <title>`, e.g. `CS101 Midterm`).
+`sec study scan` creates and updates them, matching by UID first, then course + title.
+```yaml
+course: CS101
+kind: exam | quiz
+name: Midterm                   # the title without the course code
+date: 2026-11-18T14:00          # moves when the calendar event moves
+end: 2026-11-18T15:30
+location: ""
+calendar_uid: "…"               # first UID seen; `uids` lists every source (calendar + feeds)
+uids: []
+source: calendar | feed
+units: []                       # what it covers; asked for, never guessed
+format: ""
+materials: ""
+plan: "[[CS101 Midterm study plan]]"
+units_followup: "[[Which units does CS101 Midterm cover]]"
+score:                          # filled in afterwards
+weight:
+```
+
+**study-plan**: one per assessment (title = `<assessment> study plan`). The calendar stays the
+source of truth for *when*; `sec study sync` copies moved times back here by `calendar_uid`.
+```yaml
+course: CS101
+assessment: "[[CS101 Midterm]]"
+status: active | done | canceled
+sessions:
+  - id: cs101-midterm-s1
+    phase: learn | reps | exam | debrief
+    title: Learn · Unit 1, Unit 2
+    calendar_uid: "…@claude-secretary"
+    start: 2026-11-09T19:00
+    minutes: 90
+    status: planned | moved | done | missed | canceled
+dropped: []                     # sessions that didn't fit, e.g. "reps (3/6)"
+```

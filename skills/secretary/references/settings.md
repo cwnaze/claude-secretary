@@ -139,6 +139,15 @@ Nothing runs until `sec schedule install` (re-run it after changes; `sec schedul
 them). macOS uses launchd agents, Linux crontab. Entries may not contain quotes, `$`, `%`, `\` or
 other shell characters.
 
+## Time tracking
+| Key | Default | Meaning |
+|---|---|---|
+| `time_tracking` | true | Log start/finish times of calendar blocks (dashboard Start/Finish buttons, `sec time start` / `finish`) to a Time log note per day. `false` hides the buttons, refuses new records and leaves estimates at the planned length |
+| `time_group_by` | summary | Which blocks count as the same kind of task for estimates. `summary`: the title without numbers, dates and punctuation ("Homework 4" = "Homework 5"). `prefix`: the part before the first `:`, ` - `, `\|` or `(` ("Lecture 12: Entropy" → "lecture"). `code`: the first course-style code (`PHY2048`, `EEL 3701`). `tag`: the first `#tag` or leading `[tag]`. Titles a mode can't read fall back to `summary` |
+| `time_min_samples` | 3 | 1–20. Finished blocks of a kind needed before `sec time estimate` / `ics free --for` change a length; with fewer, the plan (or `default_meeting_min`) is used |
+
+Estimates only suggest lengths for new blocks; nothing rewrites existing events.
+
 ## Other
 | Key | Default | Meaning |
 |---|---|---|
@@ -146,3 +155,22 @@ other shell characters.
 | `keep_in_touch_days` | 90 | Suggested cadence when adding a person |
 | `contacts_from_email` | auto | `auto`: people the user emails with become person notes and get `last_contact` refreshed, without asking. `suggest`: refresh existing people, ask before creating. `off`: never. Automated and shared-inbox addresses are always skipped. |
 | `my_emails` | [] | The user's own addresses; never turned into contacts. Every inbox's addresses and sender count too |
+
+## Study (students)
+| Key | Default | Meaning |
+|---|---|---|
+| `study_support` | off | `on` turns on everything below (`sec study …`, the briefing's `study` block, the dashboard's Study tab). Off: none of it runs and no study notes or folders are made. |
+| `school`, `term_name` | "" | Shown on the Study tab; `term_name` becomes the course notes' `term` |
+| `term_start`, `term_end` | "" | YYYY-MM-DD. Bound the exam scan (blank end: 120 days ahead) |
+| `study_plan_lead_days` | 10 | Days before an exam its plan starts (and when it is flagged as needing one) |
+| `study_session_min` | 90 | Length of a learn block |
+| `study_max_sessions_per_day` | 2 | Cap across all courses |
+| `study_preferred_times` | [] | Windows like `19:00-22:00`; blank = work_start to hard_stop |
+| `study_days` | [] | Days study may be booked; blank = work_days |
+| `study_debrief` | true | Book a 30-minute debrief the day before each exam |
+| `exam_patterns` | exam, midterm, final, quiz, test | Whole words (any case) that mark an event as an assessment |
+| `course_pattern` | `\b[A-Z]{2,4}[ -]?\d{3,4}[A-Z]?\b` | Regular expression for course codes in event titles (CS101, COP3530, MATH 2210). Codes are compared ignoring spaces and hyphens |
+| `engram_home` | "" | Reserved for an optional engram install; nothing uses it yet |
+
+School calendars come in through `calendar_feeds`: any LMS that exports an iCalendar link
+(Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) works the same way.
