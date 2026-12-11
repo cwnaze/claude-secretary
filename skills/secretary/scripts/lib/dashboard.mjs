@@ -5,6 +5,7 @@ import path from 'node:path';
 import { findNotes } from './vault.mjs';
 import { readNoteText } from './yaml.mjs';
 import { ACTIONS, permission } from './config.mjs';
+import { inboxes } from './email.mjs';
 import { collectEvents } from './calendar.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
@@ -94,8 +95,9 @@ export function triageBuckets(body, limit = 5) {
     const col = (re, fallback) => { const i = (sec.header || []).findIndex((h) => re.test(h)); return i >= 0 ? i : fallback; };
     const iFrom = col(/sender|from|who/, 0); const iSubj = col(/subject|thread|email/, 1); const iSum = col(/summary|what|note/, 2);
     const iAct = col(/action|next/, -1);
+    const iBox = col(/^(inbox|account|mailbox)$/, -1); // which inbox the thread came from (#38)
     const items = sec.rows.length
-      ? sec.rows.map((r) => ({ from: r[iFrom] || '', subject: r[iSubj] || '', summary: r[iSum] || '', ...(iAct >= 0 && r[iAct] ? { action: r[iAct] } : {}) }))
+      ? sec.rows.map((r) => ({ from: r[iFrom] || '', subject: r[iSubj] || '', summary: r[iSum] || '', ...(iAct >= 0 && r[iAct] ? { action: r[iAct] } : {}), ...(iBox >= 0 && r[iBox] ? { inbox: r[iBox] } : {}) }))
       : sec.items.map((x) => ({ from: '', subject: x, summary: '' }));
     const count = items.length || firstNumber(sec.heading) || firstNumber(sec.text);
     out.push({ name: b[0], count, items: items.slice(0, limit) });
@@ -374,6 +376,7 @@ function bankSync() {
 
 const EMAIL_ACTIONS = new Set(['send_email', 'contact_people']);
 const dateOf = (v) => (v ? String(v).slice(0, 10) : null);
+const EMAIL_SOURCE = /^\s*e-?mail\s*(?:\(([^)]*)\))?\s*:?\s*/i;
 
 // Rows of Log.md for outbound messages on or after `since`, newest first.
 function outboundLog(cfg, since) {
@@ -403,10 +406,11 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   });
 
   const drafts = findNotes(cfg, { type: 'draft', where: { status: 'draft|' } })
-    .map((n) => ({ path: n.path, title: n.title, to: s(n.to), cc: s(n.cc), subject: s(n.subject), channel: s(n.channel) || 'email', in_reply_to: s(n.in_reply_to), created: s(n.created) }))
+    .map((n) => ({ path: n.path, title: n.title, to: s(n.to), cc: s(n.cc), subject: s(n.subject), channel: s(n.channel) || 'email', in_reply_to: s(n.in_reply_to), inbox: s(n.inbox), created: s(n.created) }))
     .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
 
-  // Follow-ups the inbox skill captured from threads (source "email: <subject>").
+  // Follow-ups the inbox skill captured from threads (source "email: <subject>", or
+  // "email (<inbox>): <subject>" with several inboxes).
   const owe = []; const waiting = [];
   for (const f of findNotes(cfg, { type: 'followup' })) {
     if (['done', 'dropped'].includes(String(f.status || 'open'))) continue;
@@ -416,7 +420,8 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
     const item = {
       path: f.path, title: f.title, kind: s(f.kind) || 'todo', status: s(f.status) || 'open', due,
       overdue: !!due && due < today, counterpart: f.counterpart ? plain(f.counterpart) : undefined,
-      thread: plain(src.replace(/^\s*e-?mail\s*:?\s*/i, '')) || undefined, last_nudged: dateOf(f.last_nudged) || undefined,
+      thread: plain(src.replace(EMAIL_SOURCE, '')) || undefined, last_nudged: dateOf(f.last_nudged) || undefined,
+      inbox: s(f.inbox) || EMAIL_SOURCE.exec(src)?.[1]?.trim() || undefined,
     };
     (item.kind === 'waiting_on' ? waiting : owe).push(item);
   }
@@ -428,6 +433,7 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   return {
     today, vault: path.basename(cfg.vault), root: cfg.root, days,
     permissions: { send_email: permission(st, 'send_email'), contact_people: permission(st, 'contact_people') },
+    inboxes: inboxes(st).map((i) => ({ name: i.name, provider: i.provider, addresses: i.addresses })),
     triage, history, drafts,
     followups: { owe, waiting },
     blocked: log.filter((r) => r.status === 'blocked'),

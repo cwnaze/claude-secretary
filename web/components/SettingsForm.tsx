@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Message } from './Message';
-import type { SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
+import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
 import s from './SettingsForm.module.css';
 
 type Option = { value: string; label: string; hint?: string };
@@ -114,6 +114,20 @@ const VAULT: Field[] = [
 const ALL_FIELDS = [...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...TIME, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 LABEL.calendar_feeds = 'Other calendars';
+LABEL.email_inboxes = 'Email inboxes';
+LABEL.email_default_inbox = 'Default inbox';
+
+// One inbox being edited; addresses stay as typed text until saved.
+type InboxDraft = { name: string; provider: string; from: string; addresses: string; server: string; key?: InboxSetting['key'] };
+const PROVIDERS: Option[] = [
+  { value: 'connector', label: 'Connected', hint: 'An email connector set up in Claude, such as Gmail or Outlook.' },
+  { value: 'resend', label: 'Resend', hint: 'Send and receive through Resend with your own domain.' },
+];
+const toDraft = (i: InboxSetting): InboxDraft => ({ ...i, addresses: i.addresses.join(', ') });
+const fromDraft = (i: InboxDraft) => ({
+  name: i.name.trim().toLowerCase(), provider: i.provider, addresses: splitList(i.addresses),
+  from: i.provider === 'connector' ? '' : i.from.trim(), server: i.provider === 'connector' ? i.server.trim() : '',
+});
 
 const splitList = (v: string) => v.split(',').map((x) => x.trim()).filter(Boolean);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -140,6 +154,7 @@ export function SettingsForm() {
   const [keepFeeds, setKeepFeeds] = useState<number[]>([]);
   const [newFeed, setNewFeed] = useState('');
   const [addFeeds, setAddFeeds] = useState<string[]>([]);
+  const [inboxes, setInboxes] = useState<InboxDraft[]>([]);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
 
@@ -148,6 +163,7 @@ export function SettingsForm() {
     setListText(Object.fromEntries(Object.entries(view.values).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, (v as string[]).join(', ')])));
     setKeepFeeds(view.calendar_feeds.map((_, i) => i));
     setAddFeeds([]); setNewFeed('');
+    setInboxes((view.inboxes ?? []).map(toDraft));
   }, []);
 
   const fetchView = useCallback(async () => {
@@ -174,8 +190,10 @@ export function SettingsForm() {
     }
     const allKept = keepFeeds.length === view.calendar_feeds.length;
     if (!allKept || addFeeds.length) out.calendar_feeds = { keep: keepFeeds, add: addFeeds };
+    const nextInboxes = inboxes.map(fromDraft);
+    if (!same(nextInboxes, (view.inboxes ?? []).map((i) => fromDraft(toDraft(i))))) out.email_inboxes = nextInboxes;
     return out;
-  }, [view, draft, listText, keepFeeds, addFeeds]);
+  }, [view, draft, listText, keepFeeds, addFeeds, inboxes]);
   const dirty = Object.keys(changes);
 
   useEffect(() => {
@@ -300,13 +318,53 @@ export function SettingsForm() {
           <Section title="Time tracking" aside="Used to size new blocks">{rows(TIME)}</Section>
 
           <Section title="Connections" aside="Connectors are set up inside Claude, not here">
-            {rows([EMAIL_BACKEND])}
-            {draft.email_backend === 'resend' && (
+            {inboxes.length === 0 ? (
               <>
-                {rows([RESEND_FROM])}
-                <ReadOnly label="API key" hint="Never shown or set on this page. It stays on this computer, outside the vault.">
-                  <code className={s.code}>sec email key set</code>
-                </ReadOnly>
+                {rows([EMAIL_BACKEND])}
+                {draft.email_backend === 'resend' && (
+                  <>
+                    {rows([RESEND_FROM])}
+                    <ReadOnly label="API key" hint="Never shown or set on this page. It stays on this computer, outside the vault.">
+                      <code className={s.code}>sec email key set</code>
+                    </ReadOnly>
+                  </>
+                )}
+                <div className={s.row}>
+                  <div className={s.label}><span>More inboxes</span><small>Triage several inboxes at once, such as Gmail through the connector and a work domain through Resend.</small></div>
+                  <div className={s.control}>
+                    <button type="button" className={s.button} onClick={() => {
+                      const b = String(draft.email_backend);
+                      const first: InboxDraft = { name: 'main', provider: b === 'resend' ? 'resend' : 'connector', from: b === 'resend' ? String(draft.resend_from ?? '') : '', addresses: '', server: '' };
+                      setInboxes([first, { name: '', provider: 'connector', from: '', addresses: '', server: '' }]);
+                    }}>Set up several inboxes</button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className={s.row} data-changed={'email_inboxes' in changes || undefined}>
+                  <div className={s.label}>
+                    <span id="inboxes-l">Email inboxes</span>
+                    <small>Each inbox is triaged and briefed on, and replies go out from the inbox the email came to. API keys are never shown or set here: run the command shown under a Resend inbox on this computer.</small>
+                  </div>
+                  <div className={s.control}>
+                    <ul className={s.inboxes} aria-labelledby="inboxes-l">
+                      {inboxes.map((ib, i) => (
+                        <InboxEditor key={i} ib={ib} n={i}
+                          onChange={(next) => setInboxes((all) => all.map((x, j) => (j === i ? next : x)))}
+                          onRemove={() => setInboxes((all) => all.filter((_, j) => j !== i))} />
+                      ))}
+                    </ul>
+                    <div className={s.inline}>
+                      <button type="button" className={s.button} onClick={() => setInboxes((all) => [...all, { name: '', provider: 'connector', from: '', addresses: '', server: '' }])}>Add inbox</button>
+                    </div>
+                    <FieldErrors errors={fieldErrors.email_inboxes} />
+                  </div>
+                </div>
+                {rows([{
+                  key: 'email_default_inbox', label: 'Default inbox', hint: 'New emails (not replies) go out from this one.', kind: 'choice',
+                  options: inboxes.map((x) => x.name.trim().toLowerCase()).filter(Boolean).map((n) => ({ value: n, label: n })),
+                }])}
               </>
             )}
             {rows(CONNECTIONS)}
@@ -335,6 +393,47 @@ export function SettingsForm() {
         </form>
       </main>
     </>
+  );
+}
+
+function InboxEditor({ ib, n, onChange, onRemove }: { ib: InboxDraft; n: number; onChange: (i: InboxDraft) => void; onRemove: () => void }) {
+  const id = `inbox-${n}`;
+  const set = (k: keyof InboxDraft, v: string) => onChange({ ...ib, [k]: v });
+  const name = ib.name.trim().toLowerCase();
+  return (
+    <li className={s.inboxCard}>
+      <div className={s.inline}>
+        <label className={s.sub} htmlFor={`${id}-name`}>Name</label>
+        <input id={`${id}-name`} className={`${s.input} ${s.inboxName}`} type="text" spellCheck={false} placeholder="work" value={ib.name} onChange={(e) => set('name', e.target.value)} />
+        <button type="button" className={s.link} onClick={onRemove}>Remove</button>
+      </div>
+      {name === 'default' && <p className={s.warn}>&ldquo;default&rdquo; is reserved for the single-inbox setup. Pick another name.</p>}
+      <div className={s.segment} role="radiogroup" aria-label={`Provider for ${name || 'this inbox'}`}>
+        {PROVIDERS.map((o) => (
+          <label key={o.value} className={s.seg}>
+            <input type="radio" name={`${id}-provider`} value={o.value} checked={ib.provider === o.value} onChange={() => set('provider', o.value)} />
+            <span>{o.label}</span>
+          </label>
+        ))}
+      </div>
+      <label className={s.sub} htmlFor={`${id}-addr`}>Its addresses, separated by commas</label>
+      <input id={`${id}-addr`} className={s.input} type="text" spellCheck={false} placeholder="you@example.com" value={ib.addresses} onChange={(e) => set('addresses', e.target.value)} />
+      {ib.provider === 'connector' ? (
+        <>
+          <label className={s.sub} htmlFor={`${id}-server`}>Connector name (optional), such as claude_ai_Gmail</label>
+          <input id={`${id}-server`} className={s.input} type="text" spellCheck={false} value={ib.server} onChange={(e) => set('server', e.target.value)} />
+        </>
+      ) : (
+        <>
+          <label className={s.sub} htmlFor={`${id}-from`}>Send from: an address on a domain verified in Resend</label>
+          <input id={`${id}-from`} className={s.input} type="text" spellCheck={false} placeholder="Your Name <you@your-domain.com>" value={ib.from} onChange={(e) => set('from', e.target.value)} />
+          <p className={s.sub}>
+            {ib.key === 'own' ? 'Uses its own API key on this computer.' : ib.key === 'shared' ? 'Uses the shared Resend API key on this computer.' : ib.key === 'missing' ? 'No API key on this computer yet.' : 'Save, then set its API key.'}
+            {' '}Set one with <code className={s.code}>sec email key set --inbox {name || '<name>'}</code>
+          </p>
+        </>
+      )}
+    </li>
   );
 }
 

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readNoteText, buildNote } from './yaml.mjs';
 import { localTz } from './tz.mjs';
+import { isSecretKey } from './email.mjs';
 
 export const ACTIONS = ['send_email', 'send_invites', 'contact_people', 'manage_calendar'];
 export const LEVELS = ['off', 'ask', 'auto'];
@@ -43,6 +44,8 @@ export function defaultSettings() {
     all_day_is_busy: false,
     email_backend: 'connector',
     resend_from: '',
+    email_inboxes: [],
+    email_default_inbox: '',
     messaging_backend: 'none',
     permission_send_email: 'off',
     permission_send_invites: 'off',
@@ -96,11 +99,16 @@ export const studyOn = (settings) => ['on', 'true', 'yes'].includes(String(setti
 // computer. Each computer that shares a vault sets its own.
 export const MACHINE_ONLY = ['calendar_feeds'];
 // Secrets kept only in the pointer file and never put in the settings object, so
-// `sec config`, briefings and the dashboard can't print them. Read with resendKey() / plaidCreds().
+// `sec config`, briefings and the dashboard can't print them. Read with inboxKeyFor() / plaidCreds().
+// Per-inbox Resend keys are resend_api_key_<inbox> (isSecretKey matches them all).
 export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret'];
+export { isSecretKey };
+export const isMachineSecret = (k) => MACHINE_SECRETS.includes(k) || isSecretKey(k);
 // Every key that lives only in the pointer file: the secrets plus plaid_env (which Plaid
-// environment this computer's keys and linked banks belong to). `sec init` keeps them.
+// environment this computer's keys and linked banks belong to). One test for init, loadConfig
+// and Settings.md rewrites, so Resend inbox keys and Plaid keys are handled the same way.
 export const POINTER_ONLY = [...MACHINE_SECRETS, 'plaid_env'];
+export const isPointerOnly = (k) => POINTER_ONLY.includes(k) || isSecretKey(k);
 
 export function pointerPath() {
   return process.env.SECRETARY_CONFIG || path.join(os.homedir(), '.claude-secretary.json');
@@ -158,8 +166,9 @@ export function loadConfig({ required = true } = {}) {
   // another computer) isn't silently dropped once the pointer has the key.
   for (const k of MACHINE_ONLY) if (ptr[k] !== undefined) settings[k] = mergeLists(ptr[k], vaultData[k]);
   // A secret pasted into Settings.md by hand is never used or echoed; `sec check` flags it.
-  const secretsInVault = MACHINE_SECRETS.filter((k) => settings[k] !== undefined && String(settings[k]).trim());
-  for (const k of POINTER_ONLY) delete settings[k];
+  const pointerOnly = Object.keys(settings).filter(isPointerOnly);
+  const secretsInVault = pointerOnly.filter((k) => isMachineSecret(k) && settings[k] !== null && String(settings[k]).trim());
+  for (const k of pointerOnly) delete settings[k];
   return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr, pointerPath: pointerPath(), machineOnlyInVault: inVault, secretsInVault };
 }
 
@@ -231,6 +240,12 @@ Each outbound action is one of:
   domain with \`sec email list\`. Sending still follows \`permission_send_email\`. The API key
   is never stored in this note: set \`RESEND_API_KEY\` or run \`sec email key set\` on each
   computer (it is kept in \`~/.claude-secretary.json\`).
+- **email_inboxes** — several inboxes instead of one, e.g. \`[personal, work]\`, each
+  with \`inbox_<name>_provider\` (connector or resend), \`inbox_<name>_addresses\`, and
+  \`inbox_<name>_from\` (resend) or \`inbox_<name>_server\` (connector, optional).
+  Triage and briefings cover them all; replies go out from the inbox the email came to;
+  new emails from \`email_default_inbox\`. A per-inbox Resend key is set on each
+  computer with \`sec email key set --inbox <name>\`, never here.
 
 ## Bank sync (Plaid)
 \`sec plaid link\` connects a bank or card through Plaid; \`sec plaid sync\` turns new

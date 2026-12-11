@@ -130,3 +130,11 @@
   .actions { width: 100%; }
   .actions button { flex: 1; }
 }
+
+/* Email inboxes (#38): one card per inbox. */
+.inboxes { display: flex; flex-direction: column; gap: 12px; list-style: none; padding: 0; margin: 0 0 10px; }
+.inboxCard {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px;
+  border: 1px solid var(--rule); border-radius: 8px; background: var(--page-2);
+}
+.inboxName { max-width: 16ch; }
