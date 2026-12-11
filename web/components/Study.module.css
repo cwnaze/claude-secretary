@@ -112,6 +112,10 @@ a.title:hover { text-decoration: underline; }
   padding: 8px 0; border-bottom: 1px solid var(--rule-soft);
 }
 
+/* Grades */
+.grade { white-space: nowrap; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.grade b { font: 600 18px/1 var(--serif); color: var(--ink); margin-right: 4px; }
+
 /* Workload */
 .load { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 13px; }
 .load th, .load td { padding: 6px 8px 6px 0; text-align: left; border-bottom: 1px solid var(--rule-soft); }

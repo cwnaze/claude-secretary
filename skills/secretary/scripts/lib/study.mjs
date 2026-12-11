@@ -13,6 +13,7 @@ import { parseCalendar, parseDateProp, freeSlots } from './ics.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal, partsInTz, zonedToUtc } from './tz.mjs';
 import { fmtEvents } from './views.mjs';
 import { deadlineOf } from './dashboard.mjs';
+import { gradesSummary, gradeAlerts } from './grades.mjs';
 
 export const PHASES = ['learn', 'reps', 'exam', 'debrief'];
 export const PHASE_LABEL = { learn: 'Learn', reps: 'Review', exam: 'Practice exam', debrief: 'Debrief' };
@@ -705,6 +706,7 @@ export async function studyData(cfg, { now = Date.now() } = {}) {
     assignments,
     courses: courseRows,
     workload: [...workload.values()].sort((a, b) => a.course.localeCompare(b.course)),
+    grades: gradesSummary(cfg),
     engram: null, // optional integration, not built yet; the UI hides reviews and scores when null
     warnings: cal.warnings,
   };
@@ -719,6 +721,7 @@ export function briefingBlock(d) {
     needs_units: d.needs_units,
     assignments_due: d.assignments.filter((a) => a.due.slice(0, 10) <= addDays(d.today, 7)).map(({ course, title, due, overdue }) => ({ course, title, due, overdue })),
     missed_sessions: d.missed_sessions,
+    grade_alerts: gradeAlerts(d.grades || []),
   };
 }
 

@@ -23,6 +23,17 @@ export interface Course {
   instructor?: string; vault_hub?: string; next_assessment?: { title: string; date: string; days: number };
 }
 export interface Workload { course: string; this_week: number; next_week: number }
+export interface Needed { needed: number | null; reachable: boolean; secured: boolean }
+export interface Grade {
+  course: string; path?: string; mode: 'weighted' | 'points' | 'none'; current: number | null; letter: string | null;
+  counted_weight: number; remaining_weight: number;
+  range?: { min: number; max: number; min_letter: string; max_letter: string };
+  next_letter?: Needed & { letter: string; min: number };
+  keep_letter?: Needed & { letter: string; min: number };
+  goal?: Needed & { target: string; pct: number };
+  categories: { name: string; weight: number; average: number | null; graded: number; remaining: number }[];
+  unknown_weight: number; assumptions: number;
+}
 
 export type StudyData =
   | { enabled: false; today: string }
@@ -34,6 +45,7 @@ export type StudyData =
     sessions_today: (Session & { course: string; plan: string; plan_path: string })[];
     exams: Exam[]; needs_units: string[]; plans: Plan[]; missed_sessions: number;
     week: WeekItem[]; assignments: Assignment[]; courses: Course[]; workload: Workload[];
+    grades?: Grade[];
     engram: null | { reviews_due?: number };
     warnings: string[];
   };

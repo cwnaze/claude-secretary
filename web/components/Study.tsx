@@ -6,7 +6,7 @@ import { Message } from './Message';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { addDays, clockAmPm, minutesOf, relativeDay, shortDate } from '@/lib/time';
-import type { Assignment, Course, Exam, Meeting, Plan, Session, StudyData, WeekItem, Workload } from '@/lib/study';
+import type { Assignment, Course, Exam, Grade, Meeting, Needed, Plan, Session, StudyData, WeekItem, Workload } from '@/lib/study';
 import s from './Study.module.css';
 
 type On = Extract<StudyData, { enabled: true }>;
@@ -164,6 +164,35 @@ function Courses({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
   );
 }
 
+const pct = (n: number) => `${Math.round(n * 10) / 10}%`;
+// "Needs 89.5% on the rest for A-", "A- is secured", "A- is out of reach".
+function need(n: Needed, label: string) {
+  if (n.secured) return `${label} is secured`;
+  if (!n.reachable || n.needed === null) return n.needed === null ? `${label} is out of reach` : `${label} needs ${pct(n.needed)} on the rest (extra credit only)`;
+  return `${label} needs ${pct(n.needed)} on the rest`;
+}
+
+function Grades({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
+  const rows = (d.grades ?? []).filter((g) => g.current !== null);
+  if (!rows.length) return <p className={s.empty}>No grades recorded yet. Tell Claude a score (&ldquo;I got 41/50 on the CS101 midterm&rdquo;), or run <code>sec study grade &quot;CS101 Midterm&quot; 41/50</code>.</p>;
+  return (
+    <ul>
+      {rows.map((g: Grade) => (
+        <li key={g.course} className={s.row} data-c={colorOf(g.course)}>
+          <div>
+            {g.path ? <a href={obsidian(d.vault, g.path)} className={s.title}>{g.course}</a> : <b className={s.title}>{g.course}</b>}
+            <span className={s.sub}>{pct(g.counted_weight)} of the grade counted{g.remaining_weight > 0 ? `, ${pct(g.remaining_weight)} to go` : ''}</span>
+            {g.next_letter && <span className={s.sub}>{need(g.next_letter, g.next_letter.letter)}</span>}
+            {g.goal && !(g.next_letter && g.next_letter.letter === g.goal.target) && <span className={g.goal.reachable ? s.sub : s.amber}>Goal: {need(g.goal, g.goal.target)}</span>}
+            {g.unknown_weight > 0 && <span className={s.amber}>{g.unknown_weight} {g.unknown_weight === 1 ? 'score has' : 'scores have'} no known weight (<code>sec study grades {g.course}</code>)</span>}
+          </div>
+          <span className={s.grade}><b>{g.letter}</b> {pct(g.current as number)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Workloads({ rows, max }: { rows: Workload[]; max: number }) {
   if (!rows.length) return <p className={s.empty}>No study time booked this week or next.</p>;
   return (
@@ -261,6 +290,11 @@ function StudyPage({ d }: { d: On }) {
           <section aria-labelledby="courses-h">
             <h2 id="courses-h" className={s.h2}>Courses</h2>
             <Courses d={d} colorOf={colorOf} />
+          </section>
+
+          <section aria-labelledby="grades-h">
+            <h2 id="grades-h" className={s.h2}>Grades <small>standing so far</small></h2>
+            <Grades d={d} colorOf={colorOf} />
           </section>
 
           <section aria-labelledby="load-h">
