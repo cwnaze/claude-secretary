@@ -77,7 +77,12 @@ otherwise. Keep it to as few rounds as possible:
    their own. Ask whether they want them, and at what times / on which days
    (defaults 07:30 and 18:00, Mon–Fri). `--set briefing_morning=` (blank)
    turns one off.
-10. **Are you a student?** If no, leave `study_support` off and skip this. If yes:
+10. **Time tracking** — on by default: the dashboard shows Start and Finish on
+   the block they're in, and Claude learns how long each kind of task really
+   takes to size new blocks. Mention it in one line; ask only if they want it
+   off (`time_tracking=false`) or want tasks grouped by course code or #tag
+   instead of title (`time_group_by=code|tag|prefix`).
+11. **Are you a student?** If no, leave `study_support` off and skip this. If yes:
     `study_support=on`, the school and term name (optional), term dates
     (`term_start`, `term_end`, YYYY-MM-DD), and their school's calendar link: any
     LMS (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) can export an

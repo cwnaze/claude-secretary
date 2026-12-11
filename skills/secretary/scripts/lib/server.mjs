@@ -1,8 +1,9 @@
-// Local web dashboard: serves the prebuilt static UI and a JSON API that only reads,
-// except POST /api/settings, which patches Settings.md (and the feeds in ~/.claude-secretary.json) and nothing else.
+// Local web dashboard: serves the prebuilt static UI and a JSON API that only reads, with two writes:
+// POST /api/settings patches Settings.md (and the feeds in ~/.claude-secretary.json) and nothing else;
+// POST /api/timelog appends one start/finish row for a block on today's calendar to that day's Time log note.
 // Binds to 127.0.0.1 only and rejects requests whose Host is not localhost,
 // so other machines (and DNS-rebinding pages) can't read the vault through it.
-// The one write also needs a localhost Origin and a JSON body, so other sites can't post to it.
+// Both writes also need a localhost Origin and a JSON body, so other sites can't post to them.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -11,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, studyOn } from './config.mjs';
 import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs';
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
+import { dashboardTime, TimeError } from './timelog.mjs';
 import { studyData } from './study.mjs';
 
 export const DEFAULT_PORT = 7410;
@@ -51,15 +53,20 @@ export function isSameSiteWrite(headers) {
 }
 
 const MAX_BODY = 64 * 1024;
-function readJson(req) {
+const MAX_TIMELOG_BODY = 2 * 1024;
+function readJson(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
-    let size = 0; const chunks = [];
+    let size = 0; let over = false; const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) { reject(new SettingsError(413, 'too_large', 'Request body too large')); req.destroy(); return; }
+      // Too big: stop keeping it, but let a modest excess drain so the client still reads the 413
+      // (sent with Connection: close). Far too big: drop the connection.
+      if (over) { if (size > 16 * max) req.destroy(); return; }
+      if (size > max) { over = true; chunks.length = 0; reject(new SettingsError(413, 'too_large', 'Request body too large')); return; }
       chunks.push(c);
     });
     req.on('end', () => {
+      if (over) return;
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(new SettingsError(400, 'bad_json', 'Body must be JSON')); }
     });
     req.on('error', reject);
@@ -80,13 +87,27 @@ export function resolveStatic(uiDir, urlPath) {
   return null;
 }
 
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } = {}) {
+const WRITES = ['/api/settings', '/api/timelog'];
+
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now() } = {}) {
   return http.createServer(async (req, res) => {
     try {
       if (!isLocalHost(req.headers.host)) return send(res, 403, 'Forbidden');
       const url = new URL(req.url, 'http://localhost');
-      const writable = url.pathname === '/api/settings';
-      if (req.method === 'POST' && writable) {
+      const writable = WRITES.includes(url.pathname);
+      if (req.method === 'POST' && url.pathname === '/api/timelog') {
+        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Times can only be logged from the dashboard page.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        try {
+          return json(res, 200, await dashboardTime(cfg, await readJson(req, MAX_TIMELOG_BODY), clock()));
+        } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          if (e instanceof TimeError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
+          throw e;
+        }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/settings') {
         if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });
         let cfg;
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
@@ -94,11 +115,12 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
           const result = saveSettings(cfg, await readJson(req));
           return json(res, 200, { ...result, settings: settingsView(getConfig()) });
         } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
           if (e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message, errors: e.errors });
           throw e;
         }
       }
-      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', undefined, { Allow: writable ? 'GET, HEAD, POST' : 'GET, HEAD' });
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', undefined, { Allow: url.pathname === '/api/timelog' ? 'POST' : writable ? 'GET, HEAD, POST' : 'GET, HEAD' });
 
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname === '/api/home') {
@@ -106,7 +128,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           const date = url.searchParams.get('date');
           if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, 400, { error: 'bad_date', message: 'date must be YYYY-MM-DD' });
-          return json(res, 200, await homeData(cfg, { date }));
+          return json(res, 200, await homeData(cfg, { date, now: clock() }));
         }
         if (url.pathname === '/api/contacts') {
           let cfg;

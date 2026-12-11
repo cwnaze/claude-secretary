@@ -16,6 +16,7 @@ import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
+import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, briefingJobs, scheduler, findClaude } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
 import { requireStudy, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
@@ -45,6 +46,13 @@ Views
   expenses summary [--month YYYY-MM]
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
                                  --recap adds what got done that day (log, completed follow-ups, new notes)
+Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
+  time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
+                                 Log a start; --event fills the task and planned length from today's calendar
+  time finish ["<task>"] [--event UID] [--at T]   Log a finish (no task: the only/latest open one)
+  time status                     Open starts and today's finished blocks
+  time stats [--days N]           Per kind of task: typical actual vs planned length
+  time estimate "<task>" [--duration MIN]   Suggested length for a new block (never edits the calendar)
 Automatic briefings (briefing_morning / briefing_evening / briefing_days in Settings)
   schedule [show]                 What Settings asks for and what is installed
   schedule install [--claude PATH] [--dry-run]   (Re)install the jobs (launchd on macOS, crontab on Linux)
@@ -64,7 +72,7 @@ Dashboard
   ui [--port ${DEFAULT_PORT}] [--open]      Serve the read-only web dashboard on localhost
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
   ics list [--from today] [--to +7d] [--no-feeds]
-  ics free --duration MIN [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
+  ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
   ics show <uid>
   ics add --summary S (--start T --end T | --start T --duration MIN | --all-day --date D [--end-date D])
           [--location L] [--description D] [--confirmed] [--publish]
@@ -338,7 +346,39 @@ async function main() {
     case 'ics': return icsCommand(cfg, sub, rest, flags);
     case 'study': return studyCommand(cfg, sub, rest, flags);
 
+    case 'time': return timeCommand(cfg, sub, rest, flags);
+
     default: throw new Error(`Unknown command "${cmd}". Run \`sec help\`.`);
+  }
+}
+
+// ---------- time tracking ----------
+async function timeCommand(cfg, sub, rest, flags) {
+  const tz = cfg.settings.timezone;
+  const str = (v) => (v === undefined || v === true ? '' : String(v));
+  const task = rest.join(' ') || str(flags.summary);
+  switch (sub) {
+    case 'start':
+    case 'finish': {
+      const at = flags.at ? parseWhen(String(flags.at), tz) : Date.now();
+      if (at > Date.now() + 60000) throw new Error('--at cannot be in the future');
+      let rec = { summary: task, uid: str(flags.event), kind: str(flags.kind), planned_min: flags.planned ? Number(flags.planned) : null };
+      if (sub === 'start' && rec.uid) {
+        const ev = await findBlock(cfg, { uid: rec.uid }, at);
+        if (!ev) throw new Error(`No timed event with UID ${rec.uid} around ${formatLocal(at, tz)}. Check \`sec ics list\`.`);
+        rec = { ...rec, summary: rec.summary || ev.summary || 'Untitled', block: ev.start, planned_min: rec.planned_min || plannedMin(ev, tz) };
+      }
+      if (rec.planned_min !== null && !(rec.planned_min > 0)) throw new Error('--planned must be minutes above 0');
+      out(recordTime(cfg, { action: sub, ...rec, at }));
+      return;
+    }
+    case 'status': case undefined: out(timeStatus(cfg)); return;
+    case 'stats': out(timeStats(cfg, { days: Number(flags.days || 0) })); return;
+    case 'estimate': {
+      if (!task) throw new Error('Usage: time estimate "<task>" [--duration MIN]');
+      out(timeEstimate(cfg, task, { duration: flags.duration ? Number(flags.duration) : null })); return;
+    }
+    default: throw new Error('Usage: time start|finish|status|stats|estimate');
   }
 }
 
@@ -360,14 +400,17 @@ async function icsCommand(cfg, sub, rest, flags) {
         const extra = JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8'));
         busy = busy.concat(extra.map((b) => ({ start: parseWhen(b.start, tz), end: parseWhen(b.end, tz) })));
       }
+      // --for "<task>": size the slot from how long that kind of task really takes (sec time estimate).
+      const estimate = flags.for && flags.for !== true ? timeEstimate(cfg, String(flags.for), { duration: flags.duration ? Number(flags.duration) : null }) : undefined;
+      const durationMin = estimate ? estimate.suggested_min : Number(flags.duration || s.default_meeting_min);
       const slots = freeSlots({
         busy, fromMs: from, toMs: to, tz,
         workDays: flags['include-weekends'] ? ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] : s.work_days,
         workStart: s.work_start, workEnd: flags['after-hours'] ? s.hard_stop : (s.work_end > s.hard_stop ? s.hard_stop : s.work_end),
-        durationMin: Number(flags.duration || s.default_meeting_min),
+        durationMin,
         bufferMin: Number(flags.buffer ?? s.meeting_buffer_min), limit: Number(flags.limit || 20),
       });
-      out({ timezone: tz, duration_min: Number(flags.duration || s.default_meeting_min), slots: slots.map((x) => ({ start: formatLocal(x.start, tz), end: formatLocal(x.end, tz) })), warnings: r.warnings });
+      out({ timezone: tz, duration_min: durationMin, estimate, slots: slots.map((x) => ({ start: formatLocal(x.start, tz), end: formatLocal(x.end, tz) })), warnings: r.warnings });
       return;
     }
     case 'show': {

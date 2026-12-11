@@ -17,6 +17,7 @@ export const TYPE_FOLDERS = {
   expense: 'Expenses', // + /YYYY-MM
   invoice: 'Expenses/Invoices',
   budget: 'Expenses',
+  timelog: 'Time log',
   note: 'Notes',
   course: 'Study/Courses',
   assessment: 'Study/Assessments',

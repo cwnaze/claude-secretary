@@ -1,4 +1,7 @@
-import type { CalEvent, HomeData } from '@/lib/types';
+'use client';
+
+import { useState } from 'react';
+import type { CalEvent, HomeData, TimeSession } from '@/lib/types';
 import { clockAmPm, dayTitle, hourLabel, isoWeek, minutesOf, range } from '@/lib/time';
 import s from './DayPage.module.css';
 
@@ -38,10 +41,18 @@ function longestFree(placed: Placed[], from: number, to: number): { start: numbe
 
 const duration = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} m` : ''}` : `${m} m`);
 
-export function DayPage({ data, today, nowMin, onStep, onToday, onOpen }: {
+export type TrackAction = 'start' | 'finish';
+
+// A time-log session belongs to this block: same event (UID, else title) and, when recorded, the same start.
+const sameBlock = (e: CalEvent, x: TimeSession) => (e.uid ? x.uid === e.uid : x.summary === (e.summary || 'Untitled')) && (!x.block || x.block === e.start);
+
+export function DayPage({ data, today, nowMin, onStep, onToday, onOpen, onTrack }: {
   data: HomeData; today: string; nowMin: number;
   onStep: (days: number) => void; onToday: () => void; onOpen: (e: CalEvent) => void;
+  onTrack: (e: CalEvent, action: TrackAction) => Promise<void>;
 }) {
+  const [pending, setPending] = useState<string | null>(null);
+  const [trackError, setTrackError] = useState<string | null>(null);
   const isToday = data.date === today;
   const isPast = data.date < today;
   const deadlines = data.events.filter((e) => e.deadline && e.due).sort((a, b) => a.due!.localeCompare(b.due!) || (a.summary || '').localeCompare(b.summary || ''));
@@ -58,6 +69,22 @@ export function DayPage({ data, today, nowMin, onStep, onToday, onOpen }: {
   const gone = (end: number) => isPast || (isToday && end <= nowMin);
   const count = data.events.length - deadlines.length;
   const dueGone = (e: CalEvent) => isPast || (isToday && e.due!.slice(0, 10) === today && minutesOf(e.due!) <= nowMin);
+  const timelog = data.timelog;
+  // Start shows on a block from 15 minutes before it until it ends; Finish on any block started and not finished.
+  const trackFor = (e: CalEvent, start: number, end: number) => {
+    if (!isToday || !timelog?.enabled || e.status === 'CANCELLED') return null;
+    const open = timelog.open.find((o) => sameBlock(e, o));
+    if (open) return { action: 'finish' as const, open };
+    const done = [...timelog.done].reverse().find((d) => sameBlock(e, d));
+    if (done) return { done };
+    if (nowMin >= start - 15 && nowMin < end) return { action: 'start' as const };
+    return null;
+  };
+  const track = async (e: CalEvent, action: TrackAction, key: string) => {
+    setPending(key); setTrackError(null);
+    try { await onTrack(e, action); } catch (err) { setTrackError(err instanceof Error ? err.message : 'The time was not logged.'); }
+    finally { setPending(null); }
+  };
   const marks = deadlines.filter((e) => e.due!.slice(0, 10) === data.date && !e.allDay && minutesOf(e.due!) >= h0 * 60 && minutesOf(e.due!) < h1 * 60);
 
   return (
@@ -79,6 +106,7 @@ export function DayPage({ data, today, nowMin, onStep, onToday, onOpen }: {
       {data.calendar_backend === 'connector' && (
         <p className={s.notice}>Your main calendar is a connector, so only your read-only feeds show here. Ask Claude for the full day.</p>
       )}
+      {trackError && <p className={s.notice} role="alert">{trackError}</p>}
       {data.calendar_warnings.length > 0 && (
         <ul className={s.notice}>{data.calendar_warnings.map((w) => <li key={w}>{w}</li>)}</ul>
       )}
@@ -117,11 +145,16 @@ export function DayPage({ data, today, nowMin, onStep, onToday, onOpen }: {
         <ol className={s.events} aria-label="Timed events">
           {placed.map(({ e, start, end, lane, lanes }, i) => {
             const short = end - start < 55;
+            const key = e.uid ? `${e.uid}-${e.start}` : String(i);
+            const t = trackFor(e, start, end);
+            const usually = !gone(end) && !t?.done && e.typical_min && Math.abs(e.typical_min - (end - start)) >= 10 ? e.typical_min : null;
             return (
               <li
-                key={e.uid ? `${e.uid}-${e.start}` : i}
+                key={key}
                 className={s.ev}
-                data-past={gone(end) || undefined}
+                data-track={t?.action || undefined}
+                data-running={t?.open ? true : undefined}
+                data-past={gone(end) && !t?.open ? true : undefined}
                 data-free-time={!e.busy || undefined}
                 data-cancelled={e.status === 'CANCELLED' || undefined}
                 data-short={short || undefined}
@@ -129,8 +162,24 @@ export function DayPage({ data, today, nowMin, onStep, onToday, onOpen }: {
               >
                 <button type="button" onClick={() => onOpen(e)} aria-haspopup="dialog">
                   <b>{e.summary || 'Untitled'}</b>
-                  <small>{range(start, end)}<span className={s.loc}>{e.location && ` · ${e.location}`}{e.source && e.source !== 'main' && ' · feed'}</span></small>
+                  <small>
+                    {t?.open ? `Started ${clockAmPm(minutesOf(t.open.start))} · ${duration(Math.max(0, t.open.elapsed_min))} so far`
+                      : t?.done ? `${range(start, end)} · done in ${duration(t.done.actual_min)}`
+                      : range(start, end)}
+                    {usually && <span className={s.usually}> · usually {duration(usually)}</span>}
+                    <span className={s.loc}>{e.location && ` · ${e.location}`}{e.source && e.source !== 'main' && ' · feed'}</span>
+                  </small>
                 </button>
+                {t?.action && (
+                  <button
+                    type="button" className={s.track} data-action={t.action}
+                    disabled={pending === key} aria-busy={pending === key || undefined}
+                    aria-label={`${t.action === 'start' ? 'Start' : 'Finish'} ${e.summary || 'Untitled'}`}
+                    onClick={() => track(e, t.action, key)}
+                  >
+                    {t.action === 'start' ? 'Start' : 'Finish'}
+                  </button>
+                )}
               </li>
             );
           })}

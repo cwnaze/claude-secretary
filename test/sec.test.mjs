@@ -949,3 +949,170 @@ test('feeds: kept in the pointer file, never in the synced Settings.md (#28)', (
   assert.deepEqual(JSON.parse(fs.readFileSync(pointer, 'utf8')).calendar_feeds, [added]);
   assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('added-by-hand'));
 });
+
+test('time: kinds group blocks by title, prefix, course code or tag', async () => {
+  const { kindOf } = await import('../skills/secretary/scripts/lib/timelog.mjs');
+  assert.equal(kindOf('Homework 4'), 'homework');
+  assert.equal(kindOf('Homework #5 (2026-11-10)'), 'homework');
+  assert.equal(kindOf('Lecture 12: Entropy', 'summary'), 'lecture entropy');
+  assert.equal(kindOf('Lecture 12: Entropy', 'prefix'), 'lecture');
+  assert.equal(kindOf('Write report - draft 2', 'prefix'), 'write report');
+  assert.equal(kindOf('PHY2048 exam review', 'code'), 'PHY2048');
+  assert.equal(kindOf('EEL 3701 Lecture', 'code'), 'EEL3701');
+  assert.equal(kindOf('Gym', 'code'), 'gym', 'falls back to the title');
+  assert.equal(kindOf('Write #Thesis chapter', 'tag'), 'thesis');
+  assert.equal(kindOf('[deep] Reading', 'tag'), 'deep');
+  assert.equal(kindOf('42'), '42');
+});
+
+test('CLI time: start, finish, status, stats and estimates from the time log (#15)', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'time_min_samples=2', '--set', 'calendar_backend=connector').code, 0);
+  assert.equal(run('init', '--non-interactive', '--set', 'time_group_by=week').code, 1, 'time_group_by is validated');
+  assert.equal(run('init', '--non-interactive', '--set', 'time_min_samples=0').code, 1);
+  assert.equal(run('config').json.settings.time_tracking, true);
+
+  assert.equal(run('time', 'finish').code, 1, 'nothing to finish');
+  let r = run('time', 'start', 'Homework 3', '--planned', '60', '--at', '-5h');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.kind, 'homework');
+  assert.match(r.json.note, /Time log \d{4}-\d{2}-\d{2}\.md$/);
+  assert.equal(run('time', 'start', 'homework 3').code, 1, 'already started');
+  assert.equal(run('time', 'status').json.open.length, 1);
+  assert.equal(run('time', 'finish', 'Homework 3', '--at', '-3h').json.action, 'finish');
+  run('time', 'start', 'Homework 4 | part 2', '--planned', '30', '--at', '-150m');
+  assert.equal(run('time', 'finish', '--at', '-90m').json.summary, 'Homework 4 | part 2', 'no task: finishes the open one');
+  assert.equal(run('time', 'start', 'Gym', '--at', '+2h').code, 1, '--at cannot be in the future');
+
+  const st = run('time', 'stats').json;
+  assert.equal(st.group_by, 'summary');
+  const hw = st.kinds.find((k) => k.kind === 'homework part');
+  assert.ok(hw, JSON.stringify(st.kinds));
+  const hw3 = st.kinds.find((k) => k.kind === 'homework');
+  assert.deepEqual([hw3.sessions, hw3.median_actual_min, hw3.ratio], [1, 120, 2]);
+
+  run('time', 'start', 'Homework 5', '--planned', '40', '--at', '-80m');
+  run('time', 'finish', '--at', '-1m');
+  const est = run('time', 'estimate', 'Homework 9', '--duration', '45').json;
+  assert.deepEqual([est.enough_data, est.basis, est.suggested_min], [true, 'ratio', 90]);
+  assert.equal(run('time', 'estimate', 'Homework 9').json.suggested_min, 100, 'no plan: the typical length');
+  const none = run('time', 'estimate', 'Lab report', '--duration', '50').json;
+  assert.deepEqual([none.enough_data, none.basis, none.suggested_min], [false, 'default', 50]);
+  const free = run('ics', 'free', '--for', 'Homework 1', '--duration', '30', '--from', 'tomorrow', '--to', '+3d', '--include-weekends');
+  assert.equal(free.code, 0, free.err);
+  assert.equal(free.json.duration_min, 60);
+  assert.equal(free.json.estimate.kind, 'homework');
+
+  // The log is a readable table in one note per day; a pipe in a title doesn't break it.
+  const dir = path.join(home, 'V', 'Secretary', 'Time log');
+  const text = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+  assert.equal(readNoteText(text).data.type, 'timelog');
+  assert.match(text, /\| start \| Homework 4 \\\| part 2 \|/);
+
+  assert.equal(run('init', '--non-interactive', '--set', 'time_tracking=false').code, 0);
+  assert.equal(run('time', 'start', 'Homework 6').code, 1);
+  assert.equal(run('time', 'estimate', 'Homework 6', '--duration', '45').json.suggested_min, 45, 'tracking off: plan unchanged');
+});
+
+test('dashboard timelog: Start/Finish for a block on today\'s calendar, same-site JSON only (#15)', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${path.join(home, 'cal.ics')}`, '--set', 'time_min_samples=1').code, 0);
+  fs.writeFileSync(path.join(home, 'cal.ics'), ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:focus-1', 'DTSTART;TZID=America/New_York:20261110T140000', 'DTEND;TZID=America/New_York:20261110T153000', 'SUMMARY:Focus: thesis', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:later-1', 'DTSTART;TZID=America/New_York:20261110T170000', 'DTEND;TZID=America/New_York:20261110T180000', 'SUMMARY:Later', 'END:VEVENT',
+    'BEGIN:VEVENT', 'DTSTART;TZID=America/New_York:20261110T140000', 'DTEND;TZID=America/New_York:20261110T150000', 'SUMMARY:No uid', 'END:VEVENT',
+    'END:VCALENDAR', ''].join('\r\n'));
+  let now = zonedToUtc(2026, 11, 10, 14, 10, 0, NY);
+  const getConfig = () => withHome(home, loadConfig);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig, clock: () => now });
+  const port = await listen(server, 0);
+  const base = `http://127.0.0.1:${port}/api/timelog`;
+  const post = (body, headers = {}) => fetch(base, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}`, ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  const start = { action: 'start', uid: 'focus-1', start: '2026-11-10T14:00' };
+  try {
+    // the same protections as /api/settings
+    assert.equal((await post(start, { origin: 'https://evil.example' })).status, 403);
+    assert.equal((await fetch(base, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(start) })).status, 403);
+    assert.equal((await post(start, { 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal((await post('action=start', { 'content-type': 'text/plain' })).status, 403);
+    assert.equal((await post('{nope')).status, 400);
+    assert.equal((await post({ ...start, summary: 'x'.repeat(3000) })).status, 413);
+    assert.equal((await fetch(base)).status, 404);
+    // strict body
+    for (const body of [{ ...start, at: '2026-11-10T09:00' }, { ...start, action: 'pause' }, { ...start, start: '2pm' }, { ...start, uid: 'a\nb' }, [start], { action: 'start', start: '2026-11-10T14:00' }]) {
+      assert.equal((await post(body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await post({ ...start, uid: 'nope' })).status, 404);
+    assert.equal((await post({ action: 'start', uid: 'later-1', start: '2026-11-10T17:00' })).status, 409, 'not on yet');
+    assert.equal((await post({ ...start, action: 'finish' })).status, 409, 'not started');
+
+    const ok = await post(start);
+    assert.equal(ok.status, 200);
+    const okBody = await ok.json();
+    assert.deepEqual([okBody.recorded.when, okBody.recorded.summary, okBody.recorded.planned_min], ['2026-11-10T14:10', 'Focus: thesis', 90]);
+    assert.equal(okBody.timelog.open[0].uid, 'focus-1');
+    assert.equal((await post(start)).status, 409, 'already started');
+    assert.equal((await post({ action: 'start', summary: 'No uid', start: '2026-11-10T14:00' })).status, 200, 'events without a UID go by title');
+
+    now = zonedToUtc(2026, 11, 10, 15, 50, 0, NY); // ran over: Finish still works after the block ends
+    let day = await (await fetch(`http://127.0.0.1:${port}/api/home`)).json();
+    assert.equal(day.timelog.open.find((o) => o.uid === 'focus-1').elapsed_min, 100);
+    const fin = await (await post({ ...start, action: 'finish' })).json();
+    assert.equal(fin.timelog.done[0].actual_min, 100);
+    day = await (await fetch(`http://127.0.0.1:${port}/api/home`)).json();
+    assert.equal(day.timelog.enabled, true);
+    assert.equal(day.timelog.done.length, 1);
+    assert.equal(day.events.find((e) => e.uid === 'focus-1').typical_min, 100, 'blocks show how long they usually take');
+
+    const text = fs.readFileSync(path.join(home, 'V', 'Secretary', 'Time log', 'Time log 2026-11-10.md'), 'utf8');
+    assert.equal(text.match(/^\| 2026-11-10T/mg).length, 3);
+
+    assert.equal(run('init', '--non-interactive', '--set', 'time_tracking=false').code, 0);
+    assert.equal((await post({ action: 'finish', summary: 'No uid', start: '2026-11-10T14:00' })).status, 403);
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/home`)).json()).timelog.enabled, false);
+  } finally { server.close(); }
+});
+
+test('time: Finish pairs by UID after a rename, and backslashes round-trip (#40 review)', async () => {
+  const { home, run } = sandbox();
+  const cal = path.join(home, 'cal.ics');
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${cal}`, '--set', 'time_min_samples=2').code, 0);
+  assert.equal(run('init', '--non-interactive', '--set', 'time_min_samples=21').code, 1, 'capped at the 20-session window');
+  const ics = (title) => fs.writeFileSync(cal, ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:ren-1', 'DTSTART;TZID=America/New_York:20261110T140000', 'DTEND;TZID=America/New_York:20261110T150000', `SUMMARY:${title}`, 'END:VEVENT',
+    'END:VCALENDAR', ''].join('\r\n'));
+  ics('Essay draft');
+  let now = zonedToUtc(2026, 11, 10, 14, 5, 0, NY);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => withHome(home, loadConfig), clock: () => now });
+  const port = await listen(server, 0);
+  const post = (body) => fetch(`http://127.0.0.1:${port}/api/timelog`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify(body) });
+  const ev = { uid: 'ren-1', start: '2026-11-10T14:00' };
+  try {
+    assert.equal((await post({ action: 'start', ...ev })).status, 200);
+    ics('Essay draft (renamed)');
+    assert.equal((await post({ action: 'start', ...ev })).status, 409, 'still running under its new title');
+    now = zonedToUtc(2026, 11, 10, 14, 50, 0, NY);
+    const fin = await post({ action: 'finish', ...ev });
+    assert.equal(fin.status, 200, 'a renamed event still finishes');
+    assert.equal((await fin.json()).timelog.done[0].actual_min, 45);
+  } finally { server.close(); }
+
+  // A title with backslashes and pipes is stored reversibly and pairs.
+  const title = 'Notes C:\\work\\x | part\\|2';
+  assert.equal(run('time', 'start', title, '--planned', '30', '--at', '-2h').code, 0);
+  const fin = run('time', 'finish', title, '--at', '-1h');
+  assert.equal(fin.code, 0, fin.err);
+  assert.equal(fin.json.summary, title);
+  assert.ok(run('time', 'status').json.today.some((d) => d.summary === title && d.actual_min === 60));
+});
+
+test('time: ratio estimates need time_min_samples planned sessions', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'time_min_samples=2', '--set', 'calendar_backend=connector').code, 0);
+  run('time', 'start', 'Reading 1', '--planned', '30', '--at', '-5h'); run('time', 'finish', '--at', '-4h');
+  run('time', 'start', 'Reading 2', '--at', '-3h'); run('time', 'finish', '--at', '-150m');
+  const est = run('time', 'estimate', 'Reading 3', '--duration', '30').json;
+  assert.equal(est.enough_data, true);
+  assert.equal(est.basis, 'median', 'one planned session is not enough for a ratio');
+  assert.equal(est.suggested_min, 45);
+});

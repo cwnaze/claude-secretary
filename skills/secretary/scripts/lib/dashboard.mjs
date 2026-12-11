@@ -1,4 +1,4 @@
-// Data for the web dashboard. Read-only: nothing here writes to the vault.
+// Data for the web dashboard. Read-only: nothing here writes to the vault (the time-log write is in timelog.mjs).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import { readNoteText } from './yaml.mjs';
 import { ACTIONS, permission } from './config.mjs';
 import { collectEvents } from './calendar.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
+import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday } from './views.mjs';
 
 // First prose paragraph of a note body: skips headings, callouts, lists and embeds.
@@ -170,6 +171,7 @@ function eventNotes(cfg) {
 // Passing the setting through is what stops step 1 being silently skipped here.
 function dayEvents(cfg, raw, tz) {
   const notesFor = eventNotes(cfg);
+  const typicalFor = typicalLengths(cfg);
   return fmtEvents(raw, tz, cfg.settings.all_day_is_busy).map((f, i) => {
     const due = deadlineOf(f);
     return {
@@ -178,11 +180,26 @@ function dayEvents(cfg, raw, tz) {
       ...eventLinks(raw[i]),
       description: cleanDescription(raw[i].description),
       ...notesFor(f),
+      ...(!f.allDay && !due ? typicalFor(f.summary) : {}),
     };
   });
 }
 
 const s = (v) => (v === null || v === undefined ? undefined : String(v));
+
+// How long blocks like this one usually take, once there are time_min_samples finished ones.
+function typicalLengths(cfg) {
+  const st = cfg.settings;
+  if (!st.time_tracking) return () => ({});
+  let kinds = [];
+  try { kinds = timeStats(cfg).kinds; } catch { /* unreadable log: no estimates */ }
+  const min = Math.max(1, Number(st.time_min_samples) || 1);
+  const by = new Map(kinds.filter((k) => k.used >= min).map((k) => [k.kind, k]));
+  return (summary) => {
+    const k = by.get(kindOf(summary || '', st.time_group_by));
+    return k ? { typical_min: Math.round(k.median_actual_min), typical_samples: k.used } : {};
+  };
+}
 
 export async function homeData(cfg, { date = null, now = Date.now() } = {}) {
   const st = cfg.settings; const tz = st.timezone;
@@ -208,8 +225,8 @@ export async function homeData(cfg, { date = null, now = Date.now() } = {}) {
     root: cfg.root,
     settings_found: cfg.settingsFound,
     calendar_backend: st.calendar_backend,
-    events: fmtEvents(cal.events, tz, st.all_day_is_busy),
     events: dayEvents(cfg, cal.events, tz),
+    timelog: dashboardTimelog(cfg, now),
     calendar_warnings: cal.warnings,
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),

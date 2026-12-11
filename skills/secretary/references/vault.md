@@ -30,6 +30,7 @@ that is missing matches `false` or an empty alternative (`status=open|`).
 | expense | `Expenses/YYYY-MM/` | root |
 | invoice | `Expenses/Invoices/` | root |
 | budget | `Expenses/` | root |
+| timelog | `Time log/` | root |
 | note | `Notes/` | root |
 | course | `Study/Courses/` | root |
 | assessment | `Study/Assessments/` | root |
@@ -43,6 +44,24 @@ Attachments (receipts): `Expenses/Receipts/` (folders) or `Attachments/` (tags).
 Titles become file names; duplicates get ` 2`, ` 3`…
 
 ## Schemas
+
+**timelog** (one per day, title `Time log YYYY-MM-DD`; written by `sec time` and the dashboard)
+```yaml
+date: 2026-11-10
+```
+The body is a table with one row per start or finish, appended in place:
+```
+| When | Action | Task | Kind | Block | Planned min | Event |
+|---|---|---|---|---|---|---|
+| 2026-11-10T14:03 | start | Focus: thesis |  | 2026-11-10T14:00 | 90 | abc123@claude-secretary |
+| 2026-11-10T15:41 | finish | Focus: thesis |  | 2026-11-10T14:00 | 90 | abc123@claude-secretary |
+```
+`When` is the local time it was logged; `Block` the event's start and `Planned min` its length;
+`Event` its UID (blank for tasks not on the calendar). In cells, `\|` is a literal pipe and `\\` a
+backslash. A start and the next finish with the same UID (title only when there's no UID) and
+block make one session, so renaming an event mid-block is fine. `Kind` is blank unless set with `--kind`; otherwise
+it comes from `time_group_by` when read, so changing that setting regroups old rows. Log new
+rows with `sec time`; don't rewrite old ones.
 
 **followup**
 ```yaml
