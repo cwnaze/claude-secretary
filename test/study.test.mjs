@@ -12,6 +12,10 @@ import { parseFrontmatter, stringifyFrontmatter, setNoteFields, readNoteText } f
 import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
 import { loadConfig } from '../skills/secretary/scripts/lib/config.mjs';
 
+// Never find a real engram install on the machine running the tests (the in-process
+// /api/study test below uses the real HOME); test/engram.test.mjs covers engram.
+process.env.ENGRAM_CONFIG = path.join(os.tmpdir(), `no-engram-${process.pid}.json`);
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
 const NY = 'America/New_York';
@@ -300,7 +304,7 @@ test('frontmatter: deeper nesting is kept verbatim and never rewritten lossy', (
 test('briefing data and GET /api/study: study block, assignments, empty states', async () => {
   const { home, run, ics } = student();
   const empty = run('study', 'status').json;
-  assert.equal(empty.enabled, true); assert.deepEqual(empty.exams, []); assert.equal(empty.next_session, null); assert.equal(empty.engram, null);
+  assert.equal(empty.enabled, true); assert.deepEqual(empty.exams, []); assert.equal(empty.next_session, null); assert.equal('engram' in empty, false, 'no engram → no engram fields');
   fs.writeFileSync(ics, cal(ev('mid-1', 'CS101 Midterm', 5, '14:00', '15:30'), allDay('hw', 'Homework 4 [CS101]', 2), CLASS));
   run('study', 'scan');
   const b = run('briefing-data').json.study;

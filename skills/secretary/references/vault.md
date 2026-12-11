@@ -191,6 +191,7 @@ source of truth for *when*; `sec study sync` copies moved times back here by `ca
 course: CS101
 assessment: "[[CS101 Midterm]]"
 status: active | done | canceled
+engram_plan: cs101-midterm      # only with the optional engram app: its plan id
 sessions:
   - id: cs101-midterm-s1
     phase: learn | reps | exam | debrief
@@ -202,5 +203,6 @@ sessions:
     status: planned | moved | done | missed | canceled
     status_from: timelog          # set when the time log decided done/missed; absent when set by hand
     actual_min: 75                # from the time log, when done there
+    url: "http://127.0.0.1:8765/#/session/cs101-midterm/s1"   # engram deep link, only with engram
 dropped: []                     # sessions that didn't fit, e.g. "reps (3/6)"
 ```

@@ -297,6 +297,7 @@ exam or quiz; \`course_pattern\` is the regular expression for course codes in e
   sets it up; blank turns it off).
 - With time tracking on, Start/Finish on a study block marks the session done; a block that
   passes with no Start counts as missed. Sessions you mark by hand are never changed.
+\`engram_home\` (optional): the engram study app, auto-detected when blank, \`off\` to ignore it.
 
 Never put passwords, API keys or account numbers in this note.
 `;
