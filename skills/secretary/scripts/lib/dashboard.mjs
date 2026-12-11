@@ -8,7 +8,8 @@ import { ACTIONS, permission } from './config.mjs';
 import { collectEvents } from './calendar.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
-import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday } from './views.mjs';
+import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
+import { plaidSummary } from './plaid.mjs';
 
 // First prose paragraph of a note body: skips headings, callouts, lists and embeds.
 export function leadParagraph(body) {
@@ -306,12 +307,13 @@ export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
   const st = cfg.settings; const cur = st.currency || 'USD';
   const today = todayIn(st.timezone, now);
   const ym = month || today.slice(0, 7);
-  const all = findNotes(cfg, { type: 'expense' });
+  const all = findNotes(cfg, { type: 'expense' }).filter((e) => !isRemovedExpense(e));
   const row = (e) => ({
     path: e.path, title: maskNumbers(e.title), date: e.date ? String(e.date).slice(0, 10) : null,
     vendor: maskNumbers(e.vendor) || maskNumbers(e.title), amount: amountOf(e.amount), currency: s(e.currency) || cur,
     category: String(e.category || 'uncategorized').toLowerCase(), payment: maskNumbers(e.payment),
     reimbursable: yes(e.reimbursable), reimbursed: yes(e.reimbursed), receipt: !!e.attachment,
+    bank: String(e.source || '') === 'plaid', pending: yes(e.pending),
   });
   const byDateDesc = (a, b) => String(b.date || '').localeCompare(String(a.date || '')) || a.title.localeCompare(b.title);
 
@@ -352,6 +354,19 @@ export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
     unreadable: summary.unreadable_amounts,
     reimbursements: { items: reimburse, totals_by_currency: owed },
     invoices,
+    bank_sync: bankSync(),
+  };
+}
+
+// Linked banks and when they last synced, from the machine-local Plaid store. Names and last-4
+// only: no tokens, cursors or ids leave the server.
+function bankSync() {
+  let p = null;
+  try { p = plaidSummary(); } catch { return null; }
+  if (!p) return null;
+  return {
+    linked: p.linked, last_sync: p.last_sync,
+    institutions: p.institutions.map((i) => ({ name: maskNumbers(i.institution), last_sync: i.last_sync, accounts: i.accounts.map((a) => ({ name: maskNumbers(a.name), mask: a.mask })) })),
   };
 }
 

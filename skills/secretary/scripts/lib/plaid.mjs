@@ -1,0 +1,449 @@
+// Bank and card transactions through Plaid (#7): `sec plaid link|sync|accounts|status|unlink`.
+// Zero dependencies: global fetch (Node 18.17+).
+//
+// Everything Plaid-specific that could unlock someone's bank data stays on this computer:
+// - client_id / secret / environment: $PLAID_CLIENT_ID / $PLAID_SECRET / $PLAID_ENV, or
+//   plaid_client_id / plaid_secret / plaid_env in the pointer file (~/.claude-secretary.json, 600).
+// - access tokens and sync cursors: a separate 600 file next to the pointer
+//   (~/.claude-secretary.plaid.json), written atomically. Never Settings.md, never a note.
+// Vault notes only get what a paper receipt would show: merchant, amount, date, category and
+// "<institution> •••• <last 4>". Plaid's `mask` is the last 2-4 digits; full account, routing
+// and card numbers are never requested (no Auth product) and any long digit run is masked.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pointerPath } from './config.mjs';
+import { createNote, setFields, findNotes, logAction } from './vault.mjs';
+import { todayIn, addDays, formatLocal } from './tz.mjs';
+
+export const ENVS = ['sandbox', 'production'];
+export const HOSTS = { sandbox: 'https://sandbox.plaid.com', production: 'https://production.plaid.com' };
+export const CRED_FIELDS = { client_id: 'plaid_client_id', secret: 'plaid_secret', env: 'plaid_env' };
+export const LINK_SCRIPT = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js';
+
+// ---------- credentials ----------
+
+const clean = (v) => String(v ?? '').trim();
+// Plaid client ids are 24 hex characters and secrets 30; accept a little more so a format
+// change doesn't lock anyone out, but never quotes, spaces or newlines (they go in headers).
+export const validClientId = (v) => /^[A-Za-z0-9_-]{16,64}$/.test(clean(v));
+export const validSecret = (v) => /^[A-Za-z0-9_-]{16,128}$/.test(clean(v));
+export const validEnv = (v) => ENVS.includes(clean(v));
+
+// Env vars first (a shell profile or CI box can override), then the pointer file. Each value
+// is looked up on its own, so PLAID_ENV=sandbox can flip a machine with stored production keys.
+export function plaidCreds(pointer, env = process.env) {
+  const pick = (envKey, field) => (clean(env[envKey]) ? [clean(env[envKey]), `env ${envKey}`] : clean(pointer?.[field]) ? [clean(pointer[field]), 'pointer file'] : ['', 'none']);
+  const [clientId, idSrc] = pick('PLAID_CLIENT_ID', CRED_FIELDS.client_id);
+  const [secret, secSrc] = pick('PLAID_SECRET', CRED_FIELDS.secret);
+  const [envName, envSrc] = pick('PLAID_ENV', CRED_FIELDS.env);
+  return { clientId, secret, env: envName || 'sandbox', source: { client_id: idSrc, secret: secSrc, env: envName ? envSrc : 'default' } };
+}
+
+// "…a1b2": shows which one is set, nothing usable.
+export const redactId = (v) => (clean(v) ? `…${clean(v).slice(-4)}` : '');
+
+const TOKEN_RE = /\b(access|public|link)-(sandbox|development|production)-[A-Za-z0-9-]{4,}/g;
+// Removes credentials and tokens from any text before it is printed or logged.
+export function scrub(text, secrets = []) {
+  let t = String(text ?? '');
+  for (const s of secrets) if (s && String(s).length >= 6) t = t.split(String(s)).join(redactId(s));
+  return t.replace(TOKEN_RE, (_, kind, env) => `${kind}-${env}-…`);
+}
+
+export function plaidStatus(pointer, env = process.env) {
+  const c = plaidCreds(pointer, env);
+  return {
+    env: c.env, configured: !!(c.clientId && c.secret),
+    client_id: redactId(c.clientId) || 'MISSING', secret: c.secret ? `set (${redactId(c.secret)})` : 'MISSING', source: c.source,
+  };
+}
+
+export function requireCreds(cfg, env = process.env) {
+  const c = plaidCreds(cfg.pointer, env);
+  if (!c.clientId || !c.secret) {
+    throw new Error('Plaid is not set up on this computer. Get a client_id and secret at dashboard.plaid.com (Developers → Keys), then run '
+      + '`sec plaid key set --env sandbox|production` and paste "<client_id> <secret>" on stdin (or set PLAID_CLIENT_ID and PLAID_SECRET). Never put them in Settings.md.');
+  }
+  if (!validEnv(c.env)) throw new Error(`plaid_env "${c.env}" must be one of ${ENVS.join(', ')}`);
+  if (!validClientId(c.clientId) || !validSecret(c.secret)) throw new Error('The stored Plaid client_id or secret is malformed; store them again with `sec plaid key set`.');
+  return c;
+}
+
+// ---------- API client ----------
+
+export class PlaidError extends Error {
+  constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+}
+
+// $SECRETARY_PLAID_API_URL points the client at a local mock (tests). Requests carry the secret,
+// so only http(s) on this machine is accepted; anything else is ignored with a warning.
+export function apiBase(envName, env = process.env) {
+  const v = clean(env.SECRETARY_PLAID_API_URL);
+  if (v) {
+    try {
+      const u = new URL(v);
+      if (/^https?:$/.test(u.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) && !u.username && !u.password) return u.origin;
+    } catch { /* not a URL */ }
+    process.stderr.write('warning: SECRETARY_PLAID_API_URL ignored (only http://127.0.0.1, localhost or [::1] are allowed); using Plaid\n');
+  }
+  if (!HOSTS[envName]) throw new Error(`plaid_env "${envName}" must be one of ${ENVS.join(', ')}`);
+  return HOSTS[envName];
+}
+
+export function createPlaid({ clientId, secret, env = 'sandbox', fetch: fetchImpl = globalThis.fetch, base = null, extraSecrets = [] } = {}) {
+  if (!clientId || !secret) throw new Error('No Plaid client_id/secret');
+  if (typeof fetchImpl !== 'function') throw new Error('This Node has no fetch; Node 18.17 or newer is needed');
+  const root = String(base || apiBase(env)).replace(/\/+$/, '');
+  const hide = (t, more = []) => scrub(t, [clientId, secret, ...extraSecrets, ...more]);
+
+  async function call(pathname, body = {}) {
+    let res;
+    try {
+      res = await fetchImpl(root + pathname, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'PLAID-CLIENT-ID': clientId, 'PLAID-SECRET': secret, 'User-Agent': 'claude-secretary' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(60000),
+      });
+    } catch (e) {
+      throw new PlaidError(0, 'NETWORK', hide(`Could not reach Plaid: ${e.message}`, [body.access_token]));
+    }
+    const raw = await res.text();
+    let data = null; try { data = raw ? JSON.parse(raw) : null; } catch { /* not json */ }
+    if (!res.ok) {
+      const code = data?.error_code || 'HTTP_ERROR';
+      const msg = data?.display_message || data?.error_message || raw.slice(0, 300) || res.statusText;
+      throw new PlaidError(res.status, code, hide(`Plaid ${res.status} ${code}: ${msg}`, [body.access_token, body.public_token]));
+    }
+    return data || {};
+  }
+
+  return {
+    call,
+    linkToken: ({ userId, countryCodes = ['US'], daysRequested = 90, accessToken } = {}) => call('/link/token/create', {
+      client_name: 'Claude Secretary', language: 'en', country_codes: countryCodes, user: { client_user_id: userId },
+      ...(accessToken ? { access_token: accessToken } : { products: ['transactions'], transactions: { days_requested: daysRequested } }),
+    }),
+    exchange: (publicToken) => call('/item/public_token/exchange', { public_token: publicToken }),
+    accounts: (accessToken) => call('/accounts/get', { access_token: accessToken }),
+    institution: (institutionId, countryCodes = ['US']) => call('/institutions/get_by_id', { institution_id: institutionId, country_codes: countryCodes }),
+    sync: (accessToken, cursor, count = 500) => call('/transactions/sync', { access_token: accessToken, ...(cursor ? { cursor } : {}), count }),
+    remove: (accessToken) => call('/item/remove', { access_token: accessToken }),
+  };
+}
+
+export function clientFor(cfg, opts = {}) {
+  const c = requireCreds(cfg);
+  return createPlaid({ clientId: c.clientId, secret: c.secret, env: c.env, ...opts });
+}
+
+// ---------- machine-local store (access tokens, cursors) ----------
+
+export function storePath() {
+  const p = pointerPath();
+  return p.endsWith('.json') ? `${p.slice(0, -5)}.plaid.json` : `${p}.plaid.json`;
+}
+
+export function readStore() {
+  const p = storePath();
+  let s = null;
+  if (fs.existsSync(p)) {
+    try { s = JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { throw new Error(`Could not parse ${p}: ${e.message}`); }
+  }
+  s = s && typeof s === 'object' ? s : {};
+  if (!Array.isArray(s.items)) s.items = [];
+  return s;
+}
+
+export function writeStore(store) {
+  const p = storePath();
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(store, null, 2) + '\n', { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, p);
+  return p;
+}
+
+// A random, stable id per computer for Plaid's client_user_id. Not tied to any personal data.
+export function userId(store) {
+  if (!store.user_id) store.user_id = `csec-${crypto.randomBytes(12).toString('hex')}`;
+  return store.user_id;
+}
+
+// Safe to print or show on the dashboard: no tokens, no item cursors.
+export function publicItem(it) {
+  return {
+    institution: it.institution, env: it.env, linked_at: it.linked_at, last_sync: it.last_sync || null,
+    accounts: (it.accounts || []).map((a) => ({ name: a.name, mask: a.mask || null, type: a.type, subtype: a.subtype || undefined })),
+    last_result: it.last_result || undefined,
+  };
+}
+
+export function plaidSummary() {
+  let store;
+  try { store = readStore(); } catch { return null; }
+  if (!store.items.length) return null;
+  const syncs = store.items.map((i) => i.last_sync).filter(Boolean).sort();
+  return { linked: store.items.length, last_sync: syncs.at(-1) || null, institutions: store.items.map(publicItem) };
+}
+
+export function findItems(store, ref) {
+  const r = clean(ref).toLowerCase();
+  if (!r) return [];
+  return store.items.filter((i) => [i.institution, i.institution_id, i.item_id].some((v) => v && String(v).toLowerCase() === r))
+    .concat(store.items.filter((i) => String(i.institution || '').toLowerCase().includes(r)))
+    .filter((v, i, a) => a.indexOf(v) === i);
+}
+
+// ---------- privacy ----------
+
+// Any run of 7+ digits (spaces or dashes allowed between them) becomes "•••• 1234". Dates stay.
+export const maskDigits = (v) => String(v ?? '').replace(/\d[\d -]{5,}\d/g, (m) => {
+  const d = m.replace(/\D/g, '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(m)) return m;
+  return d.length >= 7 ? `•••• ${d.slice(-4)}` : m;
+});
+const oneLine = (v, max = 80) => maskDigits(String(v ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, max);
+export const safeMask = (m) => (/^\d{2,4}$/.test(clean(m)) ? clean(m) : '');
+
+export function paymentLabel(institution, account) {
+  const inst = oneLine(institution || 'Bank', 40);
+  const mask = safeMask(account?.mask);
+  if (mask) return `${inst} •••• ${mask}`;
+  return account?.name ? `${inst} ${oneLine(account.name, 30)}` : inst;
+}
+
+// ---------- categories ----------
+
+// Plaid personal_finance_category → the lowercase budget categories the expenses skill uses.
+// The user's plaid_category_map ("PLAID_CATEGORY=category") wins; detailed beats primary.
+export const DEFAULT_CATEGORY_MAP = {
+  FOOD_AND_DRINK: 'food', FOOD_AND_DRINK_GROCERIES: 'groceries',
+  GENERAL_MERCHANDISE: 'shopping', HOME_IMPROVEMENT: 'home', RENT_AND_UTILITIES: 'utilities', RENT_AND_UTILITIES_RENT: 'rent',
+  TRANSPORTATION: 'transport', TRAVEL: 'travel', ENTERTAINMENT: 'entertainment', PERSONAL_CARE: 'personal', MEDICAL: 'health',
+  GENERAL_SERVICES: 'services', GENERAL_SERVICES_EDUCATION: 'school', GENERAL_SERVICES_INSURANCE: 'insurance',
+  GOVERNMENT_AND_NON_PROFIT: 'government', GOVERNMENT_AND_NON_PROFIT_DONATIONS: 'gifts', BANK_FEES: 'fees', LOAN_PAYMENTS: 'loans',
+  INCOME: 'income', TRANSFER_IN: 'transfer', TRANSFER_OUT: 'transfer',
+};
+
+const listOf = (v) => (Array.isArray(v) ? v : String(v ?? '').split(',')).map((x) => String(x).trim()).filter(Boolean);
+export const CATEGORY_ENTRY = /^([A-Z][A-Z0-9_]*)\s*=\s*([a-z0-9][a-z0-9_ -]{0,40})$/;
+
+export function categoryMap(settings) {
+  const m = {};
+  for (const e of listOf(settings.plaid_category_map)) { const x = CATEGORY_ENTRY.exec(e); if (x) m[x[1]] = x[2].trim(); }
+  return m;
+}
+
+export function mapCategory(primary, detailed, settings) {
+  const user = categoryMap(settings);
+  const p = clean(primary).toUpperCase(); const d = clean(detailed).toUpperCase();
+  return user[d] || user[p] || DEFAULT_CATEGORY_MAP[d] || DEFAULT_CATEGORY_MAP[p] || (p ? p.toLowerCase() : 'uncategorized');
+}
+
+// ---------- transaction → expense note ----------
+
+const r2 = (x) => Math.round(x * 100) / 100;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function mapTransaction(tx, { institution, account, settings }) {
+  const amount = Number(tx.amount);
+  if (!Number.isFinite(amount)) return { skip: 'no_amount' };
+  const primary = clean(tx.personal_finance_category?.primary);
+  const detailed = clean(tx.personal_finance_category?.detailed);
+  const skips = listOf(settings.plaid_skip_categories).map((s) => s.toUpperCase());
+  if ((primary && skips.includes(primary)) || (detailed && skips.includes(detailed))) return { skip: 'category' };
+  // Plaid amounts are positive for money out. Money in (refunds, income) is left out unless asked for.
+  if (amount < 0 && settings.plaid_include_credits !== true) return { skip: 'credit' };
+  const date = [tx.authorized_date, tx.date].map(clean).find((d) => DATE.test(d));
+  if (!date) return { skip: 'no_date' };
+  const vendor = oneLine(tx.merchant_name || tx.name || 'Unknown merchant') || 'Unknown merchant';
+  const fields = {
+    date, vendor, amount: r2(amount),
+    currency: clean(tx.iso_currency_code || tx.unofficial_currency_code || settings.currency || 'USD').toUpperCase().slice(0, 8),
+    category: mapCategory(primary, detailed, settings),
+    payment: paymentLabel(institution, account),
+    reimbursable: false,
+    source: 'plaid',
+    plaid_id: clean(tx.transaction_id),
+    pending: tx.pending === true,
+    plaid_category: primary || undefined,
+    plaid_category_detailed: detailed || undefined,
+  };
+  if (amount < 0) fields.refund = true;
+  if (tx.pending_transaction_id) fields.plaid_pending_id = clean(tx.pending_transaction_id);
+  return { fields, title: `${vendor} ${date}` };
+}
+
+const same = (a, b) => String(a ?? '') === String(b ?? '');
+
+// What changed between a note and a fresh mapping. Category follows Plaid only while the note
+// still has the category Plaid gave it, so a category the user picked by hand is never overwritten.
+export function diffNote(note, fields, settings) {
+  const d = {};
+  for (const k of ['date', 'currency', 'plaid_id', 'plaid_pending_id']) if (fields[k] !== undefined && !same(note[k], fields[k])) d[k] = fields[k];
+  if (Number(note.amount) !== fields.amount) d.amount = fields.amount;
+  if (String(note.pending === true || note.pending === 'true') !== String(fields.pending)) d.pending = fields.pending;
+  if (!same(note.plaid_category, fields.plaid_category) || !same(note.plaid_category_detailed, fields.plaid_category_detailed)) {
+    if (same(note.category, mapCategory(note.plaid_category, note.plaid_category_detailed, settings)) && !same(note.category, fields.category)) d.category = fields.category;
+    d.plaid_category = fields.plaid_category;
+    d.plaid_category_detailed = fields.plaid_category_detailed;
+  }
+  if (String(note.status) === 'removed') d.status = undefined; // it came back
+  return d;
+}
+
+// Applies one item's added/modified/removed lists to the vault. Never deletes: a transaction
+// Plaid removes is marked `status: removed`, and summaries skip those notes.
+export function applyTransactions(cfg, item, { added = [], modified = [], removed = [] }, { days = null, dryRun = false, now = Date.now() } = {}) {
+  const s = cfg.settings;
+  const byId = new Map();
+  for (const n of findNotes(cfg, { type: 'expense' })) {
+    if (n.plaid_id) byId.set(String(n.plaid_id), n);
+    if (n.plaid_pending_id && !byId.has(String(n.plaid_pending_id))) byId.set(String(n.plaid_pending_id), n);
+  }
+  const accounts = new Map((item.accounts || []).map((a) => [a.account_id, a]));
+  const cutoff = days ? addDays(todayIn(s.timezone, now), -Number(days)) : null;
+  const res = { created: [], updated: [], removed: [], unchanged: 0, skipped: {} };
+  const skip = (why) => { res.skipped[why] = (res.skipped[why] || 0) + 1; };
+  const superseded = new Set();
+
+  for (const tx of [...added, ...modified]) {
+    const id = clean(tx.transaction_id);
+    if (!id) { skip('no_id'); continue; }
+    if (tx.pending_transaction_id) superseded.add(clean(tx.pending_transaction_id));
+    const m = mapTransaction(tx, { institution: item.institution, account: accounts.get(tx.account_id), settings: s });
+    const existing = byId.get(id) || (tx.pending_transaction_id && byId.get(clean(tx.pending_transaction_id)));
+    if (m.skip) { skip(m.skip); continue; }
+    if (!existing) {
+      if (cutoff && m.fields.date < cutoff) { skip('older_than_days'); continue; }
+      let rel = `(dry run) ${m.title}`;
+      if (!dryRun) {
+        const f = createNote(cfg, { type: 'expense', title: m.title, fields: m.fields, body: noteBody(m.fields, item.institution) });
+        rel = path.relative(cfg.vault, f);
+        byId.set(id, { ...m.fields, path: rel });
+      }
+      res.created.push({ path: rel, vendor: m.fields.vendor, amount: m.fields.amount, currency: m.fields.currency, date: m.fields.date, category: m.fields.category, pending: m.fields.pending });
+      continue;
+    }
+    const d = diffNote(existing, m.fields, s);
+    if (!Object.keys(d).length) { res.unchanged++; continue; }
+    if (!dryRun) setFields(cfg, existing.path, d);
+    const after = { ...existing, ...d };
+    byId.set(id, after);
+    res.updated.push({ path: existing.path, changed: Object.keys(d) });
+  }
+  for (const r of removed) {
+    const id = clean(r?.transaction_id ?? r);
+    if (!id || superseded.has(id)) continue; // a pending transaction that posted: the note was updated above
+    const n = byId.get(id);
+    if (!n || !same(n.plaid_id, id) || String(n.status) === 'removed') continue;
+    if (!dryRun) setFields(cfg, n.path, { status: 'removed' });
+    res.removed.push({ path: n.path, vendor: n.vendor });
+  }
+  return res;
+}
+
+function noteBody(f, institution) {
+  return `# ${f.vendor}\n\nImported from ${oneLine(institution || 'your bank', 40)} through Plaid (\`sec plaid sync\`). `
+    + 'Sync keeps the amount, date and pending state current; change the category or add notes freely.\n';
+}
+
+// Pulls every page of /transactions/sync from the item's saved cursor. Plaid asks clients to
+// restart from the original cursor if the data changes mid-pagination.
+export async function fetchChanges(client, item) {
+  const start = item.cursor || '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let cursor = start; const added = []; const modified = []; const removed = []; let status;
+    try {
+      for (let page = 0; page < 200; page++) {
+        const r = await client.sync(item.access_token, cursor);
+        added.push(...(r.added || [])); modified.push(...(r.modified || [])); removed.push(...(r.removed || []));
+        status = r.transactions_update_status;
+        if (!r.next_cursor && r.has_more) throw new Error('Plaid returned has_more without a cursor');
+        cursor = r.next_cursor || cursor;
+        if (!r.has_more) return { added, modified, removed, cursor, status };
+      }
+      throw new Error('Too many pages from /transactions/sync');
+    } catch (e) {
+      if (e.code === 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION') continue;
+      throw e;
+    }
+  }
+  throw new PlaidError(0, 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION', 'Plaid kept changing during sync; try again in a minute.');
+}
+
+export async function syncAll(cfg, { client, ref = null, days = null, dryRun = false, now = Date.now() } = {}) {
+  const env = plaidCreds(cfg.pointer).env;
+  const store = readStore();
+  let items = ref ? findItems(store, ref) : store.items;
+  if (ref && !items.length) throw new Error(`No linked institution matches "${ref}". See \`sec plaid status\`.`);
+  const other = items.filter((i) => (i.env || 'sandbox') !== env);
+  items = items.filter((i) => (i.env || 'sandbox') === env);
+  if (!items.length) {
+    throw new Error(store.items.length
+      ? `No linked institutions for plaid_env "${env}" (${other.length} linked in another environment). Switch plaid_env or run \`sec plaid link\`.`
+      : 'No bank linked yet: run `sec plaid link` first.');
+  }
+  const firstDays = Number(days ?? cfg.settings.plaid_sync_days ?? 30);
+  const results = [];
+  for (const item of items) {
+    const ch = await fetchChanges(client, item);
+    // --days limits which new transactions become notes; on the first sync the setting does.
+    const window = days !== null && days !== undefined ? firstDays : (item.cursor ? null : firstDays);
+    const r = applyTransactions(cfg, item, ch, { days: window, dryRun, now });
+    const counts = { created: r.created.length, updated: r.updated.length, removed: r.removed.length, unchanged: r.unchanged, skipped: r.skipped };
+    if (!dryRun) {
+      // Re-read: a link or another sync may have written the store meanwhile.
+      const fresh = readStore();
+      const it = fresh.items.find((i) => i.item_id === item.item_id);
+      if (it) { it.cursor = ch.cursor; it.last_sync = formatLocal(now, cfg.settings.timezone); it.last_result = counts; writeStore(fresh); }
+      if (r.created.length || r.updated.length || r.removed.length) {
+        logAction(cfg, { action: 'plaid_sync', target: oneLine(item.institution, 40), summary: `${counts.created} new, ${counts.updated} updated, ${counts.removed} removed` });
+      }
+    }
+    results.push({
+      institution: item.institution, ...counts, update_status: ch.status || undefined,
+      created_notes: r.created.slice(0, 50), updated_notes: r.updated.slice(0, 50), removed_notes: r.removed.slice(0, 50),
+      note: ch.status === 'NOT_READY' ? 'Plaid is still pulling history for this bank; sync again in a few minutes.' : undefined,
+    });
+  }
+  return { dry_run: dryRun || undefined, env, items: results, other_env: other.length ? other.map((i) => i.institution) : undefined };
+}
+
+// ---------- linking ----------
+
+export const validPublicToken = (t) => /^public-(sandbox|development|production)-[A-Za-z0-9-]{8,128}$/.test(clean(t));
+export const validLinkToken = (t) => /^link-(sandbox|development|production)-[A-Za-z0-9-]{8,128}$/.test(clean(t));
+
+// Exchanges a public_token from Link, looks up the accounts and institution name, and saves the
+// item to the machine-local store. Returns only what is safe to print.
+export async function completeLink(cfg, client, publicToken, { countryCodes = ['US'], hintName = '', now = Date.now() } = {}) {
+  if (!validPublicToken(publicToken)) throw new Error('Link returned an unexpected token');
+  const ex = await client.exchange(publicToken);
+  if (!ex.access_token || !ex.item_id) throw new Error('Plaid did not return an access token');
+  const acc = await client.accounts(ex.access_token);
+  let institution = '';
+  const instId = acc.item?.institution_id || null;
+  if (instId) { try { institution = (await client.institution(instId, countryCodes)).institution?.name || ''; } catch { /* name is cosmetic */ } }
+  institution = oneLine(institution || hintName || 'Bank', 60);
+  const accounts = (acc.accounts || []).map((a) => ({
+    account_id: clean(a.account_id), name: oneLine(a.official_name || a.name || a.type, 60), mask: safeMask(a.mask),
+    type: clean(a.type), subtype: clean(a.subtype) || undefined,
+  }));
+  const store = readStore();
+  const env = plaidCreds(cfg.pointer).env;
+  const item = { item_id: ex.item_id, env, access_token: ex.access_token, institution_id: instId, institution, accounts, cursor: '', linked_at: formatLocal(now, cfg.settings.timezone), last_sync: null };
+  const prev = store.items.findIndex((i) => i.item_id === ex.item_id);
+  const dupes = store.items.filter((i) => i.item_id !== ex.item_id && instId && i.institution_id === instId && i.env === env).map((i) => i.institution);
+  if (prev >= 0) store.items[prev] = { ...store.items[prev], ...item, cursor: store.items[prev].cursor || '' };
+  else store.items.push(item);
+  writeStore(store);
+  logAction(cfg, { action: 'plaid_link', target: institution, summary: `${accounts.length} account(s): ${accounts.map((a) => paymentLabel(institution, a)).join(', ')}` });
+  return {
+    linked: institution, env, accounts: accounts.map((a) => ({ name: a.name, mask: a.mask || null, type: a.type, subtype: a.subtype })),
+    warning: dupes.length ? `${institution} was already linked; Plaid bills each link. Unlink the old one with \`sec plaid unlink "${institution}"\` if it is a duplicate.` : undefined,
+  };
+}

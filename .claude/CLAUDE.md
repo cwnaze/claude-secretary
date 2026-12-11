@@ -48,6 +48,10 @@ skills/secretary/scripts/lib/
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
   email.mjs     API_BACKENDS registry for `sec email` (resend today); add providers here
   resend.mjs    Resend client (global fetch): send / listReceived / getReceived, key lookup (env > pointer), redactKey/scrub
+  plaid.mjs     bank sync (#7): Plaid client (global fetch, host fixed per plaid_env), creds (env > pointer), machine-local
+                store of access tokens + cursors (<pointer>.plaid.json, 600), category mapping, transaction → expense note
+                (idempotent by plaid_id; pending→posted updates in place; removed → status: removed), syncAll, completeLink
+  plaid-link.mjs  `sec plaid link`'s one-shot 127.0.0.1 page (random port + path token, Host/Origin checks, one POST, then 410)
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
@@ -59,7 +63,8 @@ skills/secretary/scripts/lib/
   server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings and POST /api/timelog (localhost Origin + JSON + size cap), serves ui/ + /api/*
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
-test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs); test/study.test.mjs for study support
+test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs); test/study.test.mjs for study support;
+                                 test/plaid.test.mjs for bank sync (Plaid mocked on 127.0.0.1)
 ```
 
 ## How it fits together
@@ -70,8 +75,11 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   `<vault>/<root>/Settings.md` (default root `Secretary`). `loadConfig()` = `defaultSettings()`
   overlaid with Settings.md frontmatter, then with the pointer's machine-only keys. A Settings.md
   that still holds feeds is read but flagged by `sec check`; `sec init` moves them out.
-  Secrets (`MACHINE_SECRETS`: `resend_api_key`) also live only in the pointer but are kept out of
-  the settings object entirely, so `sec config`/the dashboard can't print them.
+  Secrets (`MACHINE_SECRETS`: `resend_api_key`, `plaid_client_id`, `plaid_secret`) also live only in
+  the pointer but are kept out of the settings object entirely, so `sec config`/the dashboard can't
+  print them; `POINTER_ONLY` adds `plaid_env`. `sec init` keeps every pointer key it doesn't own.
+  Plaid access tokens and sync cursors are in a separate 600 file beside the pointer
+  (`storePath()` in plaid.mjs), never the vault. The dashboard only reads it (names, last 4, last sync).
 - **Skills** never touch the vault directly; they call `sec` (`sec note new|set|append`,
   `sec find`, views, `sec ics ...`). Skill bodies say: use `sec`, else
   `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"`. Each skill has

@@ -49,6 +49,13 @@ export function defaultSettings() {
     permission_contact_people: 'off',
     permission_manage_calendar: 'ask',
     currency: 'USD',
+    // Bank sync through Plaid (#7). Credentials and tokens are never here: see plaid.mjs.
+    plaid_category_map: [],
+    plaid_skip_categories: ['TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'],
+    plaid_include_credits: false,
+    plaid_sync_days: 30,
+    plaid_country_codes: ['US'],
+    plaid_sync_on_briefing: true,
     keep_in_touch_days: 90,
     contacts_from_email: 'auto',
     my_emails: [],
@@ -89,8 +96,11 @@ export const studyOn = (settings) => ['on', 'true', 'yes'].includes(String(setti
 // computer. Each computer that shares a vault sets its own.
 export const MACHINE_ONLY = ['calendar_feeds'];
 // Secrets kept only in the pointer file and never put in the settings object, so
-// `sec config`, briefings and the dashboard can't print them. Read with resendKey().
-export const MACHINE_SECRETS = ['resend_api_key'];
+// `sec config`, briefings and the dashboard can't print them. Read with resendKey() / plaidCreds().
+export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret'];
+// Every key that lives only in the pointer file: the secrets plus plaid_env (which Plaid
+// environment this computer's keys and linked banks belong to). `sec init` keeps them.
+export const POINTER_ONLY = [...MACHINE_SECRETS, 'plaid_env'];
 
 export function pointerPath() {
   return process.env.SECRETARY_CONFIG || path.join(os.homedir(), '.claude-secretary.json');
@@ -149,7 +159,7 @@ export function loadConfig({ required = true } = {}) {
   for (const k of MACHINE_ONLY) if (ptr[k] !== undefined) settings[k] = mergeLists(ptr[k], vaultData[k]);
   // A secret pasted into Settings.md by hand is never used or echoed; `sec check` flags it.
   const secretsInVault = MACHINE_SECRETS.filter((k) => settings[k] !== undefined && String(settings[k]).trim());
-  for (const k of MACHINE_SECRETS) delete settings[k];
+  for (const k of POINTER_ONLY) delete settings[k];
   return { vault, root, rootDir: path.join(vault, root), settingsPath: sp, settingsFound, settings, pointer: ptr, pointerPath: pointerPath(), machineOnlyInVault: inVault, secretsInVault };
 }
 
@@ -221,6 +231,18 @@ Each outbound action is one of:
   domain with \`sec email list\`. Sending still follows \`permission_send_email\`. The API key
   is never stored in this note: set \`RESEND_API_KEY\` or run \`sec email key set\` on each
   computer (it is kept in \`~/.claude-secretary.json\`).
+
+## Bank sync (Plaid)
+\`sec plaid link\` connects a bank or card through Plaid; \`sec plaid sync\` turns new
+transactions into expense notes (\`source: plaid\`), updates pending ones in place and marks
+ones the bank drops \`status: removed\`. Your Plaid keys and bank tokens stay on this computer
+(\`sec plaid key set\`), never in this note.
+- **plaid_category_map** — \`PLAID_CATEGORY=category\` pairs (e.g. \`FOOD_AND_DRINK_COFFEE=coffee\`)
+  matching your \`limit_*\` budget categories. Detailed categories win over primary ones.
+- **plaid_skip_categories** — Plaid categories never imported (transfers and card payments by default).
+- **plaid_include_credits** — also import refunds as negative expenses (default false).
+- **plaid_sync_days** — how far back the first sync of a bank goes.
+- **plaid_sync_on_briefing** — sync before each briefing when a bank is linked.
 
 ## Automatic briefings
 \`briefing_morning\` (what to do today) and \`briefing_evening\` (recap and what's left)

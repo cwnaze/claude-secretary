@@ -9,9 +9,10 @@ computer and never synced, so each computer that shares a vault sets its own fee
 Set any key non-interactively with `sec init --non-interactive --set key=value`
 (lists are comma-separated), or edit the note in Obsidian.
 
-Secrets are never settings: the Resend API key (`resend_api_key`) is accepted by
-`sec init --set` and the wizard but written only to the pointer file (mode 600),
-never to Settings.md, and never printed in full. See "Email backends" below.
+Secrets are never settings: the Resend API key (`resend_api_key`) and the Plaid keys
+(`plaid_client_id`, `plaid_secret`, plus `plaid_env`) are accepted by `sec init --set`
+and the wizard but written only to the pointer file (mode 600), never to Settings.md,
+and never printed in full. See "Email backends" and "Bank sync" below.
 
 ## Profile
 | Key | Default | Meaning |
@@ -120,6 +121,35 @@ Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 | `keep_in_touch_days` | 90 | Suggested cadence when adding a person |
 | `contacts_from_email` | auto | `auto`: people the user emails with become person notes and get `last_contact` refreshed, without asking. `suggest`: refresh existing people, ask before creating. `off`: never. Automated and shared-inbox addresses are always skipped. |
 | `my_emails` | [] | The user's own addresses; never turned into contacts |
+
+## Bank sync (Plaid)
+Optional. Imports card and bank transactions as `expense` notes through [Plaid](https://plaid.com)
+with the user's own Plaid account (free Sandbox for testing; Production needs Plaid's approval).
+
+Machine-local (pointer file `~/.claude-secretary.json`, never Settings.md, never printed in full):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `plaid_client_id` | — | From dashboard.plaid.com → Developers → Keys. `$PLAID_CLIENT_ID` overrides it |
+| `plaid_secret` | — | The secret for `plaid_env`. `$PLAID_SECRET` overrides it |
+| `plaid_env` | sandbox | `sandbox` or `production`. Requests go only to `sandbox.plaid.com` / `production.plaid.com`. `$PLAID_ENV` overrides it |
+
+Set them with `sec init --set plaid_client_id=... --set plaid_secret=... --set plaid_env=...`,
+the wizard, or `printf '%s %s' "$ID" "$SECRET" \| sec plaid key set --env sandbox` (stdin, keeps
+them out of shell history); remove with `sec plaid key clear`. Bank access tokens and sync cursors
+are in a separate mode-600 file next to the pointer (`~/.claude-secretary.plaid.json`), written only
+by `sec plaid link|sync|unlink`.
+
+In Settings.md:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `plaid_category_map` | [] | `PLAID_CATEGORY=category` pairs mapping Plaid's [personal finance categories](https://plaid.com/documents/transactions-personal-finance-category-taxonomy.csv) to your budget categories (the `limit_*` names), e.g. `FOOD_AND_DRINK_COFFEE=coffee, TRAVEL=trips`. A detailed category beats its primary one. Unmapped ones use built-in defaults (food, groceries, shopping, transport, travel, utilities, rent, health, entertainment, …) |
+| `plaid_skip_categories` | TRANSFER_IN, TRANSFER_OUT, LOAN_PAYMENTS_CREDIT_CARD_PAYMENT | Plaid categories (primary or detailed) never imported, so moving money between your own accounts and paying the card aren't counted as spending |
+| `plaid_include_credits` | false | Also import money coming in (refunds) as negative expenses with `refund: true` |
+| `plaid_sync_days` | 30 | How many days back the first sync of a bank imports (1–730). `sec plaid sync --days N` overrides it for one run |
+| `plaid_country_codes` | US | Countries offered in Plaid Link (two-letter codes) |
+| `plaid_sync_on_briefing` | true | When a bank is linked, briefings run `sec plaid sync` first |
 
 ## Study (students)
 | Key | Default | Meaning |

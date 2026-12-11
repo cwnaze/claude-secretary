@@ -6,7 +6,7 @@ import { Message } from './Message';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
-import type { Category, Expense, ExpensesData, Invoice } from '@/lib/types';
+import type { BankSync, Category, Expense, ExpensesData, Invoice } from '@/lib/types';
 import s from './Expenses.module.css';
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -217,6 +217,7 @@ export function Expenses() {
             <h2>{monthLabel(d.month)}</h2>
             <span className={s.total}>{d.expenses.length} {d.expenses.length === 1 ? 'expense' : 'expenses'}</span>
           </header>
+          {d.bank_sync && <BankLine b={d.bank_sync} today={d.today} />}
           {d.unreadable.length > 0 && (
             <p className={s.alert}>{d.unreadable.length === 1 ? 'One expense has' : `${d.unreadable.length} expenses have`} an amount that isn&rsquo;t a number, so {d.unreadable.length === 1 ? 'it isn’t' : 'they aren’t'} counted. Fix the <code>amount</code> in Obsidian.</p>
           )}
@@ -237,6 +238,7 @@ export function Expenses() {
                       <a href={obsidian(d.vault, e.path)}><b>{e.vendor}</b></a>
                       <span className={s.sub}>{[cap(e.category), e.payment, e.receipt ? 'Receipt attached' : null].filter(Boolean).join(' · ')}</span>
                     </span>
+                    {e.pending && <span className={s.pill} title="The bank hasn't posted this charge yet; the amount can still change.">Pending</span>}
                     {e.reimbursable && <span className={s.pill} data-tone={e.reimbursed ? 'ok' : 'due'}>{e.reimbursed ? 'Paid back' : 'To reimburse'}</span>}
                     <span className={s.amt} data-missing={e.amount === null || undefined}>{e.amount === null ? 'No amount' : money(e.amount, e.currency)}</span>
                   </li>
@@ -248,6 +250,19 @@ export function Expenses() {
       </main>
     </>
   );
+}
+
+// "Bank sync: Chase •••• 4417, Amex •••• 1002 · last synced today 08:05". Synced by `sec plaid sync`
+// (and before briefings); the page itself never syncs.
+function BankLine({ b, today }: { b: BankSync; today: string }) {
+  const names = b.institutions.map((i) => {
+    const masks = i.accounts.map((a) => a.mask).filter(Boolean);
+    return masks.length ? `${i.name} •••• ${masks.join(', ')}` : i.name;
+  }).join('; ');
+  const when = b.last_sync
+    ? `last synced ${b.last_sync.slice(0, 10) === today ? 'today' : shortDate(b.last_sync.slice(0, 10))} ${b.last_sync.slice(11, 16)}`.trim()
+    : 'not synced yet: ask Claude to sync your bank';
+  return <p className={s.note}>Bank sync: {names} · {when}</p>;
 }
 
 function Meter({ c, cur }: { c: Category; cur: string }) {

@@ -78,8 +78,12 @@ export function invoicesDue(cfg, days, today = todayIn(cfg.settings.timezone)) {
   return res.sort((a, b) => a.due.localeCompare(b.due));
 }
 
+// A bank-synced expense the bank later dropped (a pending charge that never posted) stays as a note
+// with `status: removed` (notes are never deleted) and counts nowhere.
+export const isRemovedExpense = (e) => String(e.status || '').toLowerCase() === 'removed';
+
 export function expenseSummary(cfg, month) {
-  const exps = findNotes(cfg, { type: 'expense' }).filter((e) => String(e.date || '').startsWith(month));
+  const exps = findNotes(cfg, { type: 'expense' }).filter((e) => !isRemovedExpense(e) && String(e.date || '').startsWith(month));
   const budget = findNotes(cfg, { type: 'budget' })[0] || {};
   const cats = {}; const byCurrency = {}; let reimbursable = 0; const bad = [];
   for (const e of exps) {

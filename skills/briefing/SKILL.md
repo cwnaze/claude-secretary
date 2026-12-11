@@ -25,6 +25,11 @@ neither, pick by local time: before 15:00 morning, otherwise evening.
    - `sec briefing-data --date <YYYY-MM-DD>` (default today; after ~17:00 local
      also brief tomorrow with `--days 2`). Returns events (remote-ics + feeds),
      follow-ups due/overdue, birthdays and reconnects, invoices due, budget alerts.
+   - **Bank sync**: if `sec plaid status` lists linked `items` and
+     `plaid_sync_on_briefing` is true (`sec config`), run `sec plaid sync` before
+     `briefing-data` so budget alerts include today's card charges (scheduled runs
+     too). Mention new bank expenses in one line; on an error, say the bank needs
+     attention (expenses skill) and carry on.
    - If `calendar_backend` is `connector`: fetch the same day's events from the
      calendar tool and merge with the feed events from `briefing-data`.
    - If `email_backend` is `connector`: search for unread / needs-reply mail

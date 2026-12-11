@@ -8,7 +8,7 @@ import readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import {
   defaultSettings, readPointer, writePointer, pointerPath, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
-  expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND, studyOn,
+  expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND, studyOn, POINTER_ONLY,
 } from './config.mjs';
 import { readNoteText, parseInlineList } from './yaml.mjs';
 import { isValidTz } from './tz.mjs';
@@ -16,6 +16,7 @@ import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
 import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resend.mjs';
+import { CRED_FIELDS, ENVS as PLAID_ENVS, plaidCreds, redactId, validClientId, validSecret, CATEGORY_ENTRY } from './plaid.mjs';
 
 export function obsidianConfigPaths() {
   const h = os.homedir();
@@ -121,6 +122,26 @@ export function validateSettings(s) {
   { const n = Number(s.time_min_samples); if (!Number.isInteger(n) || n < 1 || n > 20) errs.push('time_min_samples must be a whole number from 1 to 20 (estimates use the last 20 sessions of a kind)'); }
   for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) errs.push(e); }
   errs.push(...validateStudySettings(s));
+  errs.push(...validatePlaidSettings(s));
+  return errs;
+}
+
+export function validatePlaidSettings(s) {
+  const errs = [];
+  for (const e of list(s.plaid_category_map)) if (!CATEGORY_ENTRY.test(e)) errs.push(`plaid_category_map: "${e}" must be PLAID_CATEGORY=category (e.g. FOOD_AND_DRINK_COFFEE=coffee; category lowercase)`);
+  for (const c of list(s.plaid_skip_categories)) if (!/^[A-Z][A-Z0-9_]*$/.test(c)) errs.push(`plaid_skip_categories: "${c}" must be a Plaid category like TRANSFER_OUT`);
+  for (const c of list(s.plaid_country_codes)) if (!/^[A-Z]{2}$/.test(c)) errs.push(`plaid_country_codes: "${c}" must be a two-letter country code like US`);
+  if (!list(s.plaid_country_codes).length) errs.push('plaid_country_codes needs at least one country (e.g. US)');
+  { const n = Number(s.plaid_sync_days); if (!Number.isInteger(n) || n < 1 || n > 730) errs.push('plaid_sync_days must be a whole number from 1 to 730'); }
+  return errs;
+}
+
+// Machine-local Plaid values given to init (--set or prompts): checked here, never put in Settings.md.
+export function validatePlaidCreds(sec) {
+  const errs = [];
+  if (sec[CRED_FIELDS.client_id] && !validClientId(sec[CRED_FIELDS.client_id])) errs.push('plaid_client_id must be the client_id from dashboard.plaid.com (letters and digits)');
+  if (sec[CRED_FIELDS.secret] && !validSecret(sec[CRED_FIELDS.secret])) errs.push('plaid_secret must be a Plaid secret (letters and digits)');
+  if (sec[CRED_FIELDS.env] && !PLAID_ENVS.includes(sec[CRED_FIELDS.env])) errs.push(`plaid_env must be ${PLAID_ENVS.join(' or ')}`);
   return errs;
 }
 
@@ -170,7 +191,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
   // the end of step 1, once the vault/root are actually known. Nothing reads
   // `s` before then (step 2 is the first use).
   const s = { ...defaults };
-  const secrets = {}; // machine-local secrets (the Resend API key): pointer file only, never Settings.md
+  const secrets = {}; // machine-local values (Resend key, Plaid keys and env): pointer file only, never Settings.md
   let rl = null;
   const ask = async (q, def = '') => {
     if (!interactive) return def;
@@ -287,6 +308,21 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
 
     s.currency = await ask('Currency for expenses', s.currency);
 
+    // Bank sync (optional). Keys go in the pointer file on this computer only.
+    if (interactive) {
+      const cur = plaidCreds(prevPtr, {});
+      log(`\n-- Bank sync (optional) --\n  Import card and bank transactions as expenses through Plaid (plaid.com). You need your own\n  Plaid keys from dashboard.plaid.com → Developers → Keys. Kept in ${pointerPathHint()} on this computer only.${cur.clientId ? ` Current: ${redactId(cur.clientId)} (${cur.env})` : ''}`);
+      const want = await choose('Set up bank sync now?', ['y', 'n'], 'n');
+      if (want === 'y') {
+        secrets[CRED_FIELDS.env] = await choose('Plaid environment', PLAID_ENVS, cur.env || 'sandbox');
+        const id = await ask(cur.clientId ? 'Plaid client_id (Enter keeps the current one)' : 'Plaid client_id', '');
+        if (id) secrets[CRED_FIELDS.client_id] = id;
+        const sec = await ask(cur.secret ? 'Plaid secret for that environment (Enter keeps the current one)' : 'Plaid secret for that environment', '');
+        if (sec) secrets[CRED_FIELDS.secret] = sec;
+        log('  Then connect a bank with: sec plaid link');
+      }
+    }
+
     // 7. Automatic briefings (installed separately with `sec schedule install`)
     if (interactive) log('\n-- Automatic briefings --\n  A morning brief (what to do today) and an evening recap (what got done, what is left).\n  Type "off" to skip one.');
     s.briefing_morning = await ask('Morning brief at (HH:MM)', s.briefing_morning || 'off');
@@ -310,26 +346,32 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
 
     // apply --set overrides last
     for (const [k, v] of Object.entries(sets)) {
-      if (k === KEY_FIELD) { secrets[KEY_FIELD] = String(v).trim(); continue; } // machine-local secret, never Settings.md
+      if (POINTER_ONLY.includes(k)) { secrets[k] = String(v).trim(); continue; } // machine-local, never Settings.md
       if (!(k in defaults) && !isFolderKey(k)) throw new Error(`Unknown setting "${k}"`);
       s[k] = coerce(k, v, defaults);
     }
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'calendar_apple_names']) s[k] = list(s[k]);
-    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns']) s[k] = list(s[k]);
+    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns', 'plaid_category_map', 'plaid_skip_categories', 'plaid_country_codes']) s[k] = list(s[k]);
+    s.plaid_country_codes = s.plaid_country_codes.map((c) => c.toUpperCase());
     for (const k of ['briefing_morning', 'briefing_evening']) if (String(s[k]).trim() === 'off') s[k] = '';
     s.tags = [`${s.tag_prefix}/settings`];
     const errs = validateSettings(s);
     if (secrets[KEY_FIELD] && !validKey(secrets[KEY_FIELD])) errs.push('resend_api_key must look like a Resend API key (re_...)');
+    errs.push(...validatePlaidCreds(secrets));
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
     const ptr = { vault: vaultPath, root: rootFolder, ...Object.fromEntries(MACHINE_ONLY.map((k) => [k, s[k]])) };
-    // The Resend key is machine-local too: keep the old one unless a new one was given ('' removes it).
-    const key = KEY_FIELD in secrets ? secrets[KEY_FIELD] : prevPtr?.[KEY_FIELD];
-    if (key) ptr[KEY_FIELD] = key;
+    // Keys and secrets are machine-local too: keep the old ones unless a new one was given ('' removes it).
+    // Anything else already in the pointer (written by a newer or other command) is kept as is.
+    for (const [k, v] of Object.entries(prevPtr || {})) if (!(k in ptr) && !POINTER_ONLY.includes(k)) ptr[k] = v;
+    for (const k of POINTER_ONLY) {
+      const v = k in secrets ? secrets[k] : prevPtr?.[k];
+      if (v) ptr[k] = v;
+    }
     writePointer(ptr);
     const { type, tags, ...rest } = s;
     for (const k of MACHINE_ONLY) delete rest[k]; // rewriting Settings.md also drops any copy left there
-    delete rest[KEY_FIELD]; // and any API key pasted into it by hand
+    for (const k of POINTER_ONLY) delete rest[k]; // and any API key or Plaid secret pasted into it by hand
     const sp = writeSettings(ptr, { type: 'settings', tags, ...rest });
     const cfg = loadConfig();
     ensureLayout(cfg);
