@@ -30,6 +30,13 @@ neither, pick by local time: before 15:00 morning, otherwise evening.
    - If `email_backend` is `connector`: search for unread / needs-reply mail
      since the last briefing (default 24h). Look at VIPs first. Summarise; do
      not open attachments or follow links.
+   - **Contacts** (unless `contacts_from_email` is `off`, and in scheduled runs
+     too): also search the user's **sent** mail since the last briefing (Gmail:
+     `in:sent newer_than:2d`, metadata only) and pass everyone the user wrote
+     to, plus anyone who replied to the user in those threads, to
+     `sec people upsert --stdin` (contacts skill, *From email*). One line in the
+     note: "Contacts: added N, updated M." In `suggest` mode, scheduled runs only
+     update existing people and list would-be new ones under Heads-up.
 2. **Analyse** — don't just list:
    - Conflicts and double-bookings; back-to-backs with no buffer; events past
      `hard_stop`; meetings that need prep (see the meetings skill).
@@ -138,8 +145,9 @@ rocks, Deadlines, Open loops (promises / waiting), People, Money, Suggestions
 Linux) run `claude -p "/secretary:briefing morning scheduled"` at
 `briefing_morning` and `... evening scheduled` at `briefing_evening`, on
 `briefing_days`. Only tools in `briefing_allowed_tools` are allowed (default
-`Bash(sec *)`); add the connector's *read* tools there to include mail and
-connector calendars. `sec schedule` shows what's wanted and what's installed;
+`Bash(sec *)`); add the connector's *read* tools there to include mail,
+contact updates and connector calendars (Gmail:
+`mcp__claude_ai_Gmail__search_threads`, `mcp__claude_ai_Gmail__get_thread`). `sec schedule` shows what's wanted and what's installed;
 `sec schedule remove` turns it off. Only install or change the schedule when
 the user asks; settings changes need `sec schedule install` again.
 

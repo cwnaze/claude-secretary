@@ -383,6 +383,123 @@ test('dashboard server: read-only API, localhost only, no path escapes', async (
   } finally { server.close(); }
 });
 
+test('CLI note fields: inline lists keep wikilinks and drop quotes', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V')).code, 0);
+  const r = run('note', 'new', '--type', 'meeting', '--title', 'M',
+    '--field', 'attendees=["[[Jane Doe]]", "[[Sam Lee|Sam]]"]', '--field', 'others=[[[A]], [[B|x, y]]]',
+    '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'counterpart=[[Jane Doe]]',
+    '--field', 'pair=[[Jane Doe]], [[Sam Lee]]');
+  assert.equal(r.code, 0, r.err);
+  const { data } = readNoteText(fs.readFileSync(r.json.absolute, 'utf8'));
+  assert.deepEqual(data.attendees, ['[[Jane Doe]]', '[[Sam Lee|Sam]]']);
+  assert.deepEqual(data.others, ['[[A]]', '[[B|x, y]]']);
+  assert.deepEqual(data.aliases, ['Jane', 'jane@acme.com']);
+  assert.equal(data.counterpart, '[[Jane Doe]]');
+  assert.equal(data.pair, '[[Jane Doe]], [[Sam Lee]]'); // not a flow list: links stay whole
+});
+
+test('people upsert: creates correspondents, refreshes known people, skips machines and self', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'my_emails=[me@x.com]').code, 0);
+  run('note', 'new', '--type', 'person', '--title', 'Jane Doe', '--field', 'email=jane@acme.com', '--field', 'org=Acme Corp', '--field', 'last_contact=2026-11-01');
+  run('note', 'new', '--type', 'person', '--title', 'Ana Ruiz');
+  const people = (...extra) => {
+    const r = spawnSync(process.execPath, [SEC, 'people', 'upsert', '--stdin', ...extra], {
+      env: { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '' }, encoding: 'utf8',
+      input: JSON.stringify([
+        { email: 'Sam@Globex.com', name: 'Lee, Sam', date: '2026-11-10', org: 'Globex', bio: 'Designer at Globex;\n works with the user on the launch.' },
+        { email: 'sam@globex.com', name: 'Sam Lee', date: '2026-11-12' },
+        { email: 'jane@acme.com', name: 'Jane', date: '2026-10-01', org: 'Other' },
+        { email: 'jane.doe@gmail.com', name: 'Jane Doe', date: '2026-11-13' },
+        { email: 'ana@ruiz.dev', name: 'Ana Ruiz', date: '2026-11-11' },
+        { email: 'no-reply@github.com', name: 'GitHub' },
+        { email: 'billing+eu@stripe.com', name: 'Stripe' },
+        { email: 'ME@x.com', name: 'Me' },
+        { email: 'who@x.com' },
+        { email: 'not-an-email', name: 'X' },
+      ]),
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const dry = people('--dry-run');
+  assert.equal(dry.counts.created, 1);
+  assert.equal(findIn(home, 'Sam Lee'), null, 'dry run writes nothing');
+
+  const res = people();
+  assert.deepEqual(res.results.map((x) => [x.email, x.status, x.reason]), [
+    ['sam@globex.com', 'created', undefined], ['sam@globex.com', 'updated', undefined], ['jane@acme.com', 'unchanged', undefined],
+    ['jane.doe@gmail.com', 'review', res.results[3].reason], ['ana@ruiz.dev', 'updated', undefined],
+    ['no-reply@github.com', 'skipped', 'automated'], ['billing+eu@stripe.com', 'skipped', 'automated'], ['me@x.com', 'skipped', 'self'],
+    ['who@x.com', 'skipped', 'no_name'], ['not-an-email', 'skipped', 'invalid_email'],
+  ]);
+  const sam = readNoteText(fs.readFileSync(findIn(home, 'Sam Lee'), 'utf8')).data;
+  assert.deepEqual([sam.email, sam.org, sam.last_contact, sam.source], ['sam@globex.com', 'Globex', '2026-11-12', 'email']);
+  assert.equal(sam.bio, 'Designer at Globex; works with the user on the launch.');
+  const keep = run('people', 'upsert', '--email', 'sam@globex.com', '--date', '2026-11-01', '--bio', 'Something else');
+  assert.equal(keep.json.results[0].status, 'unchanged', 'an existing bio is never overwritten');
+  const bioOnly = run('people', 'upsert', '--email', 'ana@ruiz.dev', '--bio', 'Met at the conference.');
+  assert.deepEqual(bioOnly.json.results[0].changes, ['bio'], 'no --date leaves last_contact alone');
+  const fresh = run('people', 'upsert', '--email', 'new.person@corp.com', '--name', 'New Person');
+  assert.equal(readNoteText(fs.readFileSync(findIn(home, 'New Person'), 'utf8')).data.last_contact, undefined);
+  const jane = readNoteText(fs.readFileSync(findIn(home, 'Jane Doe'), 'utf8')).data;
+  assert.deepEqual([jane.org, jane.last_contact], ['Acme Corp', '2026-11-01'], 'never overwrites or moves last_contact back');
+  const ana = readNoteText(fs.readFileSync(findIn(home, 'Ana Ruiz'), 'utf8')).data;
+  assert.deepEqual([ana.email, ana.aliases, ana.last_contact], ['ana@ruiz.dev', ['ana@ruiz.dev'], '2026-11-11']);
+
+  const ok = run('people', 'upsert', '--email', 'jane.doe@gmail.com', '--name', 'Jane Doe', '--date', '2026-11-13', '--confirmed');
+  assert.equal(ok.json.results[0].status, 'updated');
+  const jane2 = readNoteText(fs.readFileSync(findIn(home, 'Jane Doe'), 'utf8')).data;
+  assert.deepEqual([jane2.email, jane2.aliases, jane2.last_contact], ['jane@acme.com', ['jane.doe@gmail.com'], '2026-11-13']);
+});
+
+test('people: automated, shared and bulk-mail senders are not people', async () => {
+  const { isAutomatedAddress, cleanName } = await import('../skills/secretary/scripts/lib/people.mjs');
+  for (const [e, n] of [['fdmsupport@printer.com'], ['x9f2@email.helpdesk.io'], ['credentials@mail.school.com'], ['contactus@clinic.com'],
+    ['stokeshiring@agency.gov'], ['app_scheduling@agency.gov'], ['applicant_pre_screen@agency.gov'], ['official@shop.com'],
+    ['a.person@vendor.com', 'Support'], ['desk@clinic.com', '_CONTACTUS'], ['ops@acme.com', 'Acme Team']]) {
+    assert.ok(isAutomatedAddress(e, n), e);
+  }
+  for (const e of ['jane.doe@acme.com', 'alec.schenning@civsail.com', 'romanmiller@ufl.edu', 'dylan.keller6205@gmail.com', 'teammate@x.com']) {
+    assert.ok(!isAutomatedAddress(e, 'Jane Doe'), e);
+  }
+  assert.equal(cleanName('Dempsey, Brian'), 'Brian Dempsey');
+  assert.equal(cleanName('jane@acme.com'), null);
+});
+
+function findIn(home, title) {
+  const f = path.join(home, 'V', 'Secretary', 'People', `${title}.md`);
+  return fs.existsSync(f) ? f : null;
+}
+
+test('dashboard server: contacts list links follow-ups and meetings to people', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);
+  run('note', 'new', '--type', 'person', '--title', 'Jane Doe', '--field', 'aliases=[Jane, jane@acme.com]', '--field', 'org=Acme',
+    '--field', 'last_contact=2020-01-01', '--field', 'cadence_days=30', '--field', 'birthday=05-04', '--body', 'Met at the offsite.\n\n- 2026-11-01 prefers mornings');
+  run('note', 'new', '--type', 'person', '--title', 'adam Ng');
+  run('note', 'new', '--type', 'followup', '--title', 'Send Jane the deck', '--field', 'kind=promise', '--field', 'counterpart=[[Jane Doe|Jane]]', '--field', 'due=2020-02-01');
+  run('note', 'new', '--type', 'followup', '--title', 'Old', '--field', 'counterpart=[[Jane Doe]]', '--field', 'status=done');
+  run('note', 'new', '--type', 'meeting', '--title', '2026-11-07 Standup', '--field', 'date=2026-11-07T09:00', '--field', 'attendees=["[[Jane]]", "[[Sam Lee]]"]');
+  const getConfig = () => { const prev = process.env.HOME; process.env.HOME = home; try { return loadConfig(); } finally { process.env.HOME = prev; } };
+  const server = createServer({ uiDir: home, getConfig });
+  const port = await listen(server, 0);
+  try {
+    const d = await (await fetch(`http://127.0.0.1:${port}/api/contacts`)).json();
+    assert.deepEqual(d.people.map((p) => p.name), ['adam Ng', 'Jane Doe']);
+    const jane = d.people[1];
+    assert.equal(jane.org, 'Acme');
+    assert.equal(jane.reconnect_due, '2020-01-31');
+    assert.ok(jane.overdue_days > 0);
+    assert.match(jane.next_birthday, /-05-04$/);
+    assert.deepEqual(jane.followups.map((f) => [f.title, f.overdue]), [['Send Jane the deck', true]]);
+    assert.deepEqual(jane.meetings.map((m) => m.date), ['2026-11-07']);
+    assert.match(jane.notes, /prefers mornings/);
+    assert.equal(d.people[0].overdue_days, null);
+  } finally { server.close(); }
+});
+
 test('dashboard settings: patch Settings.md through validation, same-site JSON only', async () => {
   const { home, run } = sandbox();
   assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'calendar_feeds=https://p01.example.com/published/2/abcdefghijklmnopSECRETTOKEN,webcal://b.example/x.ics').code, 0);

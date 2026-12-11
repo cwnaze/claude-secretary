@@ -1,0 +1,43 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+const REFRESH_MS = 60_000;
+
+export type ApiState<T> =
+  | { status: 'loading' }
+  | { status: 'ready'; data: T }
+  | { status: 'not_set_up'; message: string }
+  | { status: 'offline' };
+
+// Fetches a read-only /api/* view, refreshing every minute and when the tab regains focus,
+// so a pinned tab keeps up with the vault and the clock. `url` null = wait.
+export function useApi<T>(url: string | null): ApiState<T> {
+  const [state, setState] = useState<ApiState<T>>({ status: 'loading' });
+  const req = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!url) return;
+    const id = ++req.current;
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      const body = await res.json().catch(() => null);
+      if (id !== req.current) return;
+      if (res.ok && body) setState({ status: 'ready', data: body });
+      else if (res.status === 503) setState({ status: 'not_set_up', message: body?.message ?? '' });
+      else setState({ status: 'offline' });
+    } catch {
+      if (id === req.current) setState({ status: 'offline' });
+    }
+  }, [url]);
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, REFRESH_MS);
+    const onFocus = () => { if (document.visibilityState === 'visible') load(); };
+    document.addEventListener('visibilitychange', onFocus);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onFocus); };
+  }, [load]);
+
+  return state;
+}

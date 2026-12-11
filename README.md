@@ -63,7 +63,7 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 | `/secretary:calendar` | Free-time search, booking/moving/cancelling, conflicts, scheduling drafts |
 | `/secretary:meetings` | Prep briefs and agendas, minutes, action items → follow-ups, recap drafts |
 | `/secretary:followups` | To-dos, promises you made, things you're waiting on, nudges, weekly review |
-| `/secretary:contacts` | Person notes, birthdays, last contact, keep-in-touch reminders |
+| `/secretary:contacts` | Person notes, birthdays, last contact, keep-in-touch reminders; people you email with are added automatically (`contacts_from_email`) |
 | `/secretary:expenses` | Receipts, reimbursements, invoices/bills, monthly budget |
 
 You don't have to type the commands: "brief me", "when am I free Thursday?" or
@@ -195,7 +195,9 @@ Secretary through Claude.
 `--open` to open your browser). Outside Claude Code, run `npx claude-secretary ui`; it reads the
 same vault and doesn't need Claude Code running. The home page is today's briefing: your day ruled by the hour
 with the current time marked, drafts held for your OK, blocked send attempts, follow-ups due,
-people to reach this week, and this month's spend. Rows open the note in Obsidian. The Settings
+people to reach this week, and this month's spend. Contacts is your address book: search,
+who's due a catch-up or has a birthday coming, and for each person their details, open
+follow-ups, meetings and notes. Rows open the note in Obsidian. The Settings
 page edits `Settings.md`: permissions, profile, working hours, calendar, briefing times and vault
 options, checked by the same validation as setup. The other sections aren't built yet.
 

@@ -49,6 +49,8 @@ export function defaultSettings() {
     permission_manage_calendar: 'ask',
     currency: 'USD',
     keep_in_touch_days: 90,
+    contacts_from_email: 'auto',
+    my_emails: [],
     briefing_morning: '07:30',
     briefing_evening: '18:00',
     briefing_days: ['mon', 'tue', 'wed', 'thu', 'fri'],
@@ -161,6 +163,13 @@ Each outbound action is one of:
 - **organize_by: tags** — notes sit flat in this folder and are grouped by tags
   like \`#${'secretary'}/followup\`. Every note also has a \`type\` property, so you can switch
   modes at any time without breaking anything.
+
+## Contacts
+- **contacts_from_email** — when Claude reads your email, people you've actually corresponded
+  with become contacts. **auto**: add new people and refresh \`last_contact\` without asking.
+  **suggest**: refresh existing contacts, but list new people and ask first. **off**: never.
+  Newsletters, no-reply and shared inboxes (support@, billing@…) are always skipped.
+- **my_emails** — your own addresses, so you never become your own contact.
 
 ## Calendar
 - **calendar_backend: remote-ics** — Claude edits \`calendar_file\` and runs

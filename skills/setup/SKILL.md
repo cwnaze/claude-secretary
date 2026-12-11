@@ -61,12 +61,19 @@ otherwise. Keep it to as few rounds as possible:
    calendars). Optional. They're saved in `~/.claude-secretary.json` on this
    computer only, never in the vault, since the links often contain private
    keys; tell the user each computer sharing the vault needs its own.
-7. **Email / messaging** — connector or none for each.
+7. **Email / messaging** — connector or none for each. With an email connector,
+   ask for the user's own addresses (`my_emails`; offer the one the connector
+   reports) and whether to add people they email as contacts automatically
+   (`contacts_from_email`: `auto` default, `suggest`, `off`). If they also want
+   automatic briefings, add the connector's read tools to
+   `briefing_allowed_tools` so unattended runs can read mail and keep contacts
+   current (Gmail: `mcp__claude_ai_Gmail__search_threads`,
+   `mcp__claude_ai_Gmail__get_thread`).
 8. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,
    `manage_calendar: ask`. Explain off / ask / auto in one line each. Never
    suggest `auto` yourself.
-8. **Automatic briefings** — a morning brief and an evening recap, written on
+9. **Automatic briefings** — a morning brief and an evening recap, written on
    their own. Ask whether they want them, and at what times / on which days
    (defaults 07:30 and 18:00, Mon–Fri). `--set briefing_morning=` (blank)
    turns one off.
@@ -81,6 +88,7 @@ sec init --non-interactive --vault "/path/to/vault" --root Secretary \
   --set calendar_backend=remote-ics --set calendar_file="/path/to/calendar.ics" \
   --set calendar_public_url="https://..." --set calendar_bucket=my-bucket \
   --set calendar_key=calendar.ics --set calendar_feeds="https://...,https://..." \
+  --set "my_emails=casey@example.com" --set contacts_from_email=auto \
   --set calendar_apple=macos --set "calendar_apple_names=Work, Personal"
 ```
 

@@ -11,6 +11,8 @@ import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
 import { readMain, writeMain, backup, collectEvents, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
 import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
+import { parseInlineList } from './lib/yaml.mjs';
+import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
@@ -35,6 +37,8 @@ Vault notes
 Views
   followups due [--days 0]
   people due [--days 14]
+  people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--bio TEXT] [--dry-run] [--confirmed]
+                --stdin  reads a JSON array of {email, name, date, org, role, bio} instead
   invoices due [--days 7]
   expenses summary [--month YYYY-MM]
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
@@ -92,7 +96,7 @@ function typedKv(arr = []) {
   for (const [k, v] of Object.entries(o)) {
     if (/^-?\d+(\.\d+)?$/.test(v)) o[k] = Number(v);
     else if (v === 'true' || v === 'false') o[k] = v === 'true';
-    else if (v.startsWith('[') && v.endsWith(']') && !v.startsWith('[[')) o[k] = v.slice(1, -1).split(',').map((x) => x.trim()).filter(Boolean);
+    else if (parseInlineList(v)) o[k] = parseInlineList(v);
   }
   return { ...o, ...lists };
 }
@@ -262,7 +266,20 @@ async function main() {
     }
 
     case 'followups': out(followupsDue(cfg, Number(flags.days ?? 0))); return;
-    case 'people': out(peopleDue(cfg, Number(flags.days ?? 14))); return;
+    case 'people': {
+      if (sub === 'upsert') {
+        let items;
+        if (flags.stdin) {
+          try { items = JSON.parse(readStdin()); } catch (e) { throw new Error(`--stdin expects a JSON array of {email, name, date, org, role}: ${e.message}`); }
+          if (!Array.isArray(items)) items = [items];
+        } else {
+          if (!flags.email || flags.email === true) throw new Error('--email is required (or --stdin with a JSON array)');
+          items = [{ email: flags.email, name: flags.name, date: flags.date, org: flags.org, role: flags.role, bio: flags.bio }];
+        }
+        out(upsertPeople(cfg, items, { dryRun: !!flags['dry-run'], confirmed: !!flags.confirmed })); return;
+      }
+      out(peopleDue(cfg, Number(flags.days ?? 14))); return;
+    }
     case 'invoices': out(invoicesDue(cfg, Number(flags.days ?? 7))); return;
     case 'expenses': out(expenseSummary(cfg, flags.month || todayIn(tz).slice(0, 7))); return;
 
