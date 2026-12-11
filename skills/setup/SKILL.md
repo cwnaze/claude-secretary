@@ -61,14 +61,24 @@ otherwise. Keep it to as few rounds as possible:
    calendars). Optional. They're saved in `~/.claude-secretary.json` on this
    computer only, never in the vault, since the links often contain private
    keys; tell the user each computer sharing the vault needs its own.
-7. **Email / messaging** — connector or none for each. With an email connector,
+7. **Email / messaging** — for email: `connector` (a connected tool such as
+   Gmail/Outlook), `resend` (send and receive through Resend with their own
+   domain) or `none`; for messaging: connector or none. With an email connector,
    ask for the user's own addresses (`my_emails`; offer the one the connector
    reports) and whether to add people they email as contacts automatically
    (`contacts_from_email`: `auto` default, `suggest`, `off`). If they also want
    automatic briefings, add the connector's read tools to
    `briefing_allowed_tools` so unattended runs can read mail and keep contacts
    current (Gmail: `mcp__claude_ai_Gmail__search_threads`,
-   `mcp__claude_ai_Gmail__get_thread`).
+   `mcp__claude_ai_Gmail__get_thread`). For `resend` ask for:
+   - the **from address** (`resend_from`, e.g. `Name <you@their-domain.com>`) on a
+     domain they verified in Resend;
+   - the **API key**. Best: they run `pbpaste | sec email key set` (or set
+     `RESEND_API_KEY`) themselves so the key never enters the chat. If they paste
+     it to you, pass it as `--set resend_api_key=...`: it is written only to
+     `~/.claude-secretary.json`, never the vault. Never repeat the key back.
+   - whether they want **receiving**: it needs inbound turned on for the domain
+     in Resend (MX record) and a full-access key. `sec check` confirms the key.
 8. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,
    `manage_calendar: ask`. Explain off / ask / auto in one line each. Never
@@ -105,7 +115,8 @@ sec init --non-interactive --vault "/path/to/vault" --root Secretary \
   --set calendar_public_url="https://..." --set calendar_bucket=my-bucket \
   --set calendar_key=calendar.ics --set calendar_feeds="https://...,https://..." \
   --set "my_emails=casey@example.com" --set contacts_from_email=auto \
-  --set calendar_apple=macos --set "calendar_apple_names=Work, Personal"
+  --set calendar_apple=macos --set "calendar_apple_names=Work, Personal" \
+  --set email_backend=resend --set "resend_from=Casey <casey@example.com>"
 ```
 
 Only pass `--set` for values the user gave; omitted keys keep their defaults or

@@ -31,13 +31,14 @@ the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 .claude-plugin/plugin.json       plugin manifest (name MUST stay "secretary", see Invariants)
 .claude-plugin/marketplace.json  marketplace "cwnaze", one plugin, source "./" (repo root)
 bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs; on Claude's PATH while the plugin is enabled
-hooks/hooks.json                 PreToolUse hook on matcher "mcp__.*" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
+hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
 cli/claude-secretary.mjs         npm bin: init | install | config | check | uninstall (shells out to `claude plugin ...`)
 skills/<name>/SKILL.md           10 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses, study
 skills/secretary/references/     settings.md (every setting), vault.md (note schemas), safety.md (permission model)
 skills/secretary/scripts/sec.mjs the helper CLI (arg parsing, commands, views, ics subcommands)
 skills/secretary/scripts/lib/
+  args.mjs      parseArgs(): sec's argument parser, shared with the guard so it reads sec command lines exactly like sec
   config.mjs    pointer file + Settings.md loading, defaultSettings(), permission(), SETTINGS_BODY
   vault.mjs     createNote / setFields / appendToNote / findNotes / logAction / ensureLayout, TYPE_FOLDERS
   yaml.mjs      minimal frontmatter parser/serializer (flat keys, scalars, lists, one level of maps / lists of maps) that preserves unknown keys
@@ -45,6 +46,8 @@ skills/secretary/scripts/lib/
   ics.mjs       RFC 5545 parse, RRULE expansion, freeSlots, byte-preserving add/rewrite/patch of VEVENTs
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
+  email.mjs     API_BACKENDS registry for `sec email` (resend today); add providers here
+  resend.mjs    Resend client (global fetch): send / listReceived / getReceived, key lookup (env > pointer), redactKey/scrub
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
@@ -67,6 +70,8 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   `<vault>/<root>/Settings.md` (default root `Secretary`). `loadConfig()` = `defaultSettings()`
   overlaid with Settings.md frontmatter, then with the pointer's machine-only keys. A Settings.md
   that still holds feeds is read but flagged by `sec check`; `sec init` moves them out.
+  Secrets (`MACHINE_SECRETS`: `resend_api_key`) also live only in the pointer but are kept out of
+  the settings object entirely, so `sec config`/the dashboard can't print them.
 - **Skills** never touch the vault directly; they call `sec` (`sec note new|set|append`,
   `sec find`, views, `sec ics ...`). Skill bodies say: use `sec`, else
   `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"`. Each skill has
@@ -83,9 +88,15 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   from before Secretary are seen. Duplicate titles get ` 2`, ` 3`.
 - **Permissions**: `permission_{send_email,send_invites,contact_people,manage_calendar}` ∈ `off|ask|auto`.
   Defaults off/off/off/ask. Unknown values → `off`. Enforced in three places:
-  1. `sec ics add|update|delete|publish` → `gate()` in sec.mjs (exit 3/4).
+  1. `sec ics add|update|delete|publish` and `sec email send` → `gate()` in sec.mjs (exit 3/4).
   2. `hooks/guard.mjs` on every MCP tool call: deny (off), Claude Code approval prompt (ask),
      no output (auto / unclassified / secretary not set up). Unreadable config → deny gated calls.
+     It also runs on `Bash`: `classifyBash()` in `lib/guard.mjs` (using sec's own `parseArgs`, unwrapping
+     sh -c, eval and env/sudo/timeout/xargs-style wrappers) finds gated `sec` commands
+     (`email send`, `ics add|update|delete|publish`; never reads, `--dry-run` or `--help`) and
+     applies the same decisions. Under `ask` it prompts only when sec would act (`--confirmed`,
+     or `ics publish`), since sec exits 4 otherwise. This matters because skills pre-allow
+     `Bash(sec *)`, so without it a model could add `--confirmed` by itself.
   3. Skill instructions (`sec can <action>` before acting) for anything the hook can't see.
 - **Calendar**: `calendar_backend` is `remote-ics` (local master `.ics` → `calendar_publish_command`,
   default `npx --yes wrangler r2 object put "{bucket}/{key}" ... --remote`) or `connector`
@@ -193,7 +204,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 ```bash
 H=$(mktemp -d); export HOME=$H
 claude plugin marketplace add ./ && claude plugin install secretary@cwnaze
-claude plugin details secretary          # 10 skills, 1 PreToolUse hook, token cost
+claude plugin details secretary          # 10 skills, 2 PreToolUse hooks (mcp__.*, Bash), token cost
 node skills/secretary/scripts/sec.mjs init --non-interactive --vault "$H/V"
 echo '{"tool_name":"mcp__claude_ai_Gmail__send_email","tool_input":{}}' | node hooks/guard.mjs   # → deny
 ```

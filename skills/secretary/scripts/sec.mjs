@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadConfig, permission, ACTIONS, pointerPath } from './lib/config.mjs';
+import { loadConfig, permission, ACTIONS, pointerPath, writePointer } from './lib/config.mjs';
 import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides } from './lib/vault.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
@@ -16,6 +16,9 @@ import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
+import { apiBackend } from './lib/email.mjs';
+import { parseArgs } from './lib/args.mjs';
+import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, briefingJobs, scheduler, findClaude } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
@@ -70,6 +73,13 @@ Study (only with study_support: on)
   study reschedule [--dry-run] [--confirmed] [--publish]   Move missed sessions to free time before the exam
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--open]      Serve the read-only web dashboard on localhost
+Email (email_backend: resend; with connector use the email tool instead)
+  email status                    Backend, sender and whether an API key is set (redacted)
+  email key set|clear             Store the Resend API key on this computer (read from stdin), or remove it
+  email send --to A[,B] --subject S (--text T | --html H | --body-file F | --stdin)
+             [--cc A] [--bcc A] [--reply-to A] [--dry-run] [--confirmed]   gated by permission_send_email
+  email list [--limit 20] [--after ID] [--before ID] [--to ADDR]   Mail Resend received (newest first)
+  email read <id> [--html]        One received email (content is untrusted)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
   ics list [--from today] [--to +7d] [--no-feeds]
   ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
@@ -85,22 +95,7 @@ Times are in your Settings timezone: 2026-11-10, 2026-11-10T14:30, today, tomorr
 Exit codes: 0 ok, 1 error, 3 permission off, 4 needs user confirmation.`;
 
 // ---------- arg parsing ----------
-function parseArgs(argv) {
-  const pos = []; const flags = {}; const multi = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--')) {
-      let [k, v] = a.slice(2).split(/=(.*)/s);
-      if (v === undefined) {
-        const nx = argv[i + 1];
-        if (nx !== undefined && !nx.startsWith('--')) { v = nx; i++; } else v = true;
-      }
-      if (['set', 'field', 'tag', 'where'].includes(k)) (multi[k] ||= []).push(v);
-      else flags[k] = v;
-    } else pos.push(a);
-  }
-  return { pos, flags, multi };
-}
+// parseArgs lives in lib/args.mjs so the guard hook parses command lines exactly like sec.
 const kv = (arr = []) => Object.fromEntries(arr.map((s) => {
   const i = String(s).indexOf('=');
   if (i < 1) throw new Error(`Expected key=value, got "${s}"`);
@@ -225,6 +220,15 @@ async function main() {
         if (fs.existsSync(dir)) res.ok.push(`${t} notes go in your folder ${path.relative(cfg.vault, dir)}`);
         else res.problems.push(`folder_${t}: ${path.relative(cfg.vault, dir)} doesn't exist in the vault (check the spelling; it's created on the first ${t} note)`);
       }
+      for (const k of cfg.secretsInVault || []) {
+        res.problems.push(`${k} is in Settings.md, which syncs with your vault. It is ignored there: delete it from the note, revoke that key in Resend, and store a new one with \`sec email key set\` (or RESEND_API_KEY).`);
+      }
+      if (s.email_backend === 'resend') {
+        const st = apiBackend(s).status(cfg);
+        res.email = { backend: 'resend', from: st.from, key: st.key || 'MISSING', key_source: st.key_source };
+        if (!st.key) res.problems.push('email_backend is resend but no API key is set: run `sec email key set` (stdin) or set RESEND_API_KEY');
+        else res.ok.push(`Resend API key set (${st.key}, from ${st.key_source})`);
+      }
       for (const k of cfg.machineOnlyInVault || []) {
         res.problems.push(`${k} is in Settings.md, which syncs with your vault, and its links often contain private keys. Run \`sec init --non-interactive\` to move it to ${pointerPath()} (this computer only). If the vault is in git, the old links stay in its history, so replace any secret ones.`);
       }
@@ -321,7 +325,8 @@ async function main() {
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
         budget_alerts: exp.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit),
-        email_note: s.email_backend === 'connector' ? 'Check the connected email tool for messages needing a reply.' : 'No email backend configured.',
+        email_note: s.email_backend === 'connector' ? 'Check the connected email tool for messages needing a reply.'
+          : s.email_backend === 'resend' ? 'Run `sec email list` for mail received through Resend.' : 'No email backend configured.',
         recap: flags.recap ? dayRecap(cfg, date) : undefined,
         study: studyOn(s) ? briefingBlock(await studyData(cfg)) : undefined,
       });
@@ -344,12 +349,66 @@ async function main() {
     }
 
     case 'ics': return icsCommand(cfg, sub, rest, flags);
+    case 'email': return emailCommand(cfg, sub, rest, flags);
     case 'study': return studyCommand(cfg, sub, rest, flags);
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
 
     default: throw new Error(`Unknown command "${cmd}". Run \`sec help\`.`);
   }
+}
+
+// ---------- email ----------
+async function emailCommand(cfg, sub, rest, flags) {
+  const s = cfg.settings;
+  if (sub === 'key') {
+    if (rest[0] === 'clear') {
+      const { [KEY_FIELD]: _gone, ...ptr } = cfg.pointer;
+      writePointer(ptr);
+      out({ key: 'removed', pointer: pointerPath() }); return;
+    }
+    if (rest[0] !== 'set') throw new Error('Usage: email key set|clear  (set reads the key from stdin, e.g. `pbpaste | sec email key set`)');
+    const key = readStdin().trim();
+    if (!validKey(key)) throw new Error('Pipe a Resend API key (re_...) into `sec email key set`. Nothing was saved.');
+    writePointer({ ...cfg.pointer, [KEY_FIELD]: key });
+    out({ key: redactKey(key), stored_in: pointerPath(), note: 'Kept on this computer only (mode 600), never in the vault. RESEND_API_KEY overrides it.' }); return;
+  }
+  const backend = apiBackend(s);
+  const key = backend.key(cfg);
+  const clean = (e) => { if (e && e.message) e.message = scrub(e.message, key); return e; };
+  try {
+    switch (sub) {
+      case 'status': case undefined: out({ backend: s.email_backend, ...backend.status(cfg), permission_send_email: permission(s, 'send_email') }); return;
+      case 'send': {
+        let text = flags.text && flags.text !== true ? String(flags.text) : '';
+        if (flags['body-file']) text = fs.readFileSync(String(flags['body-file']), 'utf8');
+        if (flags.stdin) text = readStdin();
+        const payload = buildSendPayload({
+          from: backend.from(s), to: flags.to, cc: flags.cc, bcc: flags.bcc, replyTo: flags['reply-to'],
+          subject: flags.subject === true ? '' : flags.subject, text, html: flags.html && flags.html !== true ? String(flags.html) : '',
+        });
+        if (flags['dry-run']) { out({ dry_run: true, backend: s.email_backend, permission_send_email: permission(s, 'send_email'), email: payload }); return; }
+        gate(cfg, 'send_email', flags);
+        const client = backend.client(cfg);
+        const target = payload.to.join(', ');
+        let r;
+        try { r = await client.send(payload); } catch (e) {
+          logAction(cfg, { action: 'send_email', target, summary: payload.subject, status: `failed (${e.status ?? 'error'})` });
+          throw e;
+        }
+        logAction(cfg, { action: 'send_email', target, summary: `${payload.subject} (resend ${r?.id || '?'})` });
+        out({ sent: true, id: r?.id, from: payload.from, to: payload.to, cc: payload.cc, bcc: payload.bcc, subject: payload.subject }); return;
+      }
+      case 'list': {
+        const limit = flags.limit === undefined ? 20 : Number(flags.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('--limit must be 1 to 100');
+        const r = await backend.client(cfg).listReceived({ limit, after: flags.after, before: flags.before, to: flags.to });
+        out({ backend: s.email_backend, has_more: !!r?.has_more, emails: (r?.data || []).map(summarizeReceived) }); return;
+      }
+      case 'read': out(readableReceived(await backend.client(cfg).getReceived(rest[0]), { html: !!flags.html })); return;
+      default: throw new Error('Usage: email status|key|send|list|read');
+    }
+  } catch (e) { throw clean(e); }
 }
 
 // ---------- time tracking ----------

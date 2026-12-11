@@ -4,16 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseCalendar, occurrences, addEvent, rewriteEvent, freeSlots } from '../skills/secretary/scripts/lib/ics.mjs';
 import { zonedToUtc, formatLocal } from '../skills/secretary/scripts/lib/tz.mjs';
 import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secretary/scripts/lib/yaml.mjs';
-import { classify, decide } from '../skills/secretary/scripts/lib/guard.mjs';
+import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
 import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription, maskNumbers } from '../skills/secretary/scripts/lib/dashboard.mjs';
 import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/apple.mjs';
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
+import { createResend, apiBase, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
+import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
 import { briefingJobs, claudeArgs, cronLine, plist } from '../skills/secretary/scripts/lib/schedule.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -277,6 +279,118 @@ test('guard: classifies MCP tool calls into gated actions', () => {
   assert.equal(decide('send_email', null).permissionDecision, 'deny');
 });
 
+test('guard: classifies gated sec commands inside Bash command lines', () => {
+  const S = 'send_email'; const C = 'manage_calendar';
+  const cases = [
+    // positives
+    ['sec email send --to a@b.co --subject x --text y', [[S, false]]],
+    ['sec email send --to a@b.co --subject x --text y --confirmed', [[S, true]]],
+    ['node "/Users/x/.claude/plugins/cache/secretary/skills/secretary/scripts/sec.mjs" email send --confirmed --to a@b.co', [[S, true]]],
+    ['RESEND_API_KEY=re_x FOO="a b" sec email send --to a@b.co', [[S, false]]],
+    ['cd /tmp && sec ics list && sec ics add --summary X --start now --duration 30 --confirmed', [[C, true]]],
+    ['sec ics list; sec ics delete abc', [[C, false]]],
+    ['sec ics update abc --summary Y --confirmed --force || true', [[C, true]]],
+    ['sec ics publish', [[C, true]]],
+    ['/opt/plugin/bin/sec email send --to a@b.co --stdin <<\'EOF\'\nHello\nEOF', [[S, false]]],
+    ['bash -c "sec email send --to a@b.co --confirmed"', [[S, true]]],
+    ['echo "$(sec ics delete abc --confirmed)"', [[C, true]]],
+    ['env -i nohup sec email send --to a@b.co', [[S, false]]],
+    ['(sec email send --to a@b.co --confirmed)', [[S, true]]],
+    ['sec ics add --summary A --confirmed && sec email send --to a@b.co --confirmed', [[C, true], [S, true]]],
+    // options before the subcommand swallow the next word, exactly as sec parses them
+    ['sec --to x@y.z email send --confirmed', [[S, true]]],
+    ['sec --vault ~/V ics add --confirmed', [[C, true]]],
+    ['sec --subject hi email send --to a@b.co --confirmed yes', [[S, true]]],
+    ['sec --set a=b email send --confirmed', [[S, true]]],
+    ['sec email --dry-run send', []], // --dry-run takes "send" as its value, so sec runs `email`
+    ['sec ics add --dry-run --summary X --confirmed', [[C, true]]], // ics add has no dry run
+    ['sec --help email send --confirmed', []],
+    // shells, eval and wrappers
+    ['bash -lc "sec email send --to a@b.co --confirmed"', [[S, true]]],
+    ['sh -ec \'sec ics publish\'', [[C, true]]],
+    ['zsh -o pipefail -c "sec email send --confirmed"', [[S, true]]],
+    ['bash -l script.sh', []],
+    ['eval "sec email send --to a@b.co --confirmed"', [[S, true]]],
+    ['eval sec ics delete abc --confirmed', [[C, true]]],
+    ['timeout 10s sec email send --to a@b.co --confirmed', [[S, true]]],
+    ['timeout -k 5 -s KILL 30 sec ics add --summary X --confirmed', [[C, true]]],
+    ['sudo -u casey HOME=/x sec email send --confirmed', [[S, true]]],
+    ['sudo -E -- sec ics publish', [[C, true]]],
+    ['nice -n 5 nohup sec email send --confirmed', [[S, true]]],
+    ['nice -10 sec ics add --summary X', [[C, false]]],
+    ['command sec email send --confirmed', [[S, true]]],
+    ['exec -a foo sec email send --confirmed', [[S, true]]],
+    ['time -p sec ics delete abc --confirmed', [[C, true]]],
+    ['/usr/bin/env -u HOME FOO=1 sec email send --confirmed', [[S, true]]],
+    ['env -S "sec email send --confirmed"', [[S, true]]],
+    ['echo a@b.co | xargs -I{} sec email send --to {} --subject x --text y', [[S, true]]], // args arrive at run time
+    ['xargs -n 1 sec ics delete', [[C, true]]],
+    ['timeout 5 bash -c "eval sec email send --confirmed"', [[S, true]]],
+    ['sec email send --to a@b.co --stdin <<\'END-X\'\nsec ics publish\nEND-X', [[S, false]]],
+    ['cat <<-END.TXT\n\tsec email send --confirmed\n\tEND.TXT', []],
+    ['command -v sec', []],
+    ['timeout 10 sec email list', []],
+    ['sudo -u casey sec ics list', []],
+    ['eval "echo sec email send"', []],
+    ['xargs -I{} sec email read {}', []],
+    ['env FOO=bar node --import x.mjs /p/sec.mjs email send --dry-run --to a@b.co', []],
+    // reserved words, grouping and redirects
+    ['if true; then sec email send --confirmed; fi', [[S, true]]],
+    ['if sec ics add --summary X --confirmed; then echo ok; fi', [[C, true]]],
+    ['for x in 1 2; do sec ics add --summary $x --confirmed; done', [[C, true]]],
+    ['while true; do sec email send --confirmed; break; done', [[S, true]]],
+    ['{ sec email send --confirmed; }', [[S, true]]],
+    ['! sec email send --confirmed', [[S, true]]],
+    ['f() { sec ics publish; }; f', [[C, true]]],
+    ['function f { sec email send --confirmed; }', [[S, true]]],
+    ['case $x in y) sec email send --confirmed;; esac', [[S, true]]],
+    ['sec email send --confirmed>out.txt', [[S, true]]],
+    ['sec email send --to a@b.co --confirmed 2>err.log >out.txt', [[S, true]]],
+    ['sec ics add --summary X >&2 --confirmed', [[C, true]]],
+    ['sec email send --to a@b.co --stdin <<< "hi" --confirmed', [[S, true]]],
+    ['sec email send --dry-run>preview.json', []],
+    ['sec email list > inbox.json', []],
+    // text that only mentions a command: escaped backticks and \$( in double quotes
+    ['git commit -m "docs: explain \\`sec email send\\` gating"', []],
+    ['gh pr create --title x --body "Run \\`sec ics add --confirmed\\` after \\$(sec email send)"', []],
+    ['echo "price: \\$5 (sec email send)"', []],
+    ['echo "today: `sec ics delete x --confirmed`"', [[C, true]]],
+    ['echo "$(echo "$(sec email send --confirmed)")"', [[S, true]]],
+    ['if [ -f x ]; then echo "sec email send"; fi', []],
+    // commit and PR bodies written as "$(cat <<'EOF' … EOF\n)": a ")" in the body doesn't end the substitution
+    ['gh pr create --title t --body "$(cat <<\'EOF\'\n1) run `sec email send --to a@b.co`\nEOF\n)"', []],
+    ['git commit -m "$(cat <<\'EOF\'\nfix: x\n\na) b) then `sec ics delete X --confirmed` :)\nEOF\n)"', []],
+    ['git commit -m "$(cat <<EOF\n- step 1) `sec email send --confirmed`\nEOF\n)" && git push', []],
+    ['git commit -m "$(cat <<-"END-X"\n\t:) `sec ics publish`\n\tEND-X\n)"', []],
+    ['gh pr create --body "$(cat <<\'EOF\'\nnever closed 1) `sec email send --confirmed`\n)"', []], // unsure: plain text
+    ['git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" && sec email send --to a@b.co --confirmed', [[S, true]]],
+    ['echo "$(cat <<\'EOF\'\nx)\nEOF\n)$(sec ics add --summary X --confirmed)"', [[C, true]]],
+    // negatives: reads, previews, help, mentions in text, other programs
+    ['sec email list', []],
+    ['sec email read abc --html', []],
+    ['sec email status', []],
+    ['sec email send --to a@b.co --dry-run', []],
+    ['sec email send --help', []],
+    ['sec ics list --from today', []],
+    ['sec ics free --duration 30', []],
+    ['sec ics publish --dry-run', []],
+    ['sec ics show abc', []],
+    ['sec can send_email', []],
+    ['sec note new --type draft --title "Re" --body "then run sec email send; ok"', []],
+    ['sec note new --type draft --title X --stdin <<\'EOF\'\nsec email send --to a@b.co --confirmed\nsec ics delete x\nEOF', []],
+    ["echo 'sec email send --confirmed'", []],
+    ["echo '$(sec email send)'", []],
+    ['grep -r "sec email send" skills/', []],
+    ['git commit -m "sec ics add"', []],
+    ['secret email send', []],
+    ['npm test', []],
+    ['', []],
+  ];
+  for (const [cmd, want] of cases) assert.deepEqual(classifyBash(cmd).map((h) => [h.action, h.confirmed]), want, cmd);
+  assert.deepEqual(classifyBash(undefined), []);
+  assert.deepEqual(classifyBash('"unterminated \'quote <<'), []);
+});
+
 test('guard hook: end to end over stdin', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-guard-'));
   const env = { ...process.env, ...homeEnv(home), SECRETARY_CONFIG: '' };
@@ -298,6 +412,50 @@ test('guard hook: end to end over stdin', () => {
   fs.writeFileSync(path.join(home, '.claude-secretary.json'), '{broken');
   assert.equal(hook(send).permissionDecision, 'deny', 'unreadable config fails closed');
   assert.equal(hook({ tool_name: 'mcp__github__create_issue', tool_input: {} }), null);
+});
+
+test('guard hook: gates sec email send and sec ics writes run through Bash', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-guard-'));
+  const env = { ...process.env, ...homeEnv(home), SECRETARY_CONFIG: '' };
+  const GUARD = path.join(here, '..', 'hooks', 'guard.mjs');
+  const hook = (command) => {
+    const r = spawnSync(process.execPath, [GUARD], { env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8' });
+    assert.equal(r.status, 0);
+    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null;
+  };
+  const sec = (...a) => spawnSync(process.execPath, [SEC, ...a], { env });
+  const send = 'sec email send --to a@b.co --subject Hi --text yo';
+  assert.equal(hook(`${send} --confirmed`), null, 'no config -> stays out of the way');
+  sec('init', '--non-interactive', '--vault', path.join(home, 'V'));
+  // off (default): denied and logged, even with --confirmed
+  assert.equal(hook(`${send} --confirmed`), 'deny');
+  assert.equal(hook(send), 'deny');
+  assert.match(fs.readFileSync(path.join(home, 'V', 'Secretary', 'Log.md'), 'utf8'), /send_email \| sec \(Bash\) \| blocked by guard/);
+  assert.equal(hook('sec email list'), null);
+  assert.equal(hook(`${send} --dry-run`), null);
+  assert.equal(hook('git commit -m "docs: explain \\`sec email send\\` gating"'), null, 'a commit message mentioning a command is not blocked');
+  assert.equal(hook('if true; then sec email send --confirmed; fi'), 'deny');
+  assert.equal(hook('gh pr create --title t --body "$(cat <<\'EOF\'\n1) run `sec email send --to a@b.co`\nEOF\n)"'), null, 'a PR body written with a heredoc is not blocked');
+  // ask: the user is prompted when the command would act (--confirmed); sec refuses without it
+  sec('init', '--non-interactive', '--set', 'permission_send_email=ask');
+  assert.equal(hook(`${send} --confirmed`), 'ask');
+  assert.equal(hook(send), null);
+  assert.equal(hook('sec --to a@b.co email send --subject Hi --text yo --confirmed'), 'ask', 'options before the subcommand');
+  assert.equal(hook('bash -lc "timeout 10s sec email send --to a@b.co --confirmed"'), 'ask');
+  // manage_calendar defaults to ask
+  assert.equal(hook('sec ics add --summary X --start now --duration 30 --confirmed'), 'ask');
+  assert.equal(hook('sec ics publish'), 'ask');
+  assert.equal(hook('sec ics list'), null);
+  // the strictest answer wins in a chain
+  sec('init', '--non-interactive', '--set', 'permission_manage_calendar=off');
+  assert.equal(hook(`sec ics publish && ${send} --confirmed`), 'deny');
+  // auto: silent
+  sec('init', '--non-interactive', '--set', 'permission_send_email=auto');
+  assert.equal(hook(`${send} --confirmed`), null);
+  assert.equal(hook('npm test'), null);
+  fs.writeFileSync(path.join(home, '.claude-secretary.json'), '{broken');
+  assert.equal(hook(send), 'deny', 'unreadable config fails closed');
+  assert.equal(hook('ls -la'), null);
 });
 
 test('dashboard: briefing lead paragraph skips headings and lists', () => {
@@ -950,6 +1108,211 @@ test('feeds: kept in the pointer file, never in the synced Settings.md (#28)', (
   assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('added-by-hand'));
 });
 
+// ---------- Resend email backend (#4) ----------
+const RKEY = 're_TestKey_0123456789abcdef';
+
+// A fetch stand-in that records requests and answers from a script; no network.
+function mockFetch(reply) {
+  const calls = [];
+  const f = async (url, init = {}) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
+    const { status = 200, json } = reply(url, init) || {};
+    return new Response(JSON.stringify(json ?? {}), { status, headers: { 'content-type': 'application/json' } });
+  };
+  return { f, calls };
+}
+
+test('resend: request shape for send, list and read', async () => {
+  const { f, calls } = mockFetch((url) => (url.includes('/receiving/') ? { json: { id: 'r1', from: 'x@y.co', subject: 'S', html: '<p>Hi <b>there</b></p><script>bad()</script>', headers: { a: 1 }, download_url: 'https://x' } }
+    : url.includes('/receiving') ? { json: { object: 'list', has_more: false, data: [] } } : { json: { id: 'e1' } }));
+  const c = createResend({ key: RKEY, fetch: f, base: 'https://api.test/' });
+  const payload = buildSendPayload({ from: 'Me <me@example.com>', to: 'a@b.co, c@d.co', cc: 'e@f.co', subject: ' Hi ', text: 'Body' });
+  assert.deepEqual(payload, { from: 'Me <me@example.com>', to: ['a@b.co', 'c@d.co'], subject: 'Hi', cc: ['e@f.co'], text: 'Body' });
+  assert.deepEqual(await c.send(payload, { idempotencyKey: 'k1' }), { id: 'e1' });
+  assert.equal(calls[0].url, 'https://api.test/emails');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].headers.Authorization, `Bearer ${RKEY}`);
+  assert.equal(calls[0].headers['Idempotency-Key'], 'k1');
+  assert.equal(calls[0].headers['Content-Type'], 'application/json');
+  assert.deepEqual(calls[0].body, payload);
+  await c.listReceived({ limit: 5, after: 'abc', to: undefined });
+  assert.equal(calls[1].url, 'https://api.test/emails/receiving?limit=5&after=abc');
+  assert.equal(calls[1].method, 'GET');
+  const r = readableReceived(await c.getReceived('r1'));
+  assert.equal(calls[2].url, 'https://api.test/emails/receiving/r1');
+  assert.equal(r.text, 'Hi there');
+  assert.ok(!('headers' in r) && !('download_url' in r) && !('html' in r));
+  assert.throws(() => c.getReceived('../emails'), /Usage/);
+  // Validation happens before any request.
+  for (const bad of [{ to: 'a@b.co', subject: 'x', text: 't' }, { from: 'me@x.co', subject: 'x', text: 't' }, { from: 'me@x.co', to: 'nope', subject: 'x', text: 't' },
+    { from: 'me@x.co', to: 'a@b.co', text: 't' }, { from: 'me@x.co', to: 'a@b.co', subject: 'x' }]) assert.throws(() => buildSendPayload(bad));
+  assert.throws(() => createResend({ key: '', fetch: f }), /No Resend API key/);
+});
+
+test('resend: the API URL override only accepts this machine, so the key never leaves for elsewhere', async () => {
+  assert.equal(apiBase({}), 'https://api.resend.com');
+  for (const ok of ['http://127.0.0.1:4010', 'http://localhost:9/x', 'https://[::1]:8443']) assert.notEqual(apiBase({ SECRETARY_RESEND_API_URL: ok }), 'https://api.resend.com', ok);
+  const prevWrite = process.stderr.write; process.stderr.write = () => true;
+  try {
+    for (const bad of ['https://evil.example', 'http://127.0.0.1.evil.example', 'http://user:pw@localhost:1', 'file:///etc/passwd', 'ftp://localhost', 'localhost:80', 'http://10.0.0.1']) {
+      assert.equal(apiBase({ SECRETARY_RESEND_API_URL: bad }), 'https://api.resend.com', bad);
+    }
+    const prev = process.env.SECRETARY_RESEND_API_URL;
+    process.env.SECRETARY_RESEND_API_URL = 'https://evil.example';
+    try {
+      const { f, calls } = mockFetch(() => ({ json: { id: 'e1' } }));
+      await createResend({ key: RKEY, fetch: f }).send({ from: 'a@b.co', to: ['c@d.co'], subject: 's', text: 't' });
+      assert.equal(calls.length, 1);
+      assert.ok(calls[0].url.startsWith('https://api.resend.com/'), calls[0].url);
+      assert.ok(!calls.some((c) => c.url.includes('evil')));
+    } finally { if (prev === undefined) delete process.env.SECRETARY_RESEND_API_URL; else process.env.SECRETARY_RESEND_API_URL = prev; }
+  } finally { process.stderr.write = prevWrite; }
+});
+
+test('resend: keys are redacted in errors and status; settings validated', async () => {
+  const { f } = mockFetch(() => ({ status: 401, json: { name: 'validation_error', message: `API key ${RKEY} is invalid` } }));
+  const c = createResend({ key: RKEY, fetch: f, base: 'https://api.test' });
+  await assert.rejects(c.send({ from: 'a@b.co', to: ['c@d.co'], subject: 's', text: 't' }), (e) => {
+    assert.equal(e.status, 401);
+    assert.ok(!e.message.includes(RKEY) && e.message.includes('re_…cdef'), e.message);
+    return true;
+  });
+  const boom = createResend({ key: RKEY, fetch: async () => { throw new Error(`socket ${RKEY}`); }, base: 'https://api.test' });
+  await assert.rejects(boom.listReceived(), (e) => !e.message.includes(RKEY));
+  assert.equal(redactKey(RKEY), 're_…cdef');
+  assert.ok(!scrub('x re_Other_9876543210 y').includes('9876543210'));
+  assert.deepEqual(resendKey({ resend_api_key: 're_ptr' }, { RESEND_API_KEY: 're_env' }), { key: 're_env', source: 'env RESEND_API_KEY' });
+  assert.equal(resendKey({ resend_api_key: 're_ptr' }, {}).source, 'pointer file');
+  const base = defaultSettings();
+  assert.deepEqual(validateSettings({ ...base, email_backend: 'resend', resend_from: 'Me <me@example.com>' }), []);
+  assert.ok(validateSettings({ ...base, email_backend: 'resend' }).some((e) => /resend_from/.test(e)));
+  assert.ok(validateSettings({ ...base, resend_from: 'not an address' }).some((e) => /resend_from/.test(e)));
+  assert.ok(validateSettings({ ...base, email_backend: 'smtp' }).some((e) => /email_backend/.test(e)));
+});
+
+test('CLI email: send is gated by permission_send_email, key stays out of the vault and output (#4)', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-test-'));
+  const got = [];
+  const srv = http.createServer((req, res) => {
+    let b = ''; req.on('data', (c) => { b += c; });
+    req.on('end', () => {
+      got.push({ method: req.method, url: req.url, auth: req.headers.authorization, idem: req.headers['idempotency-key'], body: b ? JSON.parse(b) : null });
+      res.setHeader('content-type', 'application/json');
+      if (req.url.startsWith('/emails/receiving')) res.end(JSON.stringify({ object: 'list', has_more: true, data: [{ id: 'in1', from: 'Ana <ana@x.co>', to: ['me@example.com'], subject: 'Lunch?', created_at: '2026-12-09', attachments: [] }] }));
+      else if (b.includes('fail@')) { res.statusCode = 422; res.end(JSON.stringify({ name: 'validation_error', message: `bad ${RKEY}` })); }
+      else res.end(JSON.stringify({ id: 'sent-1' }));
+    });
+  });
+  const port = await listen(srv, 0);
+  // Async spawn: the mock API runs in this process, so the event loop must stay free.
+  const run = (args, { stdin = '', env = {} } = {}) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [SEC, ...args], { env: { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', RESEND_API_KEY: '', SECRETARY_RESEND_API_URL: `http://127.0.0.1:${port}`, ...env } });
+    let o = ''; let e = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { e += d; });
+    p.on('close', (code) => { let json = null; try { json = JSON.parse(o); } catch { /* not json */ } resolve({ code, out: o, err: e, json }); });
+    p.stdin.end(stdin);
+  });
+  try {
+    const vault = path.join(home, 'V');
+    const pointer = path.join(home, '.claude-secretary.json');
+    const settingsFile = path.join(vault, 'Secretary', 'Settings.md');
+    const logFile = path.join(vault, 'Secretary', 'Log.md');
+    const send = ['email', 'send', '--to', 'ana@x.co', '--subject', 'Hello', '--text', 'Hi Ana'];
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'email_backend=resend'])).code, 1, 'resend needs a sender');
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'resend_api_key=not-a-key'])).code, 1);
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'email_backend=resend', '--set', 'resend_from=Me <me@example.com>', '--set', 'resend_api_key=re_FromSet_1234567890'])).code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(pointer, 'utf8')).resend_api_key, 're_FromSet_1234567890', '--set stores the key in the pointer file');
+    assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('re_FromSet'));
+    assert.equal((await run(send)).code, 3, 'default permission_send_email is off');
+
+    // The key via stdin replaces it; never in Settings.md, config, check or status output.
+    assert.equal((await run(['email', 'key', 'set'], { stdin: 'garbage\n' })).code, 1);
+    const ks = await run(['email', 'key', 'set'], { stdin: `${RKEY}\n` });
+    assert.equal(ks.code, 0);
+    assert.ok(!ks.out.includes(RKEY));
+    assert.equal(JSON.parse(fs.readFileSync(pointer, 'utf8')).resend_api_key, RKEY);
+    assert.equal((await run(['init', '--non-interactive', '--set', 'timezone=America/Chicago'])).code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(pointer, 'utf8')).resend_api_key, RKEY, 're-running init keeps the key');
+    for (const args of [['config'], ['check'], ['email', 'status']]) assert.ok(!(await run(args)).out.includes(RKEY), args.join(' '));
+    assert.equal((await run(['email', 'status'])).json.key, 're_…cdef');
+
+    // ask: exit 4 until --confirmed; dry-run shows the email and sends nothing.
+    assert.equal((await run(['init', '--non-interactive', '--set', 'permission_send_email=ask'])).code, 0);
+    assert.equal((await run(send)).code, 4);
+    const dry = await run([...send, '--dry-run']);
+    assert.equal(dry.code, 0);
+    assert.deepEqual(dry.json.email.to, ['ana@x.co']);
+    assert.equal(got.length, 0, 'nothing reached the API yet');
+    const ok = await run([...send, '--confirmed', '--cc', 'bo@x.co']);
+    assert.equal(ok.code, 0, ok.err);
+    assert.equal(ok.json.id, 'sent-1');
+    assert.equal(got[0].method, 'POST');
+    assert.equal(got[0].url, '/emails');
+    assert.equal(got[0].auth, `Bearer ${RKEY}`);
+    assert.ok(got[0].idem);
+    assert.deepEqual(got[0].body, { from: 'Me <me@example.com>', to: ['ana@x.co'], subject: 'Hello', cc: ['bo@x.co'], text: 'Hi Ana' });
+
+    // auto: sends without --confirmed; RESEND_API_KEY overrides the pointer; failures are logged and redacted.
+    assert.equal((await run(['init', '--non-interactive', '--set', 'permission_send_email=auto'])).code, 0);
+    assert.equal((await run(send, { env: { RESEND_API_KEY: 're_FromEnv_1234567890' } })).code, 0);
+    assert.equal(got[1].auth, 'Bearer re_FromEnv_1234567890');
+    const fail = await run(['email', 'send', '--to', 'fail@x.co', '--subject', 'S', '--text', 'T']);
+    assert.equal(fail.code, 1);
+    assert.ok(/422/.test(fail.err) && !fail.err.includes(RKEY), fail.err);
+    const log = fs.readFileSync(logFile, 'utf8');
+    assert.match(log, /send_email \| ana@x.co \| Hello \(resend sent-1\) \| done/);
+    assert.match(log, /send_email \| fail@x.co \| S \| failed \(422\)/);
+
+    // Receiving: list hits GET /emails/receiving with the paging params.
+    const ls = await run(['email', 'list', '--limit', '5', '--after', 'in0']);
+    assert.equal(ls.code, 0, ls.err);
+    assert.equal(got.at(-1).url, '/emails/receiving?limit=5&after=in0');
+    assert.equal(ls.json.emails[0].subject, 'Lunch?');
+    assert.equal((await run(['email', 'list', '--limit', '500'])).code, 1);
+
+    // Nothing secret in the vault; a key pasted into Settings.md is ignored and flagged.
+    for (const f of [settingsFile, logFile]) assert.ok(!fs.readFileSync(f, 'utf8').includes('re_'), f);
+    fs.writeFileSync(settingsFile, setNoteFields(fs.readFileSync(settingsFile, 'utf8'), { resend_api_key: 're_InVault_1234567890' }));
+    assert.ok((await run(['check'])).json.problems.some((p) => /resend_api_key is in Settings\.md/.test(p)));
+    assert.ok(!(await run(['config'])).out.includes('re_InVault'));
+    assert.equal((await run(['init', '--non-interactive'])).code, 0);
+    assert.ok(!fs.readFileSync(settingsFile, 'utf8').includes('re_InVault'), 'init drops it from the vault');
+
+    assert.equal((await run(['email', 'key', 'clear'])).code, 0);
+    assert.ok(!('resend_api_key' in JSON.parse(fs.readFileSync(pointer, 'utf8'))));
+    assert.equal((await run(send)).code, 1, 'no key, no send');
+
+    // connector backend: `sec email` points at the email tool instead.
+    assert.equal((await run(['init', '--non-interactive', '--set', 'email_backend=connector'])).code, 0);
+    assert.match((await run(send)).err, /connected email tool/);
+  } finally { srv.close(); }
+});
+
+test('dashboard settings: Resend backend and sender, never the API key (#4)', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'resend_api_key=re_DashSecret_1234567890').code, 0);
+  const getConfig = () => withHome(home, () => loadConfig());
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig });
+  const port = await listen(server, 0);
+  const base = `http://127.0.0.1:${port}/api/settings`;
+  const post = (body) => fetch(base, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify(body) });
+  try {
+    const view = await (await fetch(base)).json();
+    assert.equal(view.values.resend_from, '');
+    assert.ok(!JSON.stringify(view).includes('re_DashSecret') && !('resend_api_key' in view.values));
+    const noFrom = await post({ version: view.version, changes: { email_backend: 'resend' } });
+    assert.equal(noFrom.status, 422);
+    assert.ok((await noFrom.json()).errors.some((e) => /resend_from/.test(e)));
+    assert.equal((await post({ version: view.version, changes: { email_backend: 'resend', resend_from: 'not an address' } })).status, 422);
+    assert.ok((await post({ version: view.version, changes: { resend_api_key: 're_Other_1234567890' } })).status >= 400, 'the key cannot be set from the page');
+    const ok = await post({ version: view.version, changes: { email_backend: 'resend', resend_from: 'Me <me@example.com>' } });
+    assert.equal(ok.status, 200);
+    const s = getConfig().settings;
+    assert.equal(s.email_backend, 'resend');
+    assert.equal(s.resend_from, 'Me <me@example.com>');
+    assert.ok(!fs.readFileSync(path.join(home, 'V', 'Secretary', 'Settings.md'), 'utf8').includes('re_'));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.claude-secretary.json'), 'utf8')).resend_api_key, 're_DashSecret_1234567890', 'saving keeps the key');
+  } finally { server.close(); }
+});
 test('time: kinds group blocks by title, prefix, course code or tag', async () => {
   const { kindOf } = await import('../skills/secretary/scripts/lib/timelog.mjs');
   assert.equal(kindOf('Homework 4'), 'homework');

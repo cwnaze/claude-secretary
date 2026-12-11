@@ -99,7 +99,7 @@ Each is `off` (draft only), `ask` (Claude Code's approval prompt) or `auto`
 
 | Setting | Default | Guarded MCP tools (by name) |
 |---|---|---|
-| `permission_send_email` | off | send / reply / forward on mail servers (Gmail, Outlook, …) |
+| `permission_send_email` | off | send / reply / forward on mail servers (Gmail, Outlook, …); `sec email send` (Resend) |
 | `permission_send_invites` | off | calendar writes with attendees, RSVP / respond |
 | `permission_contact_people` | off | send / post on Slack, Teams, Discord, SMS, … |
 | `permission_manage_calendar` | ask | create / update / delete events; `sec ics` writes |
@@ -108,7 +108,7 @@ Change them in `Secretary/Settings.md`, with `/secretary:setup` or with
 `npx claude-secretary config`. Every outbound or calendar action, and every
 blocked attempt, is written to `Secretary/Log.md`.
 
-The guard (`hooks/guard.mjs`, a `PreToolUse` hook on `mcp__.*`) applies in
+The guard (`hooks/guard.mjs`, a `PreToolUse` hook on `mcp__.*`, and on `Bash` for the secretary's own `sec email send` / `sec ics` writes) applies in
 **every** Claude Code session once the plugin is enabled and setup has been
 run. Before setup it does nothing. Draft, search and read tools are never
 blocked. It matches tools by name, so a server with unusual tool names may
@@ -181,12 +181,32 @@ Email, calendar and Slack come from Claude, not from this plugin:
 
 Ask Claude for a "secretary check" to see what's connected and what's missing.
 
+### Email through Resend (optional)
+
+Instead of a connector, the secretary can send and receive mail through
+[Resend](https://resend.com) on your own domain (`email_backend: resend`):
+
+1. In Resend, verify your domain. For receiving, also turn on inbound for it
+   (Resend shows the MX record to add). Create a full-access API key.
+2. Run `/secretary:setup` (or `npx claude-secretary config`) and pick `resend`,
+   or set it directly:
+   ```sh
+   sec init --non-interactive --set email_backend=resend --set "resend_from=You <you@your-domain.com>"
+   pbpaste | sec email key set      # or export RESEND_API_KEY=re_...
+   ```
+   The key is stored only in `~/.claude-secretary.json` (mode 600) on that
+   computer, never in your vault, and is only ever shown redacted. `RESEND_API_KEY`
+   overrides it.
+3. `sec email list` / `sec email read <id>` read what Resend received;
+   `sec email send` sends, gated by `permission_send_email` (off by default) and
+   logged in `Secretary/Log.md`. `sec check` reports whether a key is set.
+
 ## The `sec` helper
 
 While the plugin is enabled, `sec` is on Claude's PATH (from `bin/`). It is a
 zero-dependency Node CLI (`sec help`) for notes and views (`followups due`,
 `people due`, `invoices due`, `expenses summary`, `briefing-data`), plus `schedule` for automatic
-briefings. It also
+briefings and `email` for the Resend backend. It also
 handles ICS: RRULE, EXDATE, RECURRENCE-ID, TZID/DST, free-slot search, editing
 and publishing.
 
