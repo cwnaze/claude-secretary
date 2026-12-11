@@ -45,7 +45,7 @@ kind: todo | promise | waiting_on   # promise = user owes someone; waiting_on = 
 status: open | waiting | done | dropped
 due: 2026-11-12
 counterpart: "[[Jane Doe]]"         # who it's for / from
-source: "[[2026-11-07 Standup]]"    # or "email: Re: Q3 plan"
+source: "[[2026-11-07 Standup]]"    # or "email: Re: Q3 plan"; with several inboxes "email (work): Re: Q3 plan"
 last_nudged: 2026-11-10             # waiting_on only
 ```
 
@@ -101,5 +101,5 @@ status: draft | sent | open | paid | overdue | void
 
 **budget** — one note; properties `limit_<category>: <monthly amount>`.
 
-**briefing** (title = `Briefing YYYY-MM-DD`, evening recap `Briefing YYYY-MM-DD evening`; fields `date`, `kind: morning|evening|weekly`), **triage** (title = `Triage YYYY-MM-DDTHHMM`),
-**draft** (fields: `to`, `cc`, `subject`, `channel: email|slack|sms`, `status: draft|sent|discarded`, `in_reply_to`).
+**briefing** (title = `Briefing YYYY-MM-DD`, evening recap `Briefing YYYY-MM-DD evening`; fields `date`, `kind: morning|evening|weekly`), **triage** (title = `Triage YYYY-MM-DDTHHMM`; with several inboxes each bucket table has an `Inbox` column),
+**draft** (fields: `to`, `cc`, `subject`, `channel: email|slack|sms`, `status: draft|sent|discarded`, `in_reply_to`, `inbox` (the inbox it goes out from, with several)).

@@ -189,12 +189,36 @@ Instead of a connector, the secretary can send and receive mail through
    `sec email send` sends, gated by `permission_send_email` (off by default) and
    logged in `Secretary/Log.md`. `sec check` reports whether a key is set.
 
+### Several inboxes (optional)
+
+One secretary can cover several inboxes from different providers, e.g. Gmail
+through the connector plus a work domain through Resend, or two connector
+accounts. Name them and give each a provider (setup asks, or set them directly):
+
+```sh
+sec init --non-interactive --set "email_inboxes=personal, work" \
+  --set inbox_personal_provider=connector --set inbox_personal_addresses=you@gmail.com \
+  --set inbox_work_provider=resend --set "inbox_work_from=You <you@your-domain.com>" \
+  --set inbox_work_addresses=you@your-domain.com --set email_default_inbox=work
+pbpaste | sec email key set --inbox work   # only if it has its own key; else the shared one is used
+```
+
+Triage and briefings cover every inbox and say which ones they couldn't reach;
+each triaged thread, draft and follow-up is tagged with its inbox (also on the
+dashboard's Inbox page). Replies go out from the inbox the email came to.
+`sec email list` merges all API inboxes (`--inbox <name>` for one);
+`sec email send --inbox <name>` picks the sender. `permission_send_email` and the
+guard apply to every inbox the same way. Every inbox address counts as yours, so
+you never become your own contact. The dashboard's Settings page can add, edit
+and remove inboxes; API keys are never shown or set there. Without
+`email_inboxes`, the single `email_backend` keeps working as before.
+
 ## The `sec` helper
 
 While the plugin is enabled, `sec` is on Claude's PATH (from `bin/`). It is a
 zero-dependency Node CLI (`sec help`) for notes and views (`followups due`,
 `people due`, `invoices due`, `expenses summary`, `briefing-data`), plus `schedule` for automatic
-briefings and `email` for the Resend backend. It also
+briefings and `email` for API-backed inboxes (Resend). It also
 handles ICS: RRULE, EXDATE, RECURRENCE-ID, TZID/DST, free-slot search, editing
 and publishing.
 

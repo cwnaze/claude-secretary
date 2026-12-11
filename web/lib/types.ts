@@ -104,16 +104,18 @@ export interface ExpensesData {
 }
 
 // Shape of GET /api/inbox (inboxData in dashboard.mjs).
-export interface TriageItem { from: string; subject: string; summary: string; action?: string }
+export interface TriageItem { from: string; subject: string; summary: string; action?: string; inbox?: string }
 export interface TriageBucket { name: string; count: number; items: TriageItem[] }
 export interface MailFollowup {
   path: string; title: string; kind: string; status: string; due: string | null; overdue: boolean;
-  counterpart?: string; thread?: string; last_nudged?: string;
+  counterpart?: string; thread?: string; last_nudged?: string; inbox?: string;
 }
-export interface InboxDraft extends Draft { cc?: string; in_reply_to?: string }
+export interface InboxDraft extends Draft { cc?: string; in_reply_to?: string; inbox?: string }
+export interface InboxInfo { name: string; provider: string; addresses: string[] }
 export interface InboxData {
   today: string; vault: string; root: string; days: number;
   permissions: { send_email: Level; contact_people: Level };
+  inboxes: InboxInfo[];
   triage: { title: string; date: string; created: string | null; path: string; summary: string | null; buckets: TriageBucket[] } | null;
   history: { title: string; date: string; created: string | null; path: string; counts: { name: string; count: number }[] }[];
   drafts: InboxDraft[];
@@ -134,8 +136,12 @@ export interface SettingsView {
   platform: string;
   values: Record<string, SettingValue>;
   calendar_feeds: string[]; // redacted
+  inboxes: InboxSetting[]; // empty when the single email_backend is used
   read_only: { calendar_publish_command: string; publish_command_is_default: boolean; briefing_allowed_tools: string[] };
 }
+
+// One inbox on the Settings page. `key` says whether an API key is set, never the key.
+export interface InboxSetting { name: string; provider: string; from: string; addresses: string[]; server: string; key?: 'own' | 'shared' | 'missing' }
 
 export interface SaveResult { changed: string[]; schedule_changed: boolean; settings: SettingsView }
 export interface SaveError { error: string; message: string; errors?: string[] }

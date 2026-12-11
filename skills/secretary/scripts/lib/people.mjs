@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { findNotes, createNote, setFields } from './vault.mjs';
 import { todayIn } from './tz.mjs';
+import { ownAddresses } from './email.mjs';
 
 const EMAIL = /^[^\s@<>()"',;]+@[^\s@<>()"',;]+\.[^\s@<>()"',;]+$/;
 
@@ -60,7 +61,8 @@ function index(cfg) {
 // created | updated | unchanged | review (same name, different address: needs `confirmed`) | skipped (with reason).
 export function upsertPeople(cfg, items, { dryRun = false, confirmed = false } = {}) {
   const today = todayIn(cfg.settings.timezone);
-  const mine = new Set(list(cfg.settings.my_emails).map(lc));
+  // my_emails plus every configured inbox's addresses and sender (#38)
+  const mine = new Set([...list(cfg.settings.my_emails).map(lc), ...ownAddresses(cfg.settings)]);
   const { byEmail, byName } = index(cfg);
   const results = [];
   const rel = (f) => path.relative(cfg.vault, f);

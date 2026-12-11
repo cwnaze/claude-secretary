@@ -79,6 +79,20 @@ otherwise. Keep it to as few rounds as possible:
      `~/.claude-secretary.json`, never the vault. Never repeat the key back.
    - whether they want **receiving**: it needs inbound turned on for the domain
      in Resend (MX record) and a full-access key. `sec check` confirms the key.
+
+   **Several inboxes** (e.g. a Gmail account through the connector plus a work
+   domain through Resend, or two connector accounts): ask for a short lowercase
+   name for each (`email_inboxes`, e.g. `personal, work`), then per inbox:
+   - `inbox_<name>_provider`: `connector` or `resend`;
+   - `inbox_<name>_addresses`: its address(es), which also count as the user's own;
+   - connector: optionally `inbox_<name>_server`, the MCP server name
+     (`claude_ai_Gmail` for `mcp__claude_ai_Gmail__*`);
+   - resend: `inbox_<name>_from` (the sender) and, if the inbox has its own API
+     key, `pbpaste | sec email key set --inbox <name>` (or
+     `--set resend_api_key_<name>=...`, or env `RESEND_API_KEY_<NAME>`). Without
+     one it uses the shared Resend key.
+   - `email_default_inbox`: where new emails (not replies) go out from.
+   Listing inboxes replaces `email_backend`, which is then ignored but kept.
 8. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,
    `manage_calendar: ask`. Explain off / ask / auto in one line each. Never
@@ -101,6 +115,16 @@ sec init --non-interactive --vault "/path/to/vault" --root Secretary \
   --set "my_emails=casey@example.com" --set contacts_from_email=auto \
   --set calendar_apple=macos --set "calendar_apple_names=Work, Personal" \
   --set email_backend=resend --set "resend_from=Casey <casey@example.com>"
+```
+
+Several inboxes instead of `email_backend`:
+
+```bash
+sec init --non-interactive --set "email_inboxes=personal, work" \
+  --set inbox_personal_provider=connector --set inbox_personal_addresses=casey@gmail.com \
+  --set inbox_personal_server=claude_ai_Gmail \
+  --set inbox_work_provider=resend --set "inbox_work_from=Casey <casey@example.com>" \
+  --set inbox_work_addresses=casey@example.com --set email_default_inbox=work
 ```
 
 Only pass `--set` for values the user gave; omitted keys keep their defaults or
