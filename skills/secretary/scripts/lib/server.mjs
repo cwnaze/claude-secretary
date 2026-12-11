@@ -1,5 +1,5 @@
 // Local web dashboard: serves the prebuilt static UI and a JSON API that only reads,
-// except POST /api/settings, which patches Settings.md and nothing else.
+// except POST /api/settings, which patches Settings.md (and the feeds in ~/.claude-secretary.json) and nothing else.
 // Binds to 127.0.0.1 only and rejects requests whose Host is not localhost,
 // so other machines (and DNS-rebinding pages) can't read the vault through it.
 // The one write also needs a localhost Origin and a JSON body, so other sites can't post to it.

@@ -437,9 +437,25 @@ test('dashboard settings: patch Settings.md through validation, same-site JSON o
     assert.deepEqual(st.vips, ['Ana']);
     assert.equal(st.briefing_evening, '');
     assert.deepEqual(st.calendar_feeds, ['webcal://b.example/x.ics', 'https://new.example/feed.ics']);
+    assert.ok(!text.includes('example'), 'feed URLs stay out of Settings.md (#28)');
+    const ptrFile = path.join(home, '.claude-secretary.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(ptrFile, 'utf8')).calendar_feeds, st.calendar_feeds);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(ptrFile).mode & 0o777, 0o600);
     assert.equal(st.calendar_publish_command, defaultSettings().calendar_publish_command);
     const again = await (await post({ version: saved.settings.version, changes: { name: 'Casey' } })).json();
     assert.deepEqual(again.changed, []);
+
+    // A feed left in Settings.md by an older version shows up, and saving moves it out.
+    fs.writeFileSync(sp, setNoteFields(fs.readFileSync(sp, 'utf8'), { calendar_feeds: ['https://legacy.example/old.ics'] }));
+    const legacyView = await (await fetch(base)).json();
+    assert.equal(legacyView.calendar_feeds.length, 3);
+    assert.equal((await post({ version: legacyView.version, changes: { calendar_feeds: { keep: [0, 1, 2], add: ['https://more.example/x.ics'] } } })).status, 200);
+    assert.ok(!fs.readFileSync(sp, 'utf8').includes('legacy.example'));
+    assert.equal(getConfig().settings.calendar_feeds.length, 4);
+    // Changing the feeds behind the page's back (e.g. `sec init`) makes its version stale.
+    const v2 = (await (await fetch(base)).json()).version;
+    fs.writeFileSync(ptrFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(ptrFile, 'utf8')), calendar_feeds: [] }));
+    assert.equal((await post({ version: v2, changes: { name: 'Y' } })).status, 409);
   } finally { server.close(); }
 });
 

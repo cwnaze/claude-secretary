@@ -156,7 +156,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 - Design direction lives in `.impeccable/surfaces/web-app-page-tsx.md` (day-to-a-page diary: navy
   cloth bar, ivory page, blue hour rules, red ribbon at now). Tokens are in `web/app/globals.css`.
 - The UI is read-only except the Settings page (`POST /api/settings`, `lib/settings-api.mjs`). Never
-  add a write endpoint that touches anything but `Settings.md`, and route settings writes through
+  add a write endpoint that touches anything but `Settings.md` (plus `calendar_feeds` in the pointer
+  file, which never go in the vault), and route settings writes through
   `validateSettings()`. Keys a shell or an unattended run uses (`calendar_publish_command`,
   `briefing_allowed_tools`) stay in `READ_ONLY`; feed URLs only leave the server redacted.
 - Vault text (email subjects, briefing prose, names) is untrusted: render it as React text, never

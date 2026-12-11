@@ -1,11 +1,12 @@
 // The dashboard's Settings page: what it may show and change in Settings.md.
 // Writes patch only the changed frontmatter keys (the body, unknown keys and comments
-// stay as the user left them) and always pass validateSettings() first.
+// stay as the user left them) and always pass validateSettings() first. Feeds are the
+// exception: they live in the pointer file (~/.claude-secretary.json), never the vault (#28).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { defaultSettings, DEFAULT_PUBLISH_COMMAND, SETTINGS_BODY } from './config.mjs';
+import { defaultSettings, DEFAULT_PUBLISH_COMMAND, SETTINGS_BODY, MACHINE_ONLY } from './config.mjs';
 import { buildNote, setNoteFields } from './yaml.mjs';
 import { validateSettings } from './wizard.mjs';
 import { redact } from './calendar.mjs';
@@ -39,9 +40,20 @@ function readText(cfg) {
   try { return fs.readFileSync(cfg.settingsPath, 'utf8'); } catch { return null; }
 }
 
-// Changes whenever Settings.md does, so a save made over an edit from Obsidian is refused, not merged blind.
-export function settingsVersion(text) {
-  return text === null ? 'none' : crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+// Changes whenever Settings.md or this computer's feeds do, so a save made over an edit from
+// Obsidian (or `sec init`) is refused, not merged blind.
+export function settingsVersion(text, feeds = []) {
+  if (text === null && !feeds.length) return 'none';
+  return crypto.createHash('sha256').update(JSON.stringify([text, feeds])).digest('hex').slice(0, 16);
+}
+
+const pointerFeeds = (cfg) => toList(cfg.pointer?.[FEEDS]);
+
+// Same as writePointer(), but to the pointer this config was loaded from, and atomically.
+function writeFeeds(cfg, feeds) {
+  const tmp = `${cfg.pointerPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ ...cfg.pointer, [FEEDS]: feeds }, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, cfg.pointerPath);
 }
 
 export function settingsView(cfg) {
@@ -53,7 +65,7 @@ export function settingsView(cfg) {
     root: cfg.root,
     settings_path: path.relative(cfg.vault, cfg.settingsPath),
     settings_found: cfg.settingsFound,
-    version: settingsVersion(readText(cfg)),
+    version: settingsVersion(readText(cfg), pointerFeeds(cfg)),
     platform: process.platform,
     values,
     calendar_feeds: toList(s[FEEDS]).map(redact),
@@ -112,8 +124,8 @@ export function saveSettings(cfg, body) {
     throw new SettingsError(400, 'bad_request', 'Expected { version, changes }');
   }
   const text = readText(cfg);
-  if (body.version !== settingsVersion(text)) {
-    throw new SettingsError(409, 'changed', 'Settings.md changed since this page loaded. Reload to see the current values.');
+  if (body.version !== settingsVersion(text, pointerFeeds(cfg))) {
+    throw new SettingsError(409, 'changed', 'Your settings changed since this page loaded. Reload to see the current values.');
   }
   const current = cfg.settings;
   const updates = {};
@@ -137,9 +149,19 @@ export function saveSettings(cfg, body) {
   if (errors.length) throw new SettingsError(422, 'invalid', 'Invalid settings', errors);
   if (updates.tag_prefix) updates.tags = [`${updates.tag_prefix}/settings`];
 
+  // Feeds go to the pointer; a copy left in Settings.md by an older version is dropped from it.
+  const feeds = updates[FEEDS];
+  delete updates[FEEDS];
+  if (feeds) {
+    writeFeeds(cfg, feeds);
+    if (text !== null && /^calendar_feeds:/m.test(text)) updates[FEEDS] = undefined;
+  }
+  if (!Object.keys(updates).length) return { changed, schedule_changed: false };
+
   let next;
   if (text === null) {
     const { type, tags, ...rest } = merged;
+    for (const k of MACHINE_ONLY) delete rest[k];
     next = buildNote({ type: 'settings', tags: [`${merged.tag_prefix}/settings`], ...rest }, SETTINGS_BODY);
   } else {
     next = setNoteFields(text, updates);
