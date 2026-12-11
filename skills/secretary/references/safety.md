@@ -42,7 +42,9 @@ The secretary's own gated commands are checked twice:
   and a redirect like `send>out.txt` doesn't hide a command. It ignores quoted
   text and heredoc bodies. Inside double quotes, only unescaped `$(…)` and
   backticks count; escaped ones (``\` `` and `\$`) are plain text, so a commit
-  message or PR body that quotes a command is never blocked. It denies these commands when the
+  message or PR body that quotes a command is never blocked. A
+  `"$(cat <<'EOF' … EOF)"` body is read with its heredoc skipped, and when the
+  end of a `$(…)` can't be told for sure, the rest of the string is plain text. It denies these commands when the
   permission is `off`. When it is `ask` and the command would act (`--confirmed`,
   or `ics publish`), it shows Claude Code's approval prompt, so the user approves
   the send even though skills pre-allow `Bash(sec *)`. `--help`, `--dry-run` on

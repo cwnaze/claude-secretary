@@ -90,6 +90,49 @@ export function decide(action, level) {
 // Out of reach (sec's own exit codes still gate these): a command name built from variables
 // or produced by $(…), commands in script files, and text piped into a shell.
 
+const HEREDOC = /^<<(-?)\s*(['"]?)([A-Za-z0-9_][A-Za-z0-9_.-]*)\2/;
+
+// Index just past the `)` that closes a `$(` whose body starts at `start`, or -1 when that
+// can't be told for sure. Skips quoted strings, escapes and heredoc bodies, so a `1)` or `:)`
+// in a commit message written with `$(cat <<'EOF' … EOF)` doesn't end it early.
+export function substitutionEnd(text, start) {
+  let depth = 1; let k = start; const pending = [];
+  while (k < text.length) {
+    const c = text[k];
+    if (c === '\\') { k += 2; continue; }
+    if (c === "'") { const e = text.indexOf("'", k + 1); if (e === -1) return -1; k = e + 1; continue; }
+    if (c === '"') {
+      let e = k + 1;
+      while (e < text.length && text[e] !== '"') e += text[e] === '\\' ? 2 : 1;
+      if (e >= text.length) return -1;
+      k = e + 1; continue;
+    }
+    if (c === '<' && text[k + 1] === '<' && text[k + 2] !== '<') {
+      const m = text.slice(k).match(HEREDOC);
+      if (m) { pending.push({ tag: m[3], strip: m[1] === '-' }); k += m[0].length; continue; }
+    }
+    if (c === '\n' && pending.length) {
+      let p = k + 1;
+      for (const { tag, strip } of pending.splice(0)) {
+        for (;;) {
+          if (p > text.length) return -1; // body never closed
+          const nl = text.indexOf('\n', p); const end = nl === -1 ? text.length : nl;
+          const line = text.slice(p, end);
+          p = end + 1;
+          if ((strip ? line.replace(/^\t+/, '') : line) === tag) break;
+        }
+      }
+      k = p - 1; // continue at the newline ending the tag line
+      if (k >= text.length) return -1;
+      continue;
+    }
+    if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return k + 1;
+    k++;
+  }
+  return -1;
+}
+
 // Splits a command line into simple commands (arrays of words). Quotes are honoured;
 // heredoc bodies are dropped. Best effort, never throws on odd input.
 export function shellCommands(src) {
@@ -123,9 +166,11 @@ export function shellCommands(src) {
       while (j < text.length && text[j] !== '"') {
         if (text[j] === '\\' && j + 1 < text.length) { s += text[j + 1]; j += 2; continue; }
         if (text[j] === '$' && text[j + 1] === '(') {
-          let depth = 1; let k = j + 2;
-          while (k < text.length && depth) { if (text[k] === '\\') k++; else if (text[k] === '(') depth++; else if (text[k] === ')') depth--; k++; }
-          cmds.nested.push(text.slice(j + 2, depth ? k : k - 1)); s += text.slice(j, k); j = k; continue;
+          const k = substitutionEnd(text, j + 2);
+          // Unsure where it ends: treat the rest as plain text (a missed command beats
+          // blocking unrelated work; sec's exit codes still gate it).
+          if (k === -1) { s += text.slice(j); j = text.length; break; }
+          cmds.nested.push(text.slice(j + 2, k - 1)); s += text.slice(j, k); j = k; continue;
         }
         if (text[j] === '`') {
           let k = j + 1;

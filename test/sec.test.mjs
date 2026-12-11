@@ -357,6 +357,14 @@ test('guard: classifies gated sec commands inside Bash command lines', () => {
     ['echo "today: `sec ics delete x --confirmed`"', [[C, true]]],
     ['echo "$(echo "$(sec email send --confirmed)")"', [[S, true]]],
     ['if [ -f x ]; then echo "sec email send"; fi', []],
+    // commit and PR bodies written as "$(cat <<'EOF' … EOF\n)": a ")" in the body doesn't end the substitution
+    ['gh pr create --title t --body "$(cat <<\'EOF\'\n1) run `sec email send --to a@b.co`\nEOF\n)"', []],
+    ['git commit -m "$(cat <<\'EOF\'\nfix: x\n\na) b) then `sec ics delete X --confirmed` :)\nEOF\n)"', []],
+    ['git commit -m "$(cat <<EOF\n- step 1) `sec email send --confirmed`\nEOF\n)" && git push', []],
+    ['git commit -m "$(cat <<-"END-X"\n\t:) `sec ics publish`\n\tEND-X\n)"', []],
+    ['gh pr create --body "$(cat <<\'EOF\'\nnever closed 1) `sec email send --confirmed`\n)"', []], // unsure: plain text
+    ['git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" && sec email send --to a@b.co --confirmed', [[S, true]]],
+    ['echo "$(cat <<\'EOF\'\nx)\nEOF\n)$(sec ics add --summary X --confirmed)"', [[C, true]]],
     // negatives: reads, previews, help, mentions in text, other programs
     ['sec email list', []],
     ['sec email read abc --html', []],
@@ -427,6 +435,7 @@ test('guard hook: gates sec email send and sec ics writes run through Bash', () 
   assert.equal(hook(`${send} --dry-run`), null);
   assert.equal(hook('git commit -m "docs: explain \\`sec email send\\` gating"'), null, 'a commit message mentioning a command is not blocked');
   assert.equal(hook('if true; then sec email send --confirmed; fi'), 'deny');
+  assert.equal(hook('gh pr create --title t --body "$(cat <<\'EOF\'\n1) run `sec email send --to a@b.co`\nEOF\n)"'), null, 'a PR body written with a heredoc is not blocked');
   // ask: the user is prompted when the command would act (--confirmed); sec refuses without it
   sec('init', '--non-interactive', '--set', 'permission_send_email=ask');
   assert.equal(hook(`${send} --confirmed`), 'ask');
