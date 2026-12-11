@@ -323,3 +323,202 @@ test('briefing data and GET /api/study: study block, assignments, empty states',
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/study`, { method: 'POST' })).status, 405, 'read-only');
   } finally { server.close(); }
 });
+
+// ---------- scheduling: office hours, the daily scan job, the time log, connector booking ----------
+
+test('office hours: slotInDay keeps them clear across every window before booking over them', async () => {
+  const { slotInDay, OFFICE_MODES } = await import('../skills/secretary/scripts/lib/study.mjs');
+  const { zonedToUtc, formatLocal } = await import('../skills/secretary/scripts/lib/tz.mjs');
+  assert.deepEqual(OFFICE_MODES, ['busy', 'avoid', 'off']);
+  const at = (h, m = 0) => zonedToUtc(2030, 1, 7, h, m, 0, NY);
+  const base = { d: '2030-01-07', minutes: 60, busy: [], now: Date.parse('2030-01-01T00:00:00Z'), beforeMs: Date.parse('2030-02-01T00:00:00Z'), buffer: 0, tz: NY };
+  const office = [{ start: at(13), end: at(15) }];
+  const loc = (r) => formatLocal(r.start, NY).slice(11);
+  // a later window that day wins over booking into office hours
+  let r = slotInDay({ ...base, windows: [['13:00', '15:00'], ['19:00', '21:00']], soft: office });
+  assert.equal(loc(r), '19:00'); assert.equal(r.soft, false);
+  // the rest of the same window also wins
+  r = slotInDay({ ...base, windows: [['13:00', '17:00']], soft: office });
+  assert.ok(loc(r) >= '15:00'); assert.equal(r.soft, false);
+  // nothing else that day: falls back to booking over them, flagged
+  r = slotInDay({ ...base, windows: [['13:00', '15:00']], soft: office });
+  assert.equal(loc(r), '13:00'); assert.equal(r.soft, true);
+  // hard busy time is never booked over
+  assert.equal(slotInDay({ ...base, windows: [['13:00', '15:00']], busy: office }), null);
+});
+
+function courseWithOfficeHours(run, home, oh) {
+  const c = run('note', 'new', '--type', 'course', '--title', 'CS101', '--field', 'code=CS101');
+  assert.equal(c.code, 0, c.err);
+  fs.writeFileSync(c.json.absolute, setNoteFields(fs.readFileSync(c.json.absolute, 'utf8'), { office_hours: [{ days: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], ...oh, location: 'Room 4' }] }));
+}
+
+test('office hours: study_office_hours avoid | busy | off when planning', () => {
+  for (const bad of ['study_office_hours=sometimes']) assert.equal(student().run('init', '--non-interactive', '--set', bad).code, 1, bad);
+  const plan = (mode, oh) => {
+    const { home, run, ics } = student([`study_office_hours=${mode}`]);
+    fs.writeFileSync(ics, cal(ev('mid-1', 'CS101 Midterm', 8, '14:00', '15:30')));
+    run('study', 'scan');
+    courseWithOfficeHours(run, home, oh);
+    const r = run('study', 'plan', 'CS101 Midterm', '--units', 'Unit 1, Unit 2');
+    assert.equal(r.code, 0, r.err);
+    return r.json;
+  };
+  // morning office hours, room in the afternoon: avoid keeps them clear
+  const avoid = plan('avoid', { start: '08:00', end: '12:00' });
+  assert.ok(avoid.sessions.length > 3);
+  assert.ok(avoid.sessions.every((x) => x.start.slice(11) >= '12:00' && !x.over_office_hours), 'nothing in office hours');
+  // office hours fill every study window: avoid falls back to booking over them, busy books nothing there
+  const all = { start: '08:00', end: '22:00' };
+  const fallback = plan('avoid', all);
+  assert.ok(fallback.sessions.length > 0 && fallback.sessions.every((x) => x.over_office_hours));
+  const busy = plan('busy', all);
+  assert.equal(busy.sessions.length, 0); assert.ok(busy.dropped.length > 0);
+  const off = plan('off', all);
+  assert.ok(off.sessions.length > 0 && off.sessions.every((x) => !x.over_office_hours));
+});
+
+test('study scan job: study_scan_time is validated; schedule install adds a daily study job when study is on', () => {
+  const { home, run } = student();
+  assert.equal(run('config').json.settings.study_scan_time, '06:30');
+  assert.equal(run('config').json.settings.study_office_hours, 'avoid');
+  const bad = run('init', '--non-interactive', '--set', 'study_scan_time=6am');
+  assert.equal(bad.code, 1); assert.match(bad.err, /study_scan_time must be HH:MM/);
+  const env = (sched, ...extra) => {
+    const r = spawnSync(process.execPath, [SEC, 'schedule', 'install', '--dry-run', '--claude', '/usr/local/bin/claude', ...extra],
+      { env: { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', SECRETARY_SCHEDULER: sched }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.deepEqual(run('schedule').json.wanted.map((j) => j.kind), ['morning', 'evening', 'study']);
+  const ld = env('launchd', '--no-sec');
+  const study = ld.files.find((f) => f.kind === 'study');
+  assert.ok(study.file.endsWith('com.cwnaze.claude-secretary.briefing.study.plist'));
+  assert.match(study.content, /<string>\/secretary:study scan scheduled<\/string>/);
+  assert.match(study.content, /<string>--permission-mode<\/string>\n {4}<string>dontAsk<\/string>/);
+  if (process.platform !== 'win32') {
+    const cron = env('cron', '--sec', '/opt/node/bin/sec');
+    const line = cron.lines.find((l) => l.endsWith('briefing study'));
+    assert.match(line, /^30 6 \* \* 0,1,2,3,4,5,6 /);
+    assert.match(line, /'\/opt\/node\/bin\/sec' 'study' 'scan'/, 'a global sec runs the scan without claude');
+    assert.ok(cron.lines.find((l) => l.endsWith('briefing morning')).includes("'/usr/local/bin/claude'"));
+  }
+  assert.equal(run('init', '--non-interactive', '--set', 'study_scan_time=off').code, 0);
+  assert.equal(run('config').json.settings.study_scan_time, '');
+  assert.ok(!env('launchd', '--no-sec').jobs.some((j) => j.kind === 'study'), 'blank time: no study job');
+  run('init', '--non-interactive', '--set', 'study_scan_time=07:00', '--set', 'study_support=off');
+  assert.ok(!env('launchd', '--no-sec').jobs.some((j) => j.kind === 'study'), 'study off: no study job');
+  assert.ok(!fs.existsSync(path.join(home, 'Library')), 'dry run writes nothing');
+});
+
+function planNote(run, sessions, { title = 'CS101 Midterm study plan' } = {}) {
+  const f = run('note', 'new', '--type', 'study-plan', '--title', title, '--field', 'course=CS101', '--field', 'assessment=[[CS101 Midterm]]', '--field', 'status=active');
+  assert.equal(f.code, 0, f.err);
+  fs.writeFileSync(f.json.absolute, setNoteFields(fs.readFileSync(f.json.absolute, 'utf8'), { sessions }));
+  return f.json.absolute;
+}
+
+test('study sync: sessions are marked done or missed from the time log; manual marks are never touched', () => {
+  const { run } = student(['calendar_backend=connector', 'time_tracking=false']);
+  const t = (n, hhmm) => `${day(n)}T${hhmm}`;
+  const S = (id, extra) => ({ id, phase: 'learn', title: `Learn · ${id}`, minutes: 90, status: 'planned', calendar_uid: '', ...extra });
+  planNote(run, [
+    S('by-uid', { calendar_uid: 'evt-1@claude-secretary', summary: 'CS101 Midterm · Learn (1/4)', start: t(-1, '19:00') }),
+    S('by-title', { summary: 'CS101 Midterm · Learn (2/4)', start: t(-2, '19:00') }),
+    S('no-start', { summary: 'CS101 Midterm · Learn (3/4)', start: t(-3, '19:00') }),
+    S('manual', { summary: 'CS101 Midterm · Learn (4/4)', start: t(-4, '19:00'), status: 'missed' }),
+    S('open', { summary: 'CS101 Midterm · Review', start: t(-5, '19:00') }),
+    S('future', { summary: 'CS101 Midterm · Practice exam', start: t(3, '19:00') }),
+  ]);
+  const row = (when, action, task, block, uid = '') => `| ${when} | ${action} | ${task} | | ${block} | 90 | ${uid} |`;
+  const rows = [
+    row(t(-1, '19:05'), 'start', 'CS101 Midterm · Learn (1/4)', t(-1, '19:00'), 'evt-1'), // UID without the host part
+    row(t(-1, '20:20'), 'finish', 'CS101 Midterm · Learn (1/4)', t(-1, '19:00'), 'evt-1'),
+    row(t(-2, '19:00'), 'start', 'CS101 Midterm · Learn (2/4)', t(-2, '19:00')),
+    row(t(-2, '20:40'), 'finish', 'CS101 Midterm · Learn (2/4)', t(-2, '19:00')),
+    row(t(-4, '19:00'), 'start', 'CS101 Midterm · Learn (4/4)', t(-4, '19:00')),
+    row(t(-4, '20:00'), 'finish', 'CS101 Midterm · Learn (4/4)', t(-4, '19:00')),
+    row(t(-5, '19:00'), 'start', 'CS101 Midterm · Review', t(-5, '19:00')),
+  ];
+  const log = run('note', 'new', '--type', 'timelog', '--title', `Time log ${day(-1)}`, '--field', `date=${day(-1)}`,
+    '--body', `# Time log\n\n| When | Action | Task | Kind | Block | Planned min | Event |\n|---|---|---|---|---|---|---|\n${rows.join('\n')}\n`);
+  assert.equal(log.code, 0, log.err);
+  const get = () => Object.fromEntries(run('find', '--type', 'study-plan').json[0].sessions.map((x) => [x.id, x]));
+
+  // time tracking off: finished rows still count as done, but nothing is called missed
+  let r = run('study', 'sync');
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.done.map((x) => [x.id, x.actual_min]).sort(), [['by-title', 100], ['by-uid', 75]]);
+  assert.deepEqual(r.json.missed, []);
+  let s = get();
+  assert.equal(s['by-uid'].status, 'done'); assert.equal(s['by-uid'].actual_min, 75); assert.equal(s['by-uid'].status_from, 'timelog');
+  assert.equal(s['by-title'].status, 'done');
+  assert.equal(s.manual.status, 'missed'); assert.equal(s.manual.status_from, undefined, 'a manual mark wins over the log');
+  assert.equal(s['no-start'].status, 'planned');
+
+  run('init', '--non-interactive', '--set', 'time_tracking=true');
+  r = run('study', 'sync').json;
+  assert.deepEqual(r.missed.map((x) => x.id), ['no-start']);
+  assert.deepEqual(r.done, [], 'idempotent');
+  s = get();
+  assert.equal(s['no-start'].status, 'missed'); assert.equal(s['no-start'].status_from, 'timelog');
+  assert.equal(s.open.status, 'planned', 'started but not finished: left alone');
+  assert.equal(s.future.status, 'planned');
+  assert.equal(s.manual.status, 'missed');
+
+  // marking by hand clears status_from, and the log never flips it back
+  assert.equal(run('study', 'done', 'no-start').code, 0);
+  assert.equal(get()['no-start'].status_from, undefined);
+  run('study', 'sync');
+  assert.equal(get()['no-start'].status, 'done');
+});
+
+test('connector backend: plan --book lists events to create; booked records IDs; reschedule returns calendar_updates', () => {
+  const { home, run, ics } = student(['calendar_backend=connector', `calendar_feeds=${FEED}`]);
+  seedFeed(home, cal(ev('mid-1', 'CS101 Midterm', 8, '14:00', '15:30')));
+  assert.equal(run('study', 'scan').json.new.length, 1);
+  const args = ['study', 'plan', 'CS101 Midterm', '--units', 'Unit 1, Unit 2', '--book'];
+  assert.equal(run(...args).code, 4, 'ask: needs --confirmed');
+  const r = run(...args, '--confirmed');
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!fs.existsSync(ics), 'no calendar file written');
+  assert.equal(r.json.events.length, r.json.sessions.length);
+  const e0 = r.json.events[0];
+  assert.deepEqual(Object.keys(e0).sort(), ['description', 'end', 'end_utc', 'session_id', 'start', 'start_utc', 'timezone', 'title']);
+  assert.match(e0.title, /^CS101 Midterm · /); assert.equal(e0.timezone, NY);
+  assert.equal(Date.parse(e0.end_utc) - Date.parse(e0.start_utc), r.json.sessions[0].minutes * 60000);
+  const plan = run('find', '--type', 'study-plan').json[0];
+  assert.ok(plan.sessions.every((x) => x.calendar_uid === '' && x.summary), 'no IDs yet; titles kept for the time log');
+  assert.equal(run('find', '--type', 'assessment').json[0].plan, `[[${plan.title}]]`);
+
+  assert.equal(run('study', 'booked', e0.session_id).code, 1, '--uid is required');
+  assert.equal(run('study', 'booked', plan.title, e0.session_id, '--uid', 'gcal-123').code, 0);
+  const e1 = r.json.events[1];
+  assert.equal(run('study', 'booked', e1.session_id, '--uid', 'gcal-456').code, 0);
+  assert.equal(run('study', 'booked', 'No such plan', e1.session_id, '--uid', 'x').code, 1);
+  const after = run('find', '--type', 'study-plan').json[0].sessions;
+  assert.equal(after.find((x) => x.id === e0.session_id).calendar_uid, 'gcal-123');
+  assert.equal(after.find((x) => x.id === e1.session_id).calendar_uid, 'gcal-456');
+
+  // a missed session with a connector event: reschedule hands the move to Claude, gated
+  const file = path.join(home, 'V', plan.path);
+  const sessions = [...after, { id: 'old', phase: 'learn', title: 'Learn · Unit 0', summary: 'CS101 Midterm · Learn (0/2)', calendar_uid: 'gcal-old', start: `${day(-1)}T19:00`, minutes: 90, status: 'missed', status_from: 'timelog' }];
+  fs.writeFileSync(file, setNoteFields(fs.readFileSync(file, 'utf8'), { sessions }));
+  assert.equal(run('study', 'reschedule').code, 4);
+  const rs = run('study', 'reschedule', '--confirmed');
+  assert.equal(rs.code, 0, rs.err);
+  assert.equal(rs.json.calendar_updates.length, 1);
+  const u = rs.json.calendar_updates[0];
+  assert.equal(u.calendar_uid, 'gcal-old'); assert.equal(u.title, 'CS101 Midterm · Learn (0/2)'); assert.equal(u.from, `${day(-1)}T19:00`);
+  assert.ok(u.start > `${day(0)}T00:00` && u.start < `${day(8)}T14:00`);
+  const moved = run('find', '--type', 'study-plan').json[0].sessions.find((x) => x.id === 'old');
+  assert.equal(moved.start, u.start); assert.equal(moved.status, 'planned'); assert.equal(moved.status_from, undefined);
+  assert.ok(!fs.existsSync(ics));
+
+  // off: nothing to apply, nothing changed
+  run('init', '--non-interactive', '--set', 'permission_manage_calendar=off');
+  const cur = run('find', '--type', 'study-plan').json[0].sessions;
+  fs.writeFileSync(file, setNoteFields(fs.readFileSync(file, 'utf8'), { sessions: [...cur, { ...sessions.at(-1), id: 'old2', calendar_uid: 'gcal-old2' }] }));
+  assert.equal(run('study', 'reschedule', '--confirmed').code, 3);
+  assert.equal(run('find', '--type', 'study-plan').json[0].sessions.find((x) => x.id === 'old2').start, `${day(-1)}T19:00`);
+});

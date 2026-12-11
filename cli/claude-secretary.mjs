@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { pointerPath, loadConfig, expandHome } from '../skills/secretary/scripts/lib/config.mjs';
 import { storePath as plaidStorePath } from '../skills/secretary/scripts/lib/plaid.mjs';
-import { removeSchedule, briefingJobs } from '../skills/secretary/scripts/lib/schedule.mjs';
+import { removeSchedule, scheduledJobs } from '../skills/secretary/scripts/lib/schedule.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(here, '..');
@@ -195,7 +195,7 @@ async function main() {
       console.log('');
       const code = runSec(['init', ...(process.stdin.isTTY ? [] : ['--non-interactive'])]);
       if (code !== 0) process.exit(code);
-      const jobs = briefingJobs(loadConfig().settings);
+      const jobs = scheduledJobs(loadConfig().settings);
       if (process.stdin.isTTY && jobs.length) {
         const when = jobs.map((j) => `${j.kind} ${j.time}`).join(', ');
         if (await confirm(`\nTurn on automatic briefings now (${when})? [y/N] `)) runSec(['schedule', 'install']);

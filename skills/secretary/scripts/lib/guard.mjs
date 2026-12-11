@@ -321,6 +321,10 @@ export function classifySecArgs(args, { appended = false } = {}) {
   if (cmd === 'email' && sub === 'send') return flags['dry-run'] ? null : { action: 'send_email', confirmed };
   if (cmd === 'ics' && ['add', 'update', 'delete'].includes(sub)) return { action: 'manage_calendar', confirmed }; // no dry run for these
   if (cmd === 'ics' && sub === 'publish') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed: true }; // sec only refuses publish when off
+  // Study plans write calendar events: `plan` only with --book (without it, a dry-run proposal),
+  // `reschedule` unless --dry-run. `plan --book` ignores --dry-run, so it still counts.
+  if (cmd === 'study' && sub === 'plan') return flags.book ? { action: 'manage_calendar', confirmed } : null;
+  if (cmd === 'study' && sub === 'reschedule') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed };
   return null;
 }
 

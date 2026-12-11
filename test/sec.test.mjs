@@ -16,7 +16,7 @@ import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { createResend, apiBase, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
-import { briefingJobs, claudeArgs, cronLine, plist } from '../skills/secretary/scripts/lib/schedule.mjs';
+import { briefingJobs, claudeArgs, cronLine, plist, studyJob, scheduledJobs, KINDS } from '../skills/secretary/scripts/lib/schedule.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
@@ -365,7 +365,24 @@ test('guard: classifies gated sec commands inside Bash command lines', () => {
     ['gh pr create --body "$(cat <<\'EOF\'\nnever closed 1) `sec email send --confirmed`\n)"', []], // unsure: plain text
     ['git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" && sec email send --to a@b.co --confirmed', [[S, true]]],
     ['echo "$(cat <<\'EOF\'\nx)\nEOF\n)$(sec ics add --summary X --confirmed)"', [[C, true]]],
+    // study plans and reschedules write calendar events
+    ['sec study plan "CS101 Midterm" --units "U1, U2" --book', [[C, false]]],
+    ['sec study plan CS101 Midterm --book --confirmed --publish', [[C, true]]],
+    ['sec study plan X --book --dry-run', [[C, false]]],
+    ['sec study reschedule', [[C, false]]],
+    ['sec study reschedule --confirmed', [[C, true]]],
+    ['node skills/secretary/scripts/sec.mjs study reschedule --confirmed', [[C, true]]],
     // negatives: reads, previews, help, mentions in text, other programs
+    ['sec study plan "CS101 Midterm" --units "U1, U2"', []],
+    ['sec study reschedule --dry-run', []],
+    ['sec study plan X --book --help', []],
+    ['sec study scan', []],
+    ['sec study sync', []],
+    ['sec study status', []],
+    ['sec study sessions --from today', []],
+    ['sec study done cs101-s1', []],
+    ['sec study booked "CS101 Midterm study plan" cs101-s1 --uid abc', []],
+    ['git commit -m "sec study plan X --book"', []],
     ['sec email list', []],
     ['sec email read abc --html', []],
     ['sec email status', []],
@@ -835,6 +852,29 @@ test('schedule: jobs, claude args and job files come from settings', () => {
     assert.match(line, /'-p' '\/secretary:briefing morning scheduled'/);
     assert.match(line, /# claude-secretary briefing morning$/);
     assert.throws(() => cronLine(jobs[0], { ...ctx, cwd: "/v/it's" }), /crontab/);
+  }
+  // The daily study scan: only with study_support on and a study_scan_time; claude -p, or a global sec.
+  assert.equal(studyJob(st), null, 'study off: no study job');
+  assert.deepEqual(scheduledJobs(st).map((j) => j.kind), ['morning']);
+  const stu = { ...st, study_support: 'on' };
+  assert.deepEqual(studyJob(stu), { kind: 'study', time: '06:30', hour: 6, minute: 30, weekdays: [0, 1, 2, 3, 4, 5, 6] });
+  assert.deepEqual(scheduledJobs(stu).map((j) => j.kind), ['morning', 'study']);
+  assert.equal(studyJob({ ...stu, study_scan_time: '' }), null, 'blank time: off');
+  assert.equal(studyJob({ ...stu, study_scan_time: 'off' }), null);
+  assert.ok(KINDS.includes('study'), 'installed/remove cover the study job');
+  assert.deepEqual(claudeArgs('study', stu), ['-p', '/secretary:study scan scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)']);
+  const sj = studyJob(stu);
+  const sx = plist(sj, { ...ctx, settings: stu });
+  assert.match(sx, /<string>com\.cwnaze\.claude-secretary\.briefing\.study<\/string>/);
+  assert.match(sx, /<string>\/secretary:study scan scheduled<\/string>/);
+  assert.equal((sx.match(/<key>Weekday<\/key>/g) || []).length, 7);
+  assert.match(sx, /study-scan\.log/);
+  const gx = plist(sj, { ...ctx, sec: '/opt/node/bin/sec', settings: stu });
+  assert.match(gx, /<array>\n    <string>\/opt\/node\/bin\/sec<\/string>\n    <string>study<\/string>\n    <string>scan<\/string>\n  <\/array>/);
+  assert.match(plist(jobs[0], { ...ctx, sec: '/opt/node/bin/sec' }), /<string>\/usr\/local\/bin\/claude<\/string>/, 'briefings always run claude');
+  if (process.platform !== 'win32') {
+    assert.match(cronLine(sj, { ...ctx, settings: stu }), /^30 6 \* \* 0,1,2,3,4,5,6 .*'-p' '\/secretary:study scan scheduled'.*# claude-secretary briefing study$/);
+    assert.match(cronLine(sj, { ...ctx, sec: '/opt/node/bin/sec', settings: stu }), / '\/opt\/node\/bin\/sec' 'study' 'scan' >> /);
   }
   const xmlText = plist(jobs[0], { ...ctx, cwd: '/v/A&B' });
   assert.match(xmlText, /<string>com\.cwnaze\.claude-secretary\.briefing\.morning<\/string>/);

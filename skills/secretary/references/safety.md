@@ -25,7 +25,8 @@ Two layers enforce this:
    apply to it.
 
 The secretary's own gated commands are checked twice:
-- `sec ics add|update|delete|publish` enforce `manage_calendar` and
+- `sec ics add|update|delete|publish`, `sec study plan --book` and `sec study
+  reschedule` enforce `manage_calendar` and
   `sec email send` (any API inbox, e.g. `resend`, whatever `--inbox`) enforces
   `send_email` themselves (exit 3 when off, 4 without `--confirmed` when ask).
   The permission is one setting for every inbox and provider: a connector inbox's
@@ -50,9 +51,13 @@ The secretary's own gated commands are checked twice:
   end of a `$(…)` can't be told for sure, the rest of the string is plain text. It denies these commands when the
   permission is `off`. When it is `ask` and the command would act (`--confirmed`,
   or `ics publish`), it shows Claude Code's approval prompt, so the user approves
-  the send even though skills pre-allow `Bash(sec *)`. `--help`, `--dry-run` on
-  `email send` / `ics publish`, and read commands (`email list|read|status`,
-  `ics list|free|show`) are never gated.
+  the send even though skills pre-allow `Bash(sec *)`. `sec study plan --book`
+  and `sec study reschedule` write calendar events, so they count as
+  `manage_calendar` too (on the connector backend they hand Claude the events
+  to create or move, which the hook then gates again). `--help`, `--dry-run` on
+  `email send` / `ics publish` / `study reschedule`, `study plan` without
+  `--book`, and read commands (`email list|read|status`, `ics list|free|show`,
+  `study status|scan|sync|sessions`) are never gated.
 
   **Out of reach for the hook**, where only sec's own exit codes gate:
   - a command name built from variables (`$S email send`) or produced by `$(…)`;

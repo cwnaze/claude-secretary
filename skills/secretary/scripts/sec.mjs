@@ -20,7 +20,7 @@ import { API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInb
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
-import { installSchedule, removeSchedule, installedJobs, briefingJobs, scheduler, findClaude } from './lib/schedule.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
 import { plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
@@ -60,7 +60,9 @@ Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time estimate "<task>" [--duration MIN]   Suggested length for a new block (never edits the calendar)
 Automatic briefings (briefing_morning / briefing_evening / briefing_days in Settings)
   schedule [show]                 What Settings asks for and what is installed
-  schedule install [--claude PATH] [--dry-run]   (Re)install the jobs (launchd on macOS, crontab on Linux)
+  schedule install [--claude PATH] [--sec PATH | --no-sec] [--dry-run]
+                                 (Re)install the jobs (launchd on macOS, crontab on Linux): briefings, and the daily
+                                 study scan (study_scan_time) when study_support is on
   schedule remove [--dry-run]     Remove them
 Study (only with study_support: on)
   study status                    Exams, plans, today's sessions, assignments, courses, workload
@@ -68,11 +70,15 @@ Study (only with study_support: on)
                                  report moved ones and those due for a plan; one follow-up per exam missing units
   study courses [sync] [--dry-run]    List course notes; sync creates them from event titles (course_pattern)
   study plan <assessment> [--units "U1, U2"] [--book [--confirmed] [--publish]]
-                                 Propose study blocks before the exam (dry run); --book writes them (gated)
+                                 Propose study blocks before the exam (dry run); --book writes them (gated).
+                                 With calendar_backend connector, --book writes the plan and lists events to create
+  study booked [<plan>] <session-id> --uid <event-id>   Record the connector event ID of a booked session
   study sessions [--from today] [--to +7d]
-  study done|missed <session-id>  Mark a session
-  study sync [--dry-run]          Copy moved/deleted study events back into the plans (by UID)
+  study done|missed <session-id>  Mark a session (by hand; the time log never overrides it)
+  study sync [--dry-run]          Copy moved/deleted study events back into the plans (by UID), and mark
+                                 sessions done/missed from the time log
   study reschedule [--dry-run] [--confirmed] [--publish]   Move missed sessions to free time before the exam
+                                 (connector backend: outputs calendar_updates to apply with the connector)
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--open]      Serve the read-only web dashboard on localhost
 Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
@@ -367,13 +373,14 @@ async function main() {
 
     case 'schedule': {
       if (!sub || sub === 'show') {
-        out({ scheduler: scheduler(), wanted: briefingJobs(s), installed: installedJobs(), note: 'Run `sec schedule install` after changing briefing_* settings.' });
+        out({ scheduler: scheduler(), wanted: scheduledJobs(s), installed: installedJobs(), note: 'Run `sec schedule install` after changing briefing_* or study_scan_time settings.' });
         return;
       }
       if (sub === 'install') {
         if (!cfg.settingsFound) throw new Error('Run setup first: no Settings.md found.');
         const claude = flags.claude && flags.claude !== true ? path.resolve(String(flags.claude)) : findClaude();
-        const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, dryRun: !!flags['dry-run'] });
+        const sec = flags.sec && flags.sec !== true ? path.resolve(String(flags.sec)) : (flags['no-sec'] ? null : findSec());
+        const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'] });
         if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.time}`).join(', ') || 'none' });
         out(r); return;
       }
@@ -792,9 +799,31 @@ async function studyCommand(cfg, sub, rest, flags) {
     case 'missed': {
       const hit = findSession(cfg, rest[0]);
       if (!hit) throw new Error(`No study session with id or calendar UID "${rest[0]}". See \`sec study sessions\`.`);
-      const sessions = hit.sessions.map((x, i) => (i === hit.index ? { ...x, status: sub } : x));
+      // set by hand: drop status_from so the time log never overrides it
+      const sessions = hit.sessions.map((x, i) => { if (i !== hit.index) return x; const { status_from, ...rest } = x; return { ...rest, status: sub }; });
       setFields(cfg, hit.plan.path, { sessions });
       out({ updated: hit.plan.path, id: sessions[hit.index].id, status: sub }); return;
+    }
+    case 'booked': {
+      // The event a calendar connector created for a session (plan --book on the connector backend).
+      const id = rest[rest.length - 1]; const planRef = rest.slice(0, -1).join(' ');
+      const uid = flags.uid && flags.uid !== true ? String(flags.uid).trim() : '';
+      if (!id || !uid) throw new Error('Usage: study booked [<plan>] <session-id> --uid <event-id>');
+      if (/[\r\n]/.test(uid) || uid.length > 512) throw new Error('--uid must be one line of text');
+      let hit = null;
+      if (planRef) {
+        const key = (v) => String(v || '').replace(/^\[\[|\]\]$/g, '').replace(/\.md$/, '').split('/').pop().toLowerCase();
+        const plan = findNotes(cfg, { type: 'study-plan' }).find((p) => key(p.title) === key(planRef) || p.path === planRef);
+        if (!plan) throw new Error(`No study plan matches "${planRef}". See \`sec find --type study-plan\`.`);
+        const sessions = (Array.isArray(plan.sessions) ? plan.sessions : []).filter((x) => x && typeof x === 'object');
+        const index = sessions.findIndex((x) => String(x.id) === id);
+        if (index >= 0) hit = { plan, sessions, index };
+      } else hit = findSession(cfg, id);
+      if (!hit) throw new Error(`No study session with id "${id}". See \`sec study sessions\`.`);
+      const sessions = hit.sessions.map((x, i) => (i === hit.index ? { ...x, calendar_uid: uid } : x));
+      setFields(cfg, hit.plan.path, { sessions });
+      logAction(cfg, { action: 'calendar_add', target: `${hit.plan.title} · ${sessions[hit.index].title}`, summary: `${sessions[hit.index].start} (study plan, connector)` });
+      out({ updated: hit.plan.path, id: sessions[hit.index].id, calendar_uid: uid }); return;
     }
     case 'plan': {
       const ref = rest.join(' ');
@@ -805,24 +834,33 @@ async function studyCommand(cfg, sub, rest, flags) {
       const sessions = p.sessions.map((x) => ({ ...x, start: formatLocal(x.startMs, tz), end: formatLocal(x.endMs, tz), startMs: undefined, endMs: undefined }));
       const base = { assessment: p.assessment.title, date: String(p.assessment.date), units: p.units, first_day: p.first_day, sessions, dropped: p.dropped, shortened: p.shortened, warnings: p.warnings };
       if (!flags.book) { out({ dry_run: true, ...base, next: 'Show the user these sessions, then re-run with --book (plus --confirmed once they say yes, if permission_manage_calendar is ask).' }); return; }
-      requireRemoteIcs(cfg);
+      const connector = s.calendar_backend === 'connector';
+      if (!connector) requireRemoteIcs(cfg);
       if (!p.sessions.length) throw new Error('No free time before the exam for any session; nothing booked.');
       gate(cfg, 'manage_calendar', flags);
-      const { file, text } = readMain(s, { create: true });
-      let next = text; const booked = [];
-      for (const x of p.sessions) {
-        const uid = newUid();
-        next = addEvent(next, { uid, startMs: x.startMs, endMs: x.endMs, summary: x.summary, description: x.description });
-        booked.push({ id: x.id, phase: x.phase, title: x.title, calendar_uid: uid, start: formatLocal(x.startMs, tz), minutes: x.minutes, status: 'planned' });
-      }
-      const bak = backup(file);
-      writeMain(file, next);
-      for (const b of booked) logAction(cfg, { action: 'calendar_add', target: `${p.assessment.title} · ${b.title}`, summary: `${b.start} (${b.minutes} min, study plan)` });
+      const booked = p.sessions.map((x) => ({ id: x.id, phase: x.phase, title: x.title, summary: x.summary, calendar_uid: '', start: formatLocal(x.startMs, tz), minutes: x.minutes, status: 'planned' }));
+      let file = null; let bak = null;
+      if (!connector) {
+        const main = readMain(s, { create: true }); file = main.file;
+        let next = main.text;
+        p.sessions.forEach((x, i) => {
+          booked[i].calendar_uid = newUid();
+          next = addEvent(next, { uid: booked[i].calendar_uid, startMs: x.startMs, endMs: x.endMs, summary: x.summary, description: x.description });
+        });
+        bak = backup(file);
+        writeMain(file, next);
+        for (const b of booked) logAction(cfg, { action: 'calendar_add', target: `${p.assessment.title} · ${b.title}`, summary: `${b.start} (${b.minutes} min, study plan)` });
+      } else logAction(cfg, { action: 'study_plan', target: p.assessment.title, summary: `${booked.length} sessions to create through the calendar connector` });
       const title = `${p.assessment.title} study plan`;
-      const body = `# ${title}\n\nStudy blocks for [[${p.assessment.title}]] (${String(p.assessment.date).replace('T', ' ')}), booked by the secretary. The calendar holds the times; \`sec study sync\` copies moves back here.\n\n${booked.map((b) => `- ${b.start.replace('T', ' ')} · ${b.title} (${b.minutes} min)`).join('\n')}\n${p.dropped.length ? `\nDidn't fit: ${p.dropped.join('; ')}.\n` : ''}`;
+      const how = connector ? 'created through the calendar connector; `sec study booked` records each event ID' : 'booked by the secretary. The calendar holds the times; `sec study sync` copies moves back here';
+      const body = `# ${title}\n\nStudy blocks for [[${p.assessment.title}]] (${String(p.assessment.date).replace('T', ' ')}), ${how}.\n\n${booked.map((b) => `- ${b.start.replace('T', ' ')} · ${b.title} (${b.minutes} min)`).join('\n')}\n${p.dropped.length ? `\nDidn't fit: ${p.dropped.join('; ')}.\n` : ''}`;
       const planFile = createNote(cfg, { type: 'study-plan', title, fields: { course: p.assessment.course, assessment: `[[${p.assessment.title}]]`, status: 'active', sessions: booked, dropped: p.dropped }, body });
       const planName = path.basename(planFile, '.md');
       setFields(cfg, p.assessment.path, { plan: `[[${planName}]]`, units: p.units });
+      if (connector) {
+        const events = p.sessions.map((x) => ({ session_id: x.id, title: x.summary, start: formatLocal(x.startMs, tz), end: formatLocal(x.endMs, tz), start_utc: new Date(x.startMs).toISOString(), end_utc: new Date(x.endMs).toISOString(), timezone: tz, description: x.description }));
+        out({ booked: 0, plan: path.relative(cfg.vault, planFile), ...base, sessions: booked, events, next: 'Create each event with the calendar connector, then record its ID: sec study booked "<plan>" <session_id> --uid <event id>.' }); return;
+      }
       const pub = afterWrite(cfg, flags, `study plan ${p.assessment.title}`);
       out({ booked: booked.length, plan: path.relative(cfg.vault, planFile), ...base, sessions: booked, file, backup: bak, published: pub ? pub.status === 0 : false }); return;
     }
@@ -832,7 +870,13 @@ async function studyCommand(cfg, sub, rest, flags) {
       if (dryRun || (!r.moves.length && !r.dropped.length)) { out({ dry_run: dryRun || undefined, ...view }); return; }
       const calMoves = r.moves.filter((m) => m.calendar_uid);
       let file = null; let bak = null; const skipped = [];
-      if (calMoves.length) {
+      const connector = s.calendar_backend === 'connector';
+      let calendarUpdates;
+      if (calMoves.length && connector) {
+        // Claude applies these with the calendar connector; the plan notes are updated here.
+        gate(cfg, 'manage_calendar', flags);
+        calendarUpdates = calMoves.map((m) => ({ session_id: m.id, calendar_uid: m.calendar_uid, title: m.summary || `${m.plan.replace(/ study plan$/, '')} · ${m.title}`, from: m.from, start: m.to, end: formatLocal(m.endMs, tz), start_utc: new Date(m.startMs).toISOString(), end_utc: new Date(m.endMs).toISOString(), timezone: tz }));
+      } else if (calMoves.length) {
         requireRemoteIcs(cfg);
         gate(cfg, 'manage_calendar', flags);
         const main = readMain(s); file = main.file;
@@ -853,16 +897,17 @@ async function studyCommand(cfg, sub, rest, flags) {
         const note = findNotes(cfg, { type: 'study-plan' }).find((p) => p.path === planPath);
         const sessions = note.sessions.map((x) => {
           const m = r.moves.find((y) => y.id === x.id && !skipped.some((z) => z.id === y.id));
-          if (m) { logAction(cfg, { action: 'calendar_update', target: `${note.title} · ${x.title}`, summary: `${m.from} → ${m.to} (rescheduled)` }); return { ...x, start: m.to, minutes: m.minutes, status: 'planned', rescheduled_from: m.from }; }
-          if (r.dropped.some((d) => d.id === x.id)) return { ...x, status: 'missed' };
+          const { status_from, ...rest } = x;
+          if (m) { logAction(cfg, { action: 'calendar_update', target: `${note.title} · ${x.title}`, summary: `${m.from} → ${m.to} (rescheduled${connector && m.calendar_uid ? ', via connector' : ''})` }); return { ...rest, start: m.to, minutes: m.minutes, status: 'planned', rescheduled_from: m.from }; }
+          if (r.dropped.some((d) => d.id === x.id)) return { ...rest, status: 'missed' };
           return x;
         });
         setFields(cfg, planPath, { sessions });
       }
-      const pub = calMoves.length ? afterWrite(cfg, flags, 'reschedule study sessions') : null;
-      out({ ...view, skipped, file: file || undefined, backup: bak || undefined, published: pub ? pub.status === 0 : false }); return;
+      const pub = calMoves.length && !connector ? afterWrite(cfg, flags, 'reschedule study sessions') : null;
+      out({ ...view, skipped, calendar_updates: calendarUpdates, next: calendarUpdates ? 'Move each event with the calendar connector (calendar_uid is its event ID) to start/end; the plan notes already have the new times.' : undefined, file: file || undefined, backup: bak || undefined, published: pub ? pub.status === 0 : false }); return;
     }
-    default: throw new Error('Usage: study status|scan|sync|courses [sync]|sessions|plan|done|missed|reschedule');
+    default: throw new Error('Usage: study status|scan|sync|courses [sync]|sessions|plan|booked|done|missed|reschedule');
   }
 }
 

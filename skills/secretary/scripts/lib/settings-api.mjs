@@ -63,7 +63,7 @@ function writeFeeds(cfg, feeds) {
 export function settingsView(cfg) {
   const s = cfg.settings;
   const values = Object.fromEntries(EDITABLE.map((k) => [k, normalize(k, s[k])]));
-  for (const k of ['briefing_morning', 'briefing_evening']) if (values[k].trim() === 'off') values[k] = '';
+  for (const k of ['briefing_morning', 'briefing_evening', 'study_scan_time']) if (values[k].trim() === 'off') values[k] = '';
   return {
     vault: path.basename(cfg.vault),
     root: cfg.root,
@@ -178,7 +178,7 @@ export function saveSettings(cfg, body) {
     if (isInboxKey(key)) throw new SettingsError(400, 'unknown', `Change inboxes through ${INBOXES}`);
     if (!EDITABLE.includes(key)) throw new SettingsError(400, 'unknown', `Unknown setting "${key}"`);
     let nv = coerceChange(key, v);
-    if ((key === 'briefing_morning' || key === 'briefing_evening') && nv === 'off') nv = '';
+    if (['briefing_morning', 'briefing_evening', 'study_scan_time'].includes(key) && nv === 'off') nv = '';
     if (key === 'work_days' || key === 'briefing_days') nv = nv.map((d) => d.toLowerCase());
     updates[key] = nv;
   }
@@ -225,5 +225,5 @@ export function saveSettings(cfg, body) {
   const tmp = `${cfg.settingsPath}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, next, { mode: 0o600 });
   fs.renameSync(tmp, cfg.settingsPath);
-  return { changed, schedule_changed: changed.some((k) => k.startsWith('briefing_')) };
+  return { changed, schedule_changed: changed.some((k) => k.startsWith('briefing_') || k === 'study_scan_time' || k === 'study_support') };
 }

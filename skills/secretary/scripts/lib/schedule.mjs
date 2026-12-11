@@ -2,13 +2,18 @@
 // (Linux) that run `claude -p "/secretary:briefing <kind> scheduled"` at the
 // times in Settings.md. The job calls `claude` directly, never a path inside the
 // plugin cache, so plugin updates don't break it.
+// With study_support on, a daily `study` job runs the study scan at study_scan_time:
+// `claude -p "/secretary:study scan scheduled"`, or a global `sec study scan` when the
+// npm package's `sec` is installed outside the plugin cache (no model call needed).
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { studyOn } from './config.mjs';
 
-export const KINDS = ['morning', 'evening'];
+export const BRIEF_KINDS = ['morning', 'evening'];
+export const KINDS = [...BRIEF_KINDS, 'study'];
 export const LABEL = 'com.cwnaze.claude-secretary.briefing';
 const CRON_MARK = '# claude-secretary briefing';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -29,7 +34,7 @@ export function unsafeValue(v) { return /['"`$\\%\n\r<>&]/.test(String(v)); }
 export function briefingJobs(settings) {
   const days = (settings.briefing_days || []).map((d) => DAYS.indexOf(String(d).toLowerCase().slice(0, 3))).filter((d) => d >= 0);
   const jobs = [];
-  for (const kind of KINDS) {
+  for (const kind of BRIEF_KINDS) {
     const t = String(settings[`briefing_${kind}`] ?? '').trim();
     const m = t.match(TIME);
     if (!m || !days.length) continue;
@@ -38,7 +43,24 @@ export function briefingJobs(settings) {
   return jobs;
 }
 
+// The daily study scan, only while study_support is on. Blank or "off" study_scan_time disables it.
+export function studyJob(settings) {
+  if (!studyOn(settings)) return null;
+  const t = String(settings.study_scan_time ?? '').trim();
+  const m = t.match(TIME);
+  if (!m) return null;
+  return { kind: 'study', time: t, hour: +m[1], minute: +m[2], weekdays: [0, 1, 2, 3, 4, 5, 6] };
+}
+
+// Every job Settings.md asks for: the briefings plus the study scan.
+export function scheduledJobs(settings) {
+  const study = studyJob(settings);
+  return [...briefingJobs(settings), ...(study ? [study] : [])];
+}
+
 export function claudeArgs(kind, settings) {
+  // The study scan only needs the helper; it never sends, books or asks.
+  if (kind === 'study') return ['-p', '/secretary:study scan scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)'];
   const tools = (settings.briefing_allowed_tools || []).map(String).filter(Boolean);
   for (const t of tools) if (unsafeValue(t)) throw new Error(`briefing_allowed_tools entry "${t}" contains characters that aren't allowed`);
   return [
@@ -54,14 +76,31 @@ export function findClaude() {
   return p && path.isAbsolute(p) ? p : null;
 }
 
-function logPath(kind) {
-  const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-  return path.join(base, 'claude-secretary', `briefing-${kind}.log`);
+// A `sec` on PATH that is not the plugin's own bin/ (which lives in the plugin cache and moves
+// on every update): the npm package's global install. Null when there is none.
+export function findSec() {
+  const r = spawnSync('sh', ['-c', 'command -v sec'], { encoding: 'utf8' });
+  const p = r.status === 0 ? r.stdout.trim() : '';
+  if (!p || !path.isAbsolute(p)) return null;
+  let real = p;
+  try { real = fs.realpathSync(p); } catch { return null; }
+  return /[\\/]\.claude[\\/]plugins[\\/]/.test(real) || /[\\/]plugins[\\/]cache[\\/]/.test(real) ? null : p;
 }
 
-// launchd and cron start jobs with a bare PATH; give them node's and claude's dirs.
-function jobPath(claude) {
-  const dirs = [path.dirname(claude), path.dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+// What a job runs: the study scan through a global `sec` when there is one, else claude -p.
+export function jobArgs(job, { claude, sec = null, settings }) {
+  if (job.kind === 'study' && sec) return [sec, 'study', 'scan'];
+  return [claude, ...claudeArgs(job.kind, settings)];
+}
+
+function logPath(kind) {
+  const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+  return path.join(base, 'claude-secretary', kind === 'study' ? 'study-scan.log' : `briefing-${kind}.log`);
+}
+
+// launchd and cron start jobs with a bare PATH; give them node's, claude's and sec's dirs.
+function jobPath(claude, sec = null) {
+  const dirs = [path.dirname(claude), ...(sec ? [path.dirname(sec)] : []), path.dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
   return [...new Set(dirs)].join(':');
 }
 
@@ -70,8 +109,8 @@ const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 export function launchAgentsDir() { return path.join(os.homedir(), 'Library', 'LaunchAgents'); }
 export function plistPath(kind) { return path.join(launchAgentsDir(), `${LABEL}.${kind}.plist`); }
 
-export function plist(job, { claude, cwd, settings }) {
-  const args = [claude, ...claudeArgs(job.kind, settings)];
+export function plist(job, { claude, sec = null, cwd, settings }) {
+  const args = jobArgs(job, { claude, sec, settings });
   const intervals = job.weekdays.map((d) => `    <dict><key>Weekday</key><integer>${d}</integer><key>Hour</key><integer>${job.hour}</integer><key>Minute</key><integer>${job.minute}</integer></dict>`);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -85,7 +124,7 @@ ${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
   <key>WorkingDirectory</key><string>${xml(cwd)}</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PATH</key><string>${xml(jobPath(claude))}</string>
+    <key>PATH</key><string>${xml(jobPath(claude, job.kind === 'study' ? sec : null))}</string>
     <key>HOME</key><string>${xml(os.homedir())}</string>
   </dict>
   <key>StartCalendarInterval</key>
@@ -99,13 +138,15 @@ ${intervals.join('\n')}
 `;
 }
 
-export function cronLine(job, { claude, cwd, settings }) {
+export function cronLine(job, { claude, sec = null, cwd, settings }) {
   const q = (s) => `'${s}'`;
-  for (const v of [claude, cwd, logPath(job.kind), jobPath(claude)]) {
+  const own = job.kind === 'study' ? sec : null;
+  const args = jobArgs(job, { claude, sec: own, settings });
+  for (const v of [args[0], cwd, logPath(job.kind), jobPath(claude, own)]) {
     if (unsafeValue(v)) throw new Error(`Path "${v}" contains characters that can't go in a crontab line`);
   }
-  const cmd = [q(claude), ...claudeArgs(job.kind, settings).map(q)].join(' ');
-  return `${job.minute} ${job.hour} * * ${job.weekdays.join(',')} cd ${q(cwd)} && PATH=${q(jobPath(claude))} ${cmd} >> ${q(logPath(job.kind))} 2>&1 ${CRON_MARK} ${job.kind}`;
+  const cmd = args.map(q).join(' ');
+  return `${job.minute} ${job.hour} * * ${job.weekdays.join(',')} cd ${q(cwd)} && PATH=${q(jobPath(claude, own))} ${cmd} >> ${q(logPath(job.kind))} 2>&1 ${CRON_MARK} ${job.kind}`;
 }
 
 function readCrontab() {
@@ -135,16 +176,16 @@ export function installedJobs() {
 }
 
 // Replace any existing secretary jobs with the ones in Settings.md.
-export function installSchedule({ settings, cwd, claude, dryRun = false }) {
+export function installSchedule({ settings, cwd, claude, sec = null, dryRun = false }) {
   const kind = scheduler();
-  const jobs = briefingJobs(settings);
+  const jobs = scheduledJobs(settings);
   if (kind === 'none') throw new Error(`Automatic briefings aren't supported on ${process.platform} yet. Use your system's task scheduler to run: claude ${claudeArgs('morning', settings).join(' ')}`);
   if (!claude) throw new Error('Could not find the `claude` command. Pass --claude /path/to/claude.');
-  const ctx = { claude, cwd, settings };
+  const ctx = { claude, sec, cwd, settings };
 
   if (kind === 'launchd') {
     const files = jobs.map((j) => ({ kind: j.kind, file: plistPath(j.kind), content: plist(j, ctx) }));
-    if (dryRun) return { scheduler: kind, dry_run: true, jobs, files };
+    if (dryRun) return { scheduler: kind, dry_run: true, jobs, files, sec: sec || undefined };
     removeSchedule();
     fs.mkdirSync(launchAgentsDir(), { recursive: true });
     fs.mkdirSync(path.dirname(logPath('morning')), { recursive: true });
@@ -158,7 +199,7 @@ export function installSchedule({ settings, cwd, claude, dryRun = false }) {
   }
 
   const lines = jobs.map((j) => cronLine(j, ctx));
-  if (dryRun) return { scheduler: kind, dry_run: true, jobs, lines };
+  if (dryRun) return { scheduler: kind, dry_run: true, jobs, lines, sec: sec || undefined };
   const rest = stripOurs(readCrontab());
   writeCrontab([rest, ...lines].filter(Boolean).join('\n') + '\n');
   return { scheduler: kind, jobs, lines };

@@ -13,6 +13,7 @@ import { parseCalendar, parseDateProp, freeSlots } from './ics.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal, partsInTz, zonedToUtc } from './tz.mjs';
 import { fmtEvents } from './views.mjs';
 import { deadlineOf } from './dashboard.mjs';
+import { sessions as timeSessions } from './timelog.mjs';
 
 export const PHASES = ['learn', 'reps', 'exam', 'debrief'];
 export const PHASE_LABEL = { learn: 'Learn', reps: 'Review', exam: 'Practice exam', debrief: 'Debrief' };
@@ -23,6 +24,10 @@ const PHASE_HINT = {
   debrief: 'Go over the practice exam misses and redo weak topics.',
 };
 const PENDING = new Set(['planned', 'moved']);
+// How course office hours count when placing study blocks (study_office_hours):
+//   busy:  never book over them; avoid: keep them clear unless nothing else fits that day; off: ignore.
+export const OFFICE_MODES = ['busy', 'avoid', 'off'];
+export const officeMode = (s) => (OFFICE_MODES.includes(String(s.study_office_hours)) ? String(s.study_office_hours) : 'avoid');
 const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 export function requireStudy(settings) {
@@ -295,6 +300,11 @@ export function meetingBusy(courses, fromMs, toMs, tz) {
   return out;
 }
 
+// Office hours from course notes (`office_hours`, same shape as `meetings`) as intervals.
+export function officeBusy(courses, fromMs, toMs, tz) {
+  return meetingBusy(courses.map((c) => ({ meetings: Array.isArray(c.office_hours) ? c.office_hours : [] })), fromMs, toMs, tz);
+}
+
 // ---------- plans ----------
 
 export function findAssessment(cfg, ref) {
@@ -327,11 +337,40 @@ function windowsOf(s) {
   return [[s.work_start, end]];
 }
 
+const overlaps = (start, minutes, list) => list.some((b) => b.start < start + minutes * 60000 && b.end > start);
+
+// The first free start of `minutes` on local day `d` inside the study windows, ending at least
+// `buffer` before `beforeMs`. `soft` intervals (office hours under "avoid") are kept clear when
+// any window that day allows it; only then is a block booked over them.
+// Returns { start, soft } (soft: true when it overlaps a soft interval) or null.
+export function slotInDay({ d, minutes, windows, busy, soft = [], now, beforeMs, buffer, tz }) {
+  const [y, mo, dd] = d.split('-').map(Number);
+  const ranges = [];
+  for (const [ws, we] of windows) {
+    const [sh, sm] = ws.split(':').map(Number); const [eh, em] = we.split(':').map(Number);
+    const from = Math.max(zonedToUtc(y, mo, dd, sh, sm, 0, tz), now);
+    const to = Math.min(eh >= 24 ? zonedToUtc(y, mo, dd, 23, 59, 0, tz) : zonedToUtc(y, mo, dd, eh, em, 0, tz), beforeMs - buffer * 60000);
+    if (to - from >= minutes * 60000) ranges.push([from, to]);
+  }
+  const find = (list) => {
+    for (const [from, to] of ranges) {
+      const hit = freeSlots({ busy: list, fromMs: from, toMs: to, tz, workDays: DAY_NAMES, workStart: '00:00', workEnd: '23:59', durationMin: minutes, bufferMin: buffer, limit: 1 })[0];
+      if (hit) return hit.start;
+    }
+    return null;
+  };
+  if (!ranges.length) return null;
+  if (soft.length) { const st = find([...busy, ...soft]); if (st !== null) return { start: st, soft: false }; }
+  const st = find(busy);
+  return st === null ? null : { start: st, soft: soft.length ? overlaps(st, minutes, soft) : false };
+}
+
 // Place study blocks for one assessment. Pure: everything it needs is passed in.
-//   busy: [{start, end}] ms; load: { day: Map(date → n), course: Map(date → Set(courseKey)) }.
+//   busy: [{start, end}] ms; soft: the same, kept clear when possible (office hours under "avoid");
+//   load: { day: Map(date → n), course: Map(date → Set(courseKey)) }.
 // Order of placement is the order of importance: practice exam, debrief, learn, then reviews,
 // so when time is short the reviews are what's dropped, then learn blocks get shorter.
-export function planSessions({ assessment, units = [], settings, busy = [], load = { day: new Map(), course: new Map() }, now = Date.now() }) {
+export function planSessions({ assessment, units = [], settings, busy = [], soft = [], load = { day: new Map(), course: new Map() }, now = Date.now() }) {
   const s = settings; const tz = s.timezone;
   const startMs = assessment.startMs; const endMs = assessment.endMs || assessment.startMs;
   const key = courseKey(assessment.course);
@@ -351,22 +390,11 @@ export function planSessions({ assessment, units = [], settings, busy = [], load
     const [y, mo, dd] = d.split('-').map(Number);
     return inRange(d) && allowed.has(DAY_NAMES[new Date(Date.UTC(y, mo - 1, dd)).getUTCDay()]) && (dayLoad.get(d) || 0) < max;
   };
-  const slotOn = (d, minutes) => {
-    const [y, mo, dd] = d.split('-').map(Number);
-    for (const [ws, we] of windows) {
-      const [sh, sm] = ws.split(':').map(Number); const [eh, em] = we.split(':').map(Number);
-      const from = Math.max(zonedToUtc(y, mo, dd, sh, sm, 0, tz), now);
-      const to = Math.min(eh >= 24 ? zonedToUtc(y, mo, dd, 23, 59, 0, tz) : zonedToUtc(y, mo, dd, eh, em, 0, tz), startMs - buffer * 60000);
-      if (to - from < minutes * 60000) continue;
-      const hit = freeSlots({ busy: intervals, fromMs: from, toMs: to, tz, workDays: DAY_NAMES, workStart: '00:00', workEnd: '23:59', durationMin: minutes, bufferMin: buffer, limit: 1 })[0];
-      if (hit) return hit.start;
-    }
-    return null;
-  };
   const book = (phase, d, minutes) => {
-    const st = slotOn(d, minutes);
-    if (st === null) return null;
-    const x = { phase, startMs: st, endMs: st + minutes * 60000, minutes, day: d };
+    const hit = slotInDay({ d, minutes, windows, busy: intervals, soft, now, beforeMs: startMs, buffer, tz });
+    if (!hit) return null;
+    const st = hit.start;
+    const x = { phase, startMs: st, endMs: st + minutes * 60000, minutes, day: d, office_hours: hit.soft || undefined };
     intervals.push({ start: x.startMs, end: x.endMs });
     dayLoad.set(d, (dayLoad.get(d) || 0) + 1);
     const set = courseLoad.get(d) || new Set(); set.add(key); courseLoad.set(d, set);
@@ -440,19 +468,25 @@ function label(placed, assessment) {
       summary: `${assessment.title} · ${PHASE_LABEL[x.phase]}${nm}`,
       description: `${PHASE_HINT[x.phase]}${x.units && x.units.length ? ` Covers: ${x.units.join(', ')}.` : ''} Study plan: ${assessment.title}.`,
       startMs: x.startMs, endMs: x.endMs, minutes: x.minutes, units: x.units && x.units.length ? x.units : undefined,
+      over_office_hours: x.office_hours || undefined,
     };
   });
 }
 
 // Busy time between now and the exam: calendars and feeds (same rule as `ics free`), plus the
-// class meetings written in course notes.
+// class meetings written in course notes. Office hours are busy, soft (kept clear when
+// possible) or ignored, per study_office_hours.
 export async function busyFor(cfg, fromMs, toMs) {
   const s = cfg.settings;
   const cal = await collectEvents(s, fromMs, toMs);
   const busy = cal.events.filter((e) => !(e.transparent || e.status === 'CANCELLED') && (!e.allDay || s.all_day_is_busy) && e.end > e.start)
     .map((e) => ({ start: e.start, end: e.end }));
-  busy.push(...meetingBusy(listCourses(cfg), fromMs, toMs, s.timezone));
-  return { busy, events: cal.events, warnings: cal.warnings };
+  const courses = listCourses(cfg);
+  busy.push(...meetingBusy(courses, fromMs, toMs, s.timezone));
+  const mode = officeMode(s);
+  const office = mode === 'off' ? [] : officeBusy(courses, fromMs, toMs, s.timezone);
+  if (mode === 'busy') busy.push(...office);
+  return { busy, soft: mode === 'avoid' ? office : [], office_hours: mode, events: cal.events, warnings: cal.warnings };
 }
 
 export async function proposePlan(cfg, ref, { units = null, now = Date.now() } = {}) {
@@ -468,9 +502,9 @@ export async function proposePlan(cfg, ref, { units = null, now = Date.now() } =
   const startMs = parseWhen(String(a.date), tz, now);
   const endMs = a.end ? parseWhen(String(a.end), tz, now) : startMs;
   if (!(startMs > now)) throw new Error(`${a.title} has already started (${a.date}).`);
-  const { busy, events, warnings } = await busyFor(cfg, now, startMs);
+  const { busy, soft, events, warnings } = await busyFor(cfg, now, startMs);
   const load = loadByDay(cfg, events, tz);
-  const plan = planSessions({ assessment: { title: a.title, course: a.course, startMs, endMs }, units: u, settings: s, busy, load, now });
+  const plan = planSessions({ assessment: { title: a.title, course: a.course, startMs, endMs }, units: u, settings: s, busy, soft, load, now });
   return { assessment: a, units: u, ...plan, warnings };
 }
 
@@ -489,13 +523,45 @@ function mainEventTimes(s) {
   return map;
 }
 
+// Time-log rows (sec time / the dashboard's Start and Finish) for a study session: by calendar
+// UID (exact, or the part before "@", since connectors may add or drop a host suffix), else by
+// the event title booked for the session plus the block's start time.
+const uidBase = (u) => String(u || '').split('@')[0];
+const sameText = (a, b) => String(a || '').replace(/\s+/g, ' ').trim().toLowerCase() === String(b || '').replace(/\s+/g, ' ').trim().toLowerCase();
+export function timelogMatch(x, row) {
+  const cu = String(x.calendar_uid || '');
+  if (cu && row.uid && (row.uid === cu || uidBase(row.uid) === uidBase(cu))) return !row.block || row.block === String(x.start);
+  return !!x.summary && sameText(row.summary, x.summary) && row.block === String(x.start);
+}
+
+// A session's status from the time log: a finished row → done (with actual_min); a past session
+// with no start at all → missed (only while time_tracking is on). Statuses set by hand (no
+// status_from) and canceled sessions are left alone. Returns the updated session, or null.
+export function statusFromTimelog(x, log, { now, tz, tracking }) {
+  const st = String(x.status || 'planned');
+  if (st === 'canceled' || !x.start) return null;
+  if (!PENDING.has(st) && x.status_from !== 'timelog') return null;
+  const fin = log.done.filter((r) => timelogMatch(x, r)).pop();
+  if (fin) {
+    if (st === 'done' && Number(x.actual_min) === fin.actual_min) return null;
+    return { ...x, status: 'done', actual_min: fin.actual_min, status_from: 'timelog' };
+  }
+  if (!tracking || st === 'missed' || st === 'done') return null;
+  const end = parseWhen(String(x.start), tz, now) + Number(x.minutes || 0) * 60000;
+  if (!(end < now) || log.open.some((r) => timelogMatch(x, r))) return null;
+  return { ...x, status: 'missed', status_from: 'timelog' };
+}
+
 // Sessions whose events were moved in the calendar take the new time (matched by UID); deleted
-// events cancel their session; plans whose exam has passed are done.
+// events cancel their session; the time log marks sessions done or missed; plans whose exam has
+// passed are done.
 export function syncPlans(cfg, { now = Date.now(), dryRun = false } = {}) {
   const s = cfg.settings; const tz = s.timezone;
   const times = mainEventTimes(s);
-  const out = { moved: [], canceled: [], finished: [] };
+  const out = { moved: [], canceled: [], done: [], missed: [], finished: [] };
   const assessments = findNotes(cfg, { type: 'assessment' });
+  let log = null;
+  const timelog = () => { if (!log) { try { log = timeSessions(cfg); } catch { log = { done: [], open: [] }; } } return log; };
   for (const p of planNotes(cfg)) {
     if (p.status !== 'active') continue;
     const sessions = sessionsOf(p).map((x) => ({ ...x }));
@@ -504,15 +570,21 @@ export function syncPlans(cfg, { now = Date.now(), dryRun = false } = {}) {
       for (const x of sessions) {
         if (!x.calendar_uid || ['done', 'canceled'].includes(x.status)) continue;
         const t = times.get(String(x.calendar_uid));
-        if (!t) { x.status = 'canceled'; changed = true; out.canceled.push({ plan: p.title, id: x.id }); continue; }
+        if (!t) { x.status = 'canceled'; delete x.status_from; changed = true; out.canceled.push({ plan: p.title, id: x.id }); continue; }
         const start = formatLocal(t.start, tz);
         if (start !== String(x.start)) {
           out.moved.push({ plan: p.title, id: x.id, from: String(x.start), to: start });
           x.start = start; x.minutes = Math.round((t.end - t.start) / 60000);
-          if (x.status === 'planned' || x.status === 'missed') x.status = 'moved';
+          if (x.status === 'planned' || x.status === 'missed') { x.status = 'moved'; delete x.status_from; }
           changed = true;
         }
       }
+    }
+    for (let i = 0; i < sessions.length; i++) {
+      const next = statusFromTimelog(sessions[i], timelog(), { now, tz, tracking: !!s.time_tracking });
+      if (!next) continue;
+      (next.status === 'done' ? out.done : out.missed).push({ plan: p.title, id: next.id, actual_min: next.actual_min });
+      sessions[i] = next; changed = true;
     }
     const a = assessments.find((n) => linkTo(n.title) === String(p.assessment || ''));
     const upd = {};
@@ -562,7 +634,7 @@ export async function planReschedule(cfg, { now = Date.now() } = {}) {
   // One busy list and one daily load for every plan, so moves from two plans can't double-book
   // a slot or together pass the daily cap.
   const horizon = Math.max(...work.map((w) => w.startMs));
-  const { busy, events } = await busyFor(cfg, now, horizon);
+  const { busy, soft, events } = await busyFor(cfg, now, horizon);
   const load = loadByDay(cfg, events, tz);
   // a missed session's own day no longer counts toward the cap
   for (const w of work) for (const x of w.missed) { const d = localDate(x.start); if (load.day.get(d)) load.day.set(d, load.day.get(d) - 1); }
@@ -572,20 +644,20 @@ export async function planReschedule(cfg, { now = Date.now() } = {}) {
       const minutesList = x.phase === 'learn' ? [...new Set([Number(x.minutes) || 90, 60, 45])] : [Number(x.minutes) || 30];
       let placed = null;
       for (const m of minutesList) {
-        placed = nextSlot({ settings: s, busy, load, now, beforeMs: startMs, minutes: m });
+        placed = nextSlot({ settings: s, busy, soft, load, now, beforeMs: startMs, minutes: m });
         if (placed) break;
       }
       if (!placed) { dropped.push({ plan: p.title, id: x.id, title: x.title, phase: x.phase, reason: 'no free time before the exam' }); continue; }
       busy.push({ start: placed.startMs, end: placed.endMs });
       load.day.set(placed.day, (load.day.get(placed.day) || 0) + 1);
-      moves.push({ plan: p.title, plan_path: p.path, id: x.id, title: x.title, phase: x.phase, calendar_uid: x.calendar_uid || null, from: String(x.start), to: formatLocal(placed.startMs, tz), startMs: placed.startMs, endMs: placed.endMs, minutes: placed.minutes, shortened: placed.minutes < Number(x.minutes || placed.minutes) || undefined });
+      moves.push({ plan: p.title, plan_path: p.path, id: x.id, title: x.title, summary: x.summary ? String(x.summary) : undefined, phase: x.phase, calendar_uid: x.calendar_uid || null, over_office_hours: placed.soft || undefined, from: String(x.start), to: formatLocal(placed.startMs, tz), startMs: placed.startMs, endMs: placed.endMs, minutes: placed.minutes, shortened: placed.minutes < Number(x.minutes || placed.minutes) || undefined });
     }
   }
   return { moves, dropped };
 }
 
 // The first free block of `minutes` from now until `beforeMs`, under the study rules.
-export function nextSlot({ settings: s, busy, load, now, beforeMs, minutes }) {
+export function nextSlot({ settings: s, busy, soft = [], load, now, beforeMs, minutes }) {
   const tz = s.timezone;
   const max = Number(s.study_max_sessions_per_day) || 2;
   const allowed = new Set(((s.study_days && s.study_days.length) ? s.study_days : s.work_days).map((d) => String(d).toLowerCase().slice(0, 3)));
@@ -594,14 +666,8 @@ export function nextSlot({ settings: s, busy, load, now, beforeMs, minutes }) {
   for (let d = today; d <= last; d = addDays(d, 1)) {
     const [y, mo, dd] = d.split('-').map(Number);
     if (!allowed.has(DAY_NAMES[new Date(Date.UTC(y, mo - 1, dd)).getUTCDay()]) || (load.day.get(d) || 0) >= max) continue;
-    for (const [ws, we] of windowsOf(s)) {
-      const [sh, sm] = ws.split(':').map(Number); const [eh, em] = we.split(':').map(Number);
-      const from = Math.max(zonedToUtc(y, mo, dd, sh, sm, 0, tz), now);
-      const to = Math.min(eh >= 24 ? zonedToUtc(y, mo, dd, 23, 59, 0, tz) : zonedToUtc(y, mo, dd, eh, em, 0, tz), beforeMs - buffer * 60000);
-      if (to - from < minutes * 60000) continue;
-      const hit = freeSlots({ busy, fromMs: from, toMs: to, tz, workDays: DAY_NAMES, workStart: '00:00', workEnd: '23:59', durationMin: minutes, bufferMin: buffer, limit: 1 })[0];
-      if (hit) return { startMs: hit.start, endMs: hit.start + minutes * 60000, minutes, day: d };
-    }
+    const hit = slotInDay({ d, minutes, windows: windowsOf(s), busy, soft, now, beforeMs, buffer, tz });
+    if (hit) return { startMs: hit.start, endMs: hit.start + minutes * 60000, minutes, day: d, soft: hit.soft || undefined };
   }
   return null;
 }

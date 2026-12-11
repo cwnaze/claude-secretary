@@ -81,6 +81,8 @@ export function defaultSettings() {
     study_preferred_times: [],
     study_days: [],
     study_debrief: true,
+    study_office_hours: 'avoid',
+    study_scan_time: '06:30',
     exam_patterns: ['exam', 'midterm', 'final', 'quiz', 'test'],
     course_pattern: DEFAULT_COURSE_PATTERN,
     engram_home: '',
@@ -289,6 +291,12 @@ At most \`study_max_sessions_per_day\` blocks a day across all courses, inside
 \`study_preferred_times\` (e.g. \`19:00-22:00\`; otherwise work_start to hard_stop) on
 \`study_days\` (blank means work_days). \`exam_patterns\` are the words that mark an event as an
 exam or quiz; \`course_pattern\` is the regular expression for course codes in event titles.
+- **study_office_hours** — office hours in course notes: **avoid** (keep them free unless nothing
+  else fits that day), **busy** (never book over them) or **off** (ignore them).
+- **study_scan_time** — HH:MM each day to look for new or moved exams (\`sec schedule install\`
+  sets it up; blank turns it off).
+- With time tracking on, Start/Finish on a study block marks the session done; a block that
+  passes with no Start counts as missed. Sessions you mark by hand are never changed.
 
 Never put passwords, API keys or account numbers in this note.
 `;
