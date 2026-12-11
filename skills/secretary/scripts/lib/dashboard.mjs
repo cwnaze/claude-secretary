@@ -38,14 +38,15 @@ function noteBody(cfg, n) {
   try { return readNoteText(fs.readFileSync(path.join(cfg.vault, n.path), 'utf8')).body; } catch { return null; }
 }
 
-// Latest note of `type` titled "<prefix> YYYY-MM-DD..." on or before `date`.
-function latestDated(cfg, type, prefix, date) {
+// Notes of `type` titled "<prefix> YYYY-MM-DD..." on or before `date`, newest first.
+function datedNotes(cfg, type, prefix, date) {
   const re = new RegExp(`^${prefix} (\\d{4}-\\d{2}-\\d{2})`);
   return findNotes(cfg, { type })
     .map((n) => ({ n, d: n.title.match(re)?.[1] }))
     .filter((x) => x.d && x.d <= date)
-    .sort((a, b) => b.n.title.localeCompare(a.n.title))[0] || null;
+    .sort((a, b) => b.n.title.localeCompare(a.n.title));
 }
+const latestDated = (cfg, type, prefix, date) => datedNotes(cfg, type, prefix, date)[0] || null;
 
 function latestBriefing(cfg, date) {
   const hit = latestDated(cfg, 'briefing', 'Briefing', date);
@@ -68,7 +69,8 @@ const cellsOf = (line) => line.trim().replace(/^\||\|$/g, '').replace(/\[\[[^\]]
 
 // A triage note has one section per bucket (heading like "🔴 Urgent (2)"), usually a table of
 // sender / subject / summary / action, or just a count ("Archive: 14 newsletters").
-export function triageBuckets(body) {
+// `limit` caps the threads kept per bucket (the home page shows 5; the inbox page all).
+export function triageBuckets(body, limit = 5) {
   const sections = []; let cur = null;
   for (const line of String(body || '').split('\n')) {
     const h = line.match(/^#{2,4}\s+(.*)$/);
@@ -89,11 +91,12 @@ export function triageBuckets(body) {
     if (!b || out.some((o) => o.name === b[0])) continue;
     const col = (re, fallback) => { const i = (sec.header || []).findIndex((h) => re.test(h)); return i >= 0 ? i : fallback; };
     const iFrom = col(/sender|from|who/, 0); const iSubj = col(/subject|thread|email/, 1); const iSum = col(/summary|what|note/, 2);
+    const iAct = col(/action|next/, -1);
     const items = sec.rows.length
-      ? sec.rows.map((r) => ({ from: r[iFrom] || '', subject: r[iSubj] || '', summary: r[iSum] || '' }))
+      ? sec.rows.map((r) => ({ from: r[iFrom] || '', subject: r[iSubj] || '', summary: r[iSum] || '', ...(iAct >= 0 && r[iAct] ? { action: r[iAct] } : {}) }))
       : sec.items.map((x) => ({ from: '', subject: x, summary: '' }));
     const count = items.length || firstNumber(sec.heading) || firstNumber(sec.text);
-    out.push({ name: b[0], count, items: items.slice(0, 5) });
+    out.push({ name: b[0], count, items: items.slice(0, limit) });
   }
   return out.sort((a, b) => BUCKETS.findIndex(([n]) => n === a.name) - BUCKETS.findIndex(([n]) => n === b.name));
 }
@@ -264,4 +267,69 @@ export function contactsData(cfg, { now = Date.now() } = {}) {
   }).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 
   return { today, vault: path.basename(cfg.vault), root: cfg.root, people: out };
+}
+
+// ---------- inbox page ----------
+
+const EMAIL_ACTIONS = new Set(['send_email', 'contact_people']);
+const dateOf = (v) => (v ? String(v).slice(0, 10) : null);
+
+// Rows of Log.md for outbound messages on or after `since`, newest first.
+function outboundLog(cfg, since) {
+  return logRows(cfg, '')
+    .filter((r) => /^\d{4}-\d{2}-\d{2}/.test(r.when) && r.when.slice(0, 10) >= since && EMAIL_ACTIONS.has(r.action))
+    .reverse();
+}
+
+// What the secretary knows about the inbox, all from the vault: the latest triage in full,
+// earlier triage runs, drafts held for the user, follow-ups that came from email, and
+// sent / blocked messages from the action log. Read-only, like homeData.
+export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
+  const st = cfg.settings;
+  const today = todayIn(st.timezone, now);
+  const since = addDays(today, -days);
+
+  const runs = datedNotes(cfg, 'triage', 'Triage', today);
+  const [head, ...older] = runs;
+  let triage = null;
+  if (head) {
+    const body = noteBody(cfg, head.n);
+    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [] };
+  }
+  const history = older.slice(0, 10).map(({ n, d }) => {
+    const body = noteBody(cfg, n);
+    return { title: n.title, date: d, created: s(n.created) ?? null, path: n.path, counts: (body ? triageBuckets(body, 0) : []).map((b) => ({ name: b.name, count: b.count })) };
+  });
+
+  const drafts = findNotes(cfg, { type: 'draft', where: { status: 'draft|' } })
+    .map((n) => ({ path: n.path, title: n.title, to: s(n.to), cc: s(n.cc), subject: s(n.subject), channel: s(n.channel) || 'email', in_reply_to: s(n.in_reply_to), created: s(n.created) }))
+    .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
+
+  // Follow-ups the inbox skill captured from threads (source "email: <subject>").
+  const owe = []; const waiting = [];
+  for (const f of findNotes(cfg, { type: 'followup' })) {
+    if (['done', 'dropped'].includes(String(f.status || 'open'))) continue;
+    const src = String(f.source ?? '');
+    if (!/^\s*e-?mail\b/i.test(src)) continue;
+    const due = dateOf(f.due);
+    const item = {
+      path: f.path, title: f.title, kind: s(f.kind) || 'todo', status: s(f.status) || 'open', due,
+      overdue: !!due && due < today, counterpart: f.counterpart ? plain(f.counterpart) : undefined,
+      thread: plain(src.replace(/^\s*e-?mail\s*:?\s*/i, '')) || undefined, last_nudged: dateOf(f.last_nudged) || undefined,
+    };
+    (item.kind === 'waiting_on' ? waiting : owe).push(item);
+  }
+  const byDue = (a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999')) || a.title.localeCompare(b.title);
+  owe.sort(byDue); waiting.sort(byDue);
+
+  const log = outboundLog(cfg, since);
+
+  return {
+    today, vault: path.basename(cfg.vault), root: cfg.root, days,
+    permissions: { send_email: permission(st, 'send_email'), contact_people: permission(st, 'contact_people') },
+    triage, history, drafts,
+    followups: { owe, waiting },
+    blocked: log.filter((r) => r.status === 'blocked'),
+    sent: log.filter((r) => r.status === 'done'),
+  };
 }

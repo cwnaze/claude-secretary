@@ -9,7 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.mjs';
-import { homeData, contactsData } from './dashboard.mjs';
+import { homeData, contactsData, inboxData } from './dashboard.mjs';
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 
 export const DEFAULT_PORT = 7410;
@@ -111,6 +111,11 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           return json(res, 200, contactsData(cfg));
+        }
+        if (url.pathname === '/api/inbox') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          return json(res, 200, inboxData(cfg));
         }
         if (url.pathname === '/api/settings') {
           let cfg;
