@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildNote, readNoteText, setNoteFields } from './yaml.mjs';
 import { todayIn, formatLocal } from './tz.mjs';
+import { studyOn } from './config.mjs';
 
 export const TYPE_FOLDERS = {
   briefing: 'Briefings',
@@ -17,8 +18,12 @@ export const TYPE_FOLDERS = {
   invoice: 'Expenses/Invoices',
   budget: 'Expenses',
   note: 'Notes',
+  course: 'Study/Courses',
+  assessment: 'Study/Assessments',
+  'study-plan': 'Study/Plans',
 };
 export const TYPES = Object.keys(TYPE_FOLDERS);
+export const STUDY_TYPES = ['course', 'assessment', 'study-plan'];
 
 export function sanitizeTitle(title) {
   const t = String(title || '').replace(/[\\/:*?"<>|#^\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -153,7 +158,9 @@ export function logAction(cfg, { action, target = '', summary = '', status = 'do
 export function ensureLayout(cfg) {
   fs.mkdirSync(cfg.rootDir, { recursive: true });
   if (cfg.settings.organize_by !== 'tags') {
-    for (const sub of new Set(Object.values(TYPE_FOLDERS))) fs.mkdirSync(path.join(cfg.rootDir, sub), { recursive: true });
+    // Study folders only for students: with study_support off nothing study-related appears.
+    const subs = Object.entries(TYPE_FOLDERS).filter(([t]) => studyOn(cfg.settings) || !STUDY_TYPES.includes(t)).map(([, f]) => f);
+    for (const sub of new Set(subs)) fs.mkdirSync(path.join(cfg.rootDir, sub), { recursive: true });
   }
   const budget = findNotes(cfg, { type: 'budget' });
   if (budget.length === 0) {
