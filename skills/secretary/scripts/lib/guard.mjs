@@ -94,9 +94,9 @@ export function decide(action, level) {
 // heredoc bodies are dropped. Best effort, never throws on odd input.
 export function shellCommands(src) {
   const text = String(src ?? '');
-  const cmds = []; cmds.nested = []; let words = []; let w = null; const heredocs = [];
-  const endWord = () => { if (w !== null) { words.push(w); w = null; } };
-  const endCmd = () => { endWord(); if (words.length) cmds.push(words); words = []; };
+  const cmds = []; cmds.nested = []; let words = []; let w = null; const heredocs = []; let dropNext = false;
+  const endWord = () => { if (w !== null) { if (dropNext) dropNext = false; else words.push(w); w = null; } };
+  const endCmd = () => { endWord(); dropNext = false; if (words.length) cmds.push(words); words = []; };
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === '\n') {
@@ -117,13 +117,39 @@ export function shellCommands(src) {
     }
     if (c === "'") { const e = text.indexOf("'", i + 1); w = (w ?? '') + text.slice(i + 1, e === -1 ? text.length : e); i = e === -1 ? text.length : e; continue; }
     if (c === '"') {
+      // Command substitution still runs inside double quotes, so unescaped $(…) and `…` are
+      // classified too. An escaped \` or \$ is plain text (a commit message quoting a command).
       let j = i + 1; let s = '';
-      while (j < text.length && text[j] !== '"') { if (text[j] === '\\' && j + 1 < text.length) { s += text[j + 1]; j += 2; } else s += text[j++]; }
-      // command substitution still runs inside double quotes
-      for (const m of s.matchAll(/\$\(([^)]*)\)?|`([^`]*)`?/g)) cmds.nested.push(m[1] ?? m[2] ?? '');
+      while (j < text.length && text[j] !== '"') {
+        if (text[j] === '\\' && j + 1 < text.length) { s += text[j + 1]; j += 2; continue; }
+        if (text[j] === '$' && text[j + 1] === '(') {
+          let depth = 1; let k = j + 2;
+          while (k < text.length && depth) { if (text[k] === '\\') k++; else if (text[k] === '(') depth++; else if (text[k] === ')') depth--; k++; }
+          cmds.nested.push(text.slice(j + 2, depth ? k : k - 1)); s += text.slice(j, k); j = k; continue;
+        }
+        if (text[j] === '`') {
+          let k = j + 1;
+          while (k < text.length && text[k] !== '`') k += text[k] === '\\' ? 2 : 1;
+          cmds.nested.push(text.slice(j + 1, k)); s += text.slice(j, k + 1); j = k + 1; continue;
+        }
+        s += text[j++];
+      }
       w = (w ?? '') + s; i = j; continue;
     }
     if (c === '\\' && i + 1 < text.length) { w = (w ?? '') + text[i + 1]; i++; continue; }
+    if ((c === '>' || c === '<') && !(c === '<' && text[i + 1] === '<' && text[i + 2] !== '<')) { // not a heredoc; <<< is a here-string
+      // A redirect ends the word (`send>out.txt`); an fd number before it (2>) and the
+      // target after it are not arguments.
+      if (w !== null && /^\d+$/.test(w)) w = null;
+      endWord();
+      while (/[<>&|]/.test(text[i + 1] ?? '')) i++;
+      if (text[i] === '&' && /[\d-]/.test(text[i + 1] ?? '')) { // >&2, <&-: fd duplication, no target word
+        while (/[\d-]/.test(text[i + 1] ?? '')) i++;
+        continue;
+      }
+      dropNext = true;
+      continue;
+    }
     if (c === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
       const m = text.slice(i).match(/^<<(-?)\s*(['"]?)([A-Za-z0-9_][A-Za-z0-9_.-]*)\2/);
       if (m) { endWord(); heredocs.push({ tag: m[3], strip: m[1] === '-' }); i += m[0].length - 1; continue; }
@@ -159,6 +185,7 @@ const WRAPPERS = {
   xargs: { arg: 'ILnPsdEa', long: ['replace', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'delimiter', 'eof', 'arg-file'], appends: true },
 };
 const SHELLS = ['sh', 'bash', 'zsh', 'dash', 'ksh'];
+const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', '}', 'fi', 'done', 'esac', 'function', 'coproc']);
 
 // Index of the first word after `spec`'s options starting at i, or -1 for a query option.
 function skipOptions(words, i, spec) {
@@ -186,7 +213,9 @@ function skipOptions(words, i, spec) {
 function secInvocation(words) {
   let i = 0; let appends = false;
   for (let guard = 0; guard < 20 && i < words.length; guard++) {
-    while (i < words.length && ASSIGN.test(words[i])) i++;
+    // Reserved words and grouping in front of a command: `if sec …`, `then sec …`, `do …`,
+    // `! sec …`, `{ sec …; }`, and `fi`/`done`/`}` closing an earlier one.
+    while (i < words.length && (ASSIGN.test(words[i]) || KEYWORDS.has(words[i]))) i += words[i] === 'function' ? 2 : 1;
     const prog = words[i];
     if (prog === undefined) return null;
     const b = base(prog);

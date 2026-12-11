@@ -334,6 +334,29 @@ test('guard: classifies gated sec commands inside Bash command lines', () => {
     ['eval "echo sec email send"', []],
     ['xargs -I{} sec email read {}', []],
     ['env FOO=bar node --import x.mjs /p/sec.mjs email send --dry-run --to a@b.co', []],
+    // reserved words, grouping and redirects
+    ['if true; then sec email send --confirmed; fi', [[S, true]]],
+    ['if sec ics add --summary X --confirmed; then echo ok; fi', [[C, true]]],
+    ['for x in 1 2; do sec ics add --summary $x --confirmed; done', [[C, true]]],
+    ['while true; do sec email send --confirmed; break; done', [[S, true]]],
+    ['{ sec email send --confirmed; }', [[S, true]]],
+    ['! sec email send --confirmed', [[S, true]]],
+    ['f() { sec ics publish; }; f', [[C, true]]],
+    ['function f { sec email send --confirmed; }', [[S, true]]],
+    ['case $x in y) sec email send --confirmed;; esac', [[S, true]]],
+    ['sec email send --confirmed>out.txt', [[S, true]]],
+    ['sec email send --to a@b.co --confirmed 2>err.log >out.txt', [[S, true]]],
+    ['sec ics add --summary X >&2 --confirmed', [[C, true]]],
+    ['sec email send --to a@b.co --stdin <<< "hi" --confirmed', [[S, true]]],
+    ['sec email send --dry-run>preview.json', []],
+    ['sec email list > inbox.json', []],
+    // text that only mentions a command: escaped backticks and \$( in double quotes
+    ['git commit -m "docs: explain \\`sec email send\\` gating"', []],
+    ['gh pr create --title x --body "Run \\`sec ics add --confirmed\\` after \\$(sec email send)"', []],
+    ['echo "price: \\$5 (sec email send)"', []],
+    ['echo "today: `sec ics delete x --confirmed`"', [[C, true]]],
+    ['echo "$(echo "$(sec email send --confirmed)")"', [[S, true]]],
+    ['if [ -f x ]; then echo "sec email send"; fi', []],
     // negatives: reads, previews, help, mentions in text, other programs
     ['sec email list', []],
     ['sec email read abc --html', []],
@@ -402,6 +425,8 @@ test('guard hook: gates sec email send and sec ics writes run through Bash', () 
   assert.match(fs.readFileSync(path.join(home, 'V', 'Secretary', 'Log.md'), 'utf8'), /send_email \| sec \(Bash\) \| blocked by guard/);
   assert.equal(hook('sec email list'), null);
   assert.equal(hook(`${send} --dry-run`), null);
+  assert.equal(hook('git commit -m "docs: explain \\`sec email send\\` gating"'), null, 'a commit message mentioning a command is not blocked');
+  assert.equal(hook('if true; then sec email send --confirmed; fi'), 'deny');
   // ask: the user is prompted when the command would act (--confirmed); sec refuses without it
   sec('init', '--non-interactive', '--set', 'permission_send_email=ask');
   assert.equal(hook(`${send} --confirmed`), 'ask');
