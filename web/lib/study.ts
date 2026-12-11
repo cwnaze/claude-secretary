@@ -35,7 +35,7 @@ export interface Course {
 export interface Workload { course: string; this_week: number; next_week: number }
 export interface Needed { needed: number | null; reachable: boolean; secured: boolean }
 export interface Grade {
-  course: string; path?: string; mode: 'weighted' | 'points' | 'none'; current: number | null; letter: string | null;
+  course: string; path?: string; mode: 'weighted' | 'points' | 'none'; current: number | null; letter: string | null; below_scale?: boolean;
   counted_weight: number; remaining_weight: number;
   range?: { min: number; max: number; min_letter: string; max_letter: string };
   next_letter?: Needed & { letter: string; min: number };

@@ -204,8 +204,14 @@ none yet (homework, labs), with `source: grade`. Grade math (`sec study grades`,
   and a category with nothing on record is all remaining work. Weights under 100% leave the
   rest as remaining work; over 100% are scaled down (with a warning).
 - **Missing weights**: an item matching no category and having no `weight` is excluded and listed
-  in `unknown_weight`, never guessed. Category matching: `category`, then words of `name`, then
-  `kind`, then synonyms (midterm/final/test → exams, hw/assignment → homework).
+  in `unknown_weight`, never guessed. An `excused` item still takes one of its category's
+  `grading_counts` slots. Items with their own `weight` that use up a category's whole weight
+  leave nothing remaining there. Category matching: `category`, then an exact match of the
+  name, a word pair, a word or `kind`; then a word naming a key's qualifier ("Final" →
+  `final_exam`); then synonyms (midterm/final/test → exams, hw/assignment → homework), where a key
+  named for another sitting never matches ("Final" is never a midterm). "Final Project",
+  "Midterm Paper" and other project/paper/essay/report/presentation items are not exams. When
+  two keys fit equally, the item is listed in `unknown_weight` (set its `category`).
 - **Points** when nothing has weights: sum of scores over sum of max; remaining = `total_points`
   minus what's graded, or the ungraded items on record.
 - **What-if**: every remaining item is assumed to get the same score; `needed` is that score

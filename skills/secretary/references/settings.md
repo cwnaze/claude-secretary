@@ -204,7 +204,7 @@ In Settings.md:
 | `exam_patterns` | exam, midterm, final, quiz, test | Whole words (any case) that mark an event as an assessment |
 | `course_pattern` | `\b[A-Z]{2,4}[ -]?\d{3,4}[A-Z]?\b` | Regular expression for course codes in event titles (CS101, COP3530, MATH 2210). Codes are compared ignoring spaces and hyphens |
 | `engram_home` | "" | Optional engram app (lessons, spaced-repetition reviews, practice exams). Blank: auto-detect from `$ENGRAM_CONFIG` or `~/.engram.json`; a path: that install (a folder with `engram.sh`); `off`: never use it. Only an `http://` URL on 127.0.0.1 / localhost / ::1 is used. Read-only: the secretary never runs engram or writes its files |
-| `grade_scale` | A=93, A-=90, B+=87, B=83, B-=80, C+=77, C=73, C-=70, D+=67, D=63, D-=60, F=0 | Letter grades as `LETTER=MIN` (minimum %), any order, any letters (`P=60, F=0` works). A course note's own `grade_scale` overrides it for that course |
+| `grade_scale` | A=93, A-=90, B+=87, B=83, B-=80, C+=77, C=73, C-=70, D+=67, D=63, D-=60, F=0 | Letter grades as `LETTER=MIN` (minimum %), any order, any letters (`P=60, F=0` works). A course note's own `grade_scale` overrides it for that course. Without a `0` entry, a grade under the lowest minimum has no letter (`letter: null`, `below_scale: true`, shown as "Below scale") |
 
 School calendars come in through `calendar_feeds`: any LMS that exports an iCalendar link
 (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) works the same way.

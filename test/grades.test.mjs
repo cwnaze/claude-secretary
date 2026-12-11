@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { computeStanding, whatIf, neededFor, parseScale, parseScore, parseTarget, letterFor, matchCategory, gradeAlerts, DEFAULT_GRADE_SCALE } from '../skills/secretary/scripts/lib/grades.mjs';
+import { computeStanding, whatIf, neededFor, parseScale, parseScore, parseTarget, letterFor, matchCategory, kindFromName, gradeAlerts, DEFAULT_GRADE_SCALE } from '../skills/secretary/scripts/lib/grades.mjs';
 import { defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -206,4 +206,57 @@ test('grades CLI: grade edits in place or creates; grades, whatif, settings, stu
 
   assert.equal(run('init', '--non-interactive', '--set', 'study_support=off').code, 0);
   assert.equal(run('study', 'grades').code, 1, 'refused while study support is off');
+});
+
+test('grades review: excused items take their declared slot', () => {
+  const st = computeStanding({ code: 'X', grading: { homework: 100 }, grading_counts: { homework: 4 }, drop_lowest: { homework: 1 } }, [
+    item('HW 1', { kind: 'assignment', score: 50 }), item('HW 2', { kind: 'assignment', score: 90 }),
+    item('HW 3', { kind: 'assignment', score: 80 }), item('HW 4', { kind: 'assignment', excused: true }),
+  ]);
+  close(st.current, 85, 'best two of 50/90/80');
+  assert.equal(st.remaining_weight, 0);
+  assert.equal(st.categories[0].remaining, 0);
+  assert.match(whatIf(st, 'A').note, /grade is final/);
+});
+
+test('grades review: Final and Final Project find the right key, ties are not guessed', () => {
+  const keys = ['midterms', 'final_exam', 'homework'];
+  assert.equal(matchCategory({ name: 'Final', kind: 'exam' }, keys), 'final_exam');
+  assert.equal(matchCategory({ name: 'Midterm 2', kind: 'exam' }, keys), 'midterms');
+  assert.equal(matchCategory({ name: 'Midterm 2', kind: 'exam' }, ['exams', 'final_exam']), 'exams', 'a final_exam key is not a midterm');
+  assert.equal(matchCategory({ name: 'Final', kind: 'exam' }, ['midterms', 'exams']), 'exams');
+  assert.equal(matchCategory({ name: 'Final', kind: 'exam' }, ['midterms', 'homework']), null, 'a final is never filed as a midterm');
+  assert.equal(matchCategory({ name: 'Exam 2', kind: 'exam' }, ['midterms', 'homework']), 'midterms', 'the only exam-like key');
+  assert.equal(matchCategory({ name: 'Final Project', kind: 'exam' }, ['exams', 'projects']), 'projects');
+  assert.equal(matchCategory({ name: 'Final Project' }, ['exams', 'homework']), null, 'a project is not an exam');
+  assert.equal(matchCategory({ name: 'Exam 2', kind: 'exam' }, keys), null, 'midterm or final: ambiguous');
+  const st = computeStanding({ code: 'X', grading: { midterms: 40, final_exam: 30, homework: 30 } }, [item('Exam 2', { kind: 'exam', score: 70 })]);
+  assert.match(st.unknown_weight[0].reason, /could be midterms or final_exam/);
+  assert.equal(kindFromName('Final Project'), 'project');
+  assert.equal(kindFromName('Midterm Paper'), 'assignment');
+  assert.equal(kindFromName('Final'), 'exam');
+  assert.equal(kindFromName('Quiz 2'), 'quiz');
+});
+
+test('grades review: below the lowest letter is "below scale", not the lowest letter', () => {
+  const sc = parseScale(['A=90', 'B=80', 'C=70', 'D=60']);
+  assert.equal(letterFor(40, sc), null);
+  assert.equal(letterFor(60, sc), 'D');
+  const st = computeStanding({ code: 'X', grading: { exams: 100 }, grading_counts: { exams: 2 }, grade_scale: ['A=90', 'B=80', 'C=70', 'D=60'] }, [item('Exam 1', { kind: 'exam', score: 40 })]);
+  assert.equal(st.letter, null);
+  assert.equal(st.below_scale, true);
+  assert.equal(st.next_letter.letter, 'D', 'the next letter up is the lowest one');
+  close(st.next_letter.needed, 80);
+  assert.equal(st.keep_letter, undefined);
+});
+
+test('grades review: per-item weights that use up a category leave no phantom remaining work', () => {
+  const st = computeStanding({ code: 'X', grading: { exams: 50, homework: 50 } }, [
+    item('Midterm', { kind: 'exam', weight: 20, score: 80 }), item('Final', { kind: 'exam', weight: 30, score: 90 }),
+    item('HW 1', { kind: 'assignment', score: 100 }),
+  ]);
+  assert.equal(st.remaining_weight, 0);
+  close(st.current, (20 * 80 + 30 * 90 + 50 * 100) / 100);
+  assert.equal(st.categories.find((c) => c.name === 'exams').allocated, true);
+  assert.equal(st.categories.find((c) => c.name === 'exams').remaining, 0);
 });

@@ -64,10 +64,12 @@ export function validateGradeScale(raw) {
   try { parseScale(raw); return []; } catch (e) { return [`grade_scale: ${e.message}`]; }
 }
 
+// The letter for a percentage, or null below the scale's lowest minimum (a scale with no
+// "F=0" entry has nothing to say about 40%; that's shown as "below scale", never as its D).
 export function letterFor(pct, scale) {
   if (pct === null || pct === undefined) return null;
   for (const s of scale) if (pct + 1e-9 >= s.min) return s.letter;
-  return scale[scale.length - 1].letter;
+  return null;
 }
 
 // "B+" → its minimum on the scale; "85" or "85%" → 85.
@@ -114,25 +116,58 @@ const GROUPS = [
   ['discussion', 'forum'],
 ].map((g) => g.map(sing));
 
-// Which grading key an item belongs to: its own `category` if set (and only that), otherwise
-// words of its name, then its kind; exact (singular/plural) matches beat synonym matches.
-export function matchCategory(item, keys) {
-  const ks = keys.map((k) => ({ k, s: sing(k) }));
-  const explicit = item.category ? [String(item.category)] : null;
-  // Whole name and word pairs first, so "Final Exam" finds final_exam before exams.
-  const words = norm(item.name || item.title).split(' ').filter(Boolean);
-  const pairs = words.slice(1).map((w, i) => `${words[i]}${w}`);
-  const cands = explicit || [words.join(''), ...pairs, ...words, String(item.kind || '')];
-  const cs = cands.map(sing).filter(Boolean);
-  for (const c of cs) { const hit = ks.find((x) => x.s === c); if (hit) return hit.k; }
-  for (const c of cs) {
+// Words that make an item a piece of work, not a sitting: "Final Project" is not the final exam.
+const WORK_RE = /\b(project|paper|presentation|essay|report)s?\b/i;
+const EXAMISH = new Set(['final', 'midterm', 'exam', 'test', 'finalexam']);
+// Exam words that name one particular sitting; a key built on another one is not a match.
+const SPECIFIC = new Set(['midterm', 'final']);
+const comps = (k) => norm(k).split(' ').map(sing).filter(Boolean);
+
+// Which grading key an item belongs to, as { key, ambiguous }. Its own `category` if set (and
+// only that); otherwise, in order: an exact (singular/plural) match of the whole name, a word
+// pair, a word or the kind; a word naming a key's qualifier ("Final" → final_exam); then
+// synonyms ("Midterm 2" → exams). When two keys are equally plausible it returns no key and
+// lists them, so the item is reported as of unknown weight instead of guessed.
+export function categoryOf(item, keys) {
+  const ks = keys.map((k) => ({ k, s: sing(k), c: comps(k) }));
+  const pick = (hits) => (hits.length === 1 ? { key: hits[0].k, ambiguous: [] } : hits.length > 1 ? { key: null, ambiguous: hits.map((h) => h.k) } : null);
+  const name = String(item.name || item.title || '');
+  const work = WORK_RE.test(name);
+  let words = norm(name).split(' ').filter(Boolean);
+  if (work) words = words.filter((w) => !EXAMISH.has(sing(w)));
+  const kind = sing(item.kind || '');
+  const kinds = kind && !(work && EXAMISH.has(kind)) ? [kind] : [];
+  if (item.category) {
+    const c = sing(item.category);
+    const exact = ks.filter((x) => x.s === c);
+    if (exact.length) return { key: exact[0].k, ambiguous: [] };
+    const g = GROUPS.find((gr) => gr.includes(c));
+    return (g && pick(ks.filter((x) => g.includes(x.s)))) || { key: null, ambiguous: [] };
+  }
+  const ws = words.map(sing).filter(Boolean);
+  const pairs = ws.slice(1).map((w, i) => `${ws[i]}${w}`);
+  for (const c of [ws.join(''), ...pairs, ...ws, ...kinds]) {
+    const hit = ks.find((x) => x.s === c);
+    if (hit) return { key: hit.k, ambiguous: [] };
+  }
+  for (const c of ws) {
+    const r = pick(ks.filter((x) => x.c.length > 1 && x.c.slice(0, -1).includes(c)));
+    if (r) return r;
+  }
+  // A name that says which sitting it is ("Final") outranks its generic kind ("exam").
+  for (const c of [...ws, ...(ws.some((w) => SPECIFIC.has(w)) ? [] : kinds)]) {
     const g = GROUPS.find((gr) => gr.includes(c));
     if (!g) continue;
-    const hit = ks.find((x) => g.includes(x.s));
-    if (hit) return hit.k;
+    const related = ks.filter((x) => g.includes(x.s) || x.c.some((p) => g.includes(p)));
+    const fits = related.filter((x) => !x.c.some((p) => SPECIFIC.has(p) && p !== c));
+    // A generic word ("Exam 2") with only keys named for particular sittings (midterms,
+    // final_exam): one such key is taken, several are ambiguous. A "Final" never goes to midterms.
+    const r = pick(fits.length || SPECIFIC.has(c) ? fits : related);
+    if (r) return r;
   }
-  return null;
+  return { key: null, ambiguous: [] };
 }
+export const matchCategory = (item, keys) => categoryOf(item, keys).key;
 
 // ---------- reading the vault ----------
 
@@ -175,7 +210,9 @@ export function computeStanding(course, notes, settings = {}) {
   const { scale, source } = scaleFor(course, settings);
   const warnings = []; const assumptions = []; const unknown = [];
   if (source === 'settings' && course.grade_scale) warnings.push('The course grade_scale is not valid, so the default scale is used.');
-  const all = notes.map(itemOf).filter((i) => !i.excused);
+  const parsed = notes.map(itemOf);
+  const all = parsed.filter((i) => !i.excused);
+  const excused = parsed.filter((i) => i.excused);
   const grading = isMap(course.grading) ? Object.entries(course.grading).map(([k, v]) => [k, num(v)]).filter(([, v]) => v !== null && v >= 0) : [];
   const counts = isMap(course.grading_counts) ? course.grading_counts : {};
   const drops = isMap(course.drop_lowest) ? course.drop_lowest : {};
@@ -208,10 +245,13 @@ export function computeStanding(course, notes, settings = {}) {
 
   // ---- weighted mode ----
   const keys = grading.map(([k]) => k);
-  const buckets = new Map(grading.map(([k, w]) => [k, { name: k, weight: w, items: [], explicit: 0 }]));
+  const buckets = new Map(grading.map(([k, w]) => [k, { name: k, weight: w, items: [], explicit: 0, excused: 0 }]));
+  // An excused item still takes one of its category's declared slots, so it isn't remaining work.
+  for (const i of excused) { const c = keys.length ? matchCategory(i, keys) : null; if (c) buckets.get(c).excused += 1; }
   const own = []; let bonus = 0; const items = [];
   for (const i of all) {
-    const cat = keys.length ? matchCategory(i, keys) : null;
+    const found = keys.length ? categoryOf(i, keys) : { key: null, ambiguous: [] };
+    const cat = found.key;
     if (i.extra_credit) {
       if (i.weight === null) { unknown.push({ title: i.title, reason: 'extra credit without a weight (% of the course grade)' }); items.push({ ...rowOf(i), category: cat }); continue; }
       if (i.pct !== null) bonus += (i.weight * i.pct) / 100;
@@ -225,7 +265,7 @@ export function computeStanding(course, notes, settings = {}) {
       continue;
     }
     if (!cat) {
-      unknown.push({ title: i.title, reason: keys.length ? (i.category ? `category "${i.category}" is not in the course's grading` : 'no matching category in the course\'s grading') : 'no weight and the course has no grading' });
+      unknown.push({ title: i.title, reason: found.ambiguous.length ? `could be ${found.ambiguous.join(' or ')}; set \`category\` on the note` : keys.length ? (i.category ? `category "${i.category}" is not in the course's grading` : 'no matching category in the course\'s grading') : 'no weight and the course has no grading' });
       items.push({ ...rowOf(i), category: null });
       continue;
     }
@@ -239,14 +279,17 @@ export function computeStanding(course, notes, settings = {}) {
     const pendingKnown = b.items.length - graded;
     const declared = num(counts[b.name]);
     let count;
-    if (declared !== null && declared > 0) count = Math.max(Math.round(declared) - b.explicit, b.items.length);
+    // 4. Items with their own weight used up the whole category: nothing else is expected there.
+    const allocated = b.explicit > 0 && b.weight <= 1e-9;
+    if (allocated) count = b.items.length;
+    else if (declared !== null && declared > 0) count = Math.max(Math.round(declared) - b.explicit - b.excused, b.items.length);
     else if (b.items.length) {
       count = b.items.length;
       if (!pendingKnown) assumptions.push(`${b.name}: ${graded} graded and no count, so no more are expected. Set grading_counts.${b.name} on the course if more are coming.`);
     } else count = 1; // nothing on record yet: the whole category is remaining work
     if (!b.items.length && declared === null && b.weight > 0) assumptions.push(`${b.name}: nothing graded yet; its ${round(b.weight)}% counts as remaining work.`);
     const drop = Math.max(0, Math.min(Math.round(num(drops[b.name]) || 0), count - 1));
-    list.push({ ...b, count, drop });
+    list.push({ ...b, count, drop: Math.max(0, drop), allocated: allocated || undefined });
   }
   list.push(...own);
   let total = list.reduce((a, b) => a + b.weight, 0);
@@ -262,6 +305,7 @@ export function computeStanding(course, notes, settings = {}) {
     let sum = 0;
     for (const b of list) {
       const v = scoresOf(b);
+      if (!b.count || b.weight <= 1e-9) continue;
       const fill = Array(Math.max(0, b.count - v.length)).fill(x);
       sum += b.weight * keepBest([...v, ...fill], b.drop);
     }
@@ -271,7 +315,7 @@ export function computeStanding(course, notes, settings = {}) {
   for (const b of list) {
     const avg = currentAvg(b); const g = scoresOf(b).length;
     if (avg !== null) { wSum += b.weight; aSum += b.weight * avg; }
-    counted += b.weight * Math.min(1, g / b.count);
+    counted += b.count ? b.weight * Math.min(1, g / b.count) : 0;
   }
   // Which graded items the current average drops (lowest first, ties by order).
   for (const b of list) {
@@ -281,9 +325,9 @@ export function computeStanding(course, notes, settings = {}) {
   }
   const categories = list.filter((b) => !b.own).map((b) => ({
     name: b.name, weight: round(b.weight), average: round(currentAvg(b)), graded: scoresOf(b).length,
-    count: b.count, remaining: Math.max(0, b.count - scoresOf(b).length), drop_lowest: b.drop || undefined, unlisted: b.unlisted || undefined,
+    count: b.count, remaining: Math.max(0, b.count - scoresOf(b).length), drop_lowest: b.drop || undefined, unlisted: b.unlisted || undefined, allocated: b.allocated,
   }));
-  const hasRemaining = list.some((b) => b.count > scoresOf(b).length);
+  const hasRemaining = list.some((b) => b.weight > 1e-9 && b.count > scoresOf(b).length);
   return finish({
     ...base, mode: 'weighted', current: wSum > 0 ? aSum / wSum + bonus : (bonus ? bonus : null),
     counted_weight: (counted / total) * 100, remaining_weight: 100 - (counted / total) * 100, weights_total: round(list.filter((b) => !b.unlisted).reduce((a, b) => a + b.weight, 0)),
@@ -323,8 +367,9 @@ function finish(st, course, scale) {
   Object.defineProperty(out, 'project', { value: st.project, enumerable: false });
   Object.defineProperty(out, 'hasRemaining', { value: st.hasRemaining, enumerable: false });
   Object.defineProperty(out, 'scaleList', { value: scale, enumerable: false });
+  if (current !== null && letter === null) out.below_scale = true;
   if (current !== null && st.hasRemaining) {
-    const idx = scale.findIndex((s) => s.letter === letter);
+    const idx = letter === null ? scale.length : scale.findIndex((s) => s.letter === letter);
     const up = idx > 0 ? scale[idx - 1] : null;
     if (up) out.next_letter = { letter: up.letter, min: up.min, ...neededFor(out, up.min) };
     const cur = scale[idx];
@@ -392,7 +437,8 @@ export function findGradeTarget(cfg, ref, courseCode = null) {
     || (() => { const hits = pool.filter((n) => norm(n.name) === r); return hits.length === 1 ? hits[0] : null; })();
 }
 
-const KINDS = [[/\bquiz/i, 'quiz'], [/\b(exam|midterm|final|test)\b/i, 'exam'], [/\bproject/i, 'project'], [/\blab\b/i, 'lab']];
+// Work words first: "Final Project" and "Midterm Paper" are not exams.
+const KINDS = [[/\bquiz/i, 'quiz'], [/\bproject/i, 'project'], [/\b(paper|essay|report|presentation)s?\b/i, 'assignment'], [/\b(exam|midterm|final|test)s?\b/i, 'exam'], [/\blab\b/i, 'lab']];
 export const kindFromName = (name) => (KINDS.find(([re]) => re.test(name)) || [null, 'assignment'])[1];
 
 // Records a grade on an assessment note (edited in place), creating the note when the item
@@ -435,7 +481,7 @@ export function gradesSummary(cfg) {
   let rows = [];
   try { rows = allStandings(cfg); } catch { return []; }
   return rows.filter((r) => r.mode !== 'none' || r.categories.length).map((r) => ({
-    course: r.course, path: r.path, mode: r.mode, current: r.current, letter: r.letter,
+    course: r.course, path: r.path, mode: r.mode, current: r.current, letter: r.letter, below_scale: r.below_scale,
     counted_weight: r.counted_weight, remaining_weight: r.remaining_weight, range: r.range,
     next_letter: r.next_letter, keep_letter: r.keep_letter, goal: r.goal,
     categories: r.categories.map(({ name, weight, average, graded, remaining }) => ({ name, weight, average, graded, remaining })),

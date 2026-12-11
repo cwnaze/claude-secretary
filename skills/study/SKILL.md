@@ -134,7 +134,9 @@ and say plainly: the score needed on each remaining item, whether it's reachable
 (`needed` over 100 means only with extra credit), and every entry in
 `unknown_weight` and `assumptions` (scores it couldn't weigh, categories assumed
 complete). Don't round in the user's favour. Letter cutoffs are `grade_scale`
-(setting, or the course note's own).
+(setting, or the course note's own); `letter: null` with `below_scale: true`
+means under the scale's lowest letter. When an `unknown_weight` reason says
+"could be X or Y", ask which and set the note's `category`.
 
 The briefing's `study.grade_alerts` lists courses whose `grade_goal` is out of
 reach or needs better than the current average; mention them once, kindly.

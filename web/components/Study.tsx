@@ -211,7 +211,7 @@ function Grades({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
             {g.goal && !(g.next_letter && g.next_letter.letter === g.goal.target) && <span className={g.goal.reachable ? s.sub : s.amber}>Goal: {need(g.goal, g.goal.target)}</span>}
             {g.unknown_weight > 0 && <span className={s.amber}>{g.unknown_weight} {g.unknown_weight === 1 ? 'score has' : 'scores have'} no known weight (<code>sec study grades {g.course}</code>)</span>}
           </div>
-          <span className={s.grade}><b>{g.letter}</b> {pct(g.current as number)}</span>
+          <span className={s.grade}><b>{g.letter ?? 'Below scale'}</b> {pct(g.current as number)}</span>
         </li>
       ))}
     </ul>
