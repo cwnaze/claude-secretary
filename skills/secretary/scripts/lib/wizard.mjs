@@ -7,7 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import {
-  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig,
+  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
   expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND,
 } from './config.mjs';
 import { readNoteText } from './yaml.mjs';
@@ -180,6 +180,9 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     const prev = readSettingsAt({ vault: vaultPath, root: rootFolder })
       ?? readSettingsAt(prevPtr) ?? {};
     Object.assign(s, Object.fromEntries(Object.entries(prev).filter(([, v]) => v !== null)));
+    // Machine-only settings (feed URLs) live in this computer's pointer file, not the vault.
+    // Merge in any copy still in Settings.md so moving it out never loses a URL.
+    for (const k of MACHINE_ONLY) if (prevPtr?.[k] !== undefined) s[k] = mergeLists(prevPtr[k], prev[k]);
 
     // 2. Organisation
     s.organize_by = await choose('Organise notes by', ['folders', 'tags'], s.organize_by);
@@ -251,9 +254,10 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     const errs = validateSettings(s);
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
-    const ptr = { vault: vaultPath, root: rootFolder };
+    const ptr = { vault: vaultPath, root: rootFolder, ...Object.fromEntries(MACHINE_ONLY.map((k) => [k, s[k]])) };
     writePointer(ptr);
     const { type, tags, ...rest } = s;
+    for (const k of MACHINE_ONLY) delete rest[k]; // rewriting Settings.md also drops any copy left there
     const sp = writeSettings(ptr, { type: 'settings', tags, ...rest });
     const cfg = loadConfig();
     ensureLayout(cfg);
