@@ -85,12 +85,15 @@ export function Expenses() {
   const overdue = d.invoices.filter((i) => i.overdue);
   const counts = { '/expenses': { n: overdue.length, label: `${overdue.length} overdue ${overdue.length === 1 ? 'invoice' : 'invoices'}` } };
 
+  // Example amount in the user's currency, without cents ("$300", "€300").
+  const example = money(300, cur).replace(/[.,]00(?=\D*$)/, '');
+
   if (d.months.length <= 1 && d.expenses.length === 0 && !d.budget && d.invoices.length === 0 && d.reimbursements.items.length === 0) {
     return (
       <>
         <TopBar current="/expenses" counts={counts} vault={vault} />
         <Message title="No expenses yet">
-          <p>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is $300 a month&rdquo;) and they&rsquo;ll show up here.</p>
+          <p>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is {example} a month&rdquo;) and they&rsquo;ll show up here.</p>
           <p><a href="/">Back to today&rsquo;s briefing</a></p>
         </Message>
       </>
@@ -99,6 +102,8 @@ export function Expenses() {
 
   const isCurrent = d.month === d.current_month;
   const limit = d.budget?.limit ?? null;
+  // Only spend in categories with a limit counts against the budget; unbudgeted rent etc. doesn't.
+  const budgetSpent = d.budget?.spent ?? 0;
   const others = sumLine(d.totals_by_currency, cur);
   const owedOther = sumLine(d.reimbursements.totals_by_currency, cur);
   const diff = d.total - d.previous.total;
@@ -138,8 +143,8 @@ export function Expenses() {
             <div>
               <dt>Monthly budget</dt>
               <dd>{limit ? money(limit, cur) : '—'}</dd>
-              <dd className={s.figSub} data-tone={limit && d.total > limit ? 'alert' : undefined}>
-                {limit ? (d.total > limit ? `${money(d.total - limit, cur)} over` : `${money(limit - d.total, cur)} left`) : 'No limits set'}
+              <dd className={s.figSub} data-tone={limit && budgetSpent > limit ? 'alert' : undefined}>
+                {limit ? (budgetSpent > limit ? `${money(budgetSpent - limit, cur)} over` : `${money(limit - budgetSpent, cur)} left`) : 'No limits set'}
               </dd>
             </div>
             <div>
@@ -157,7 +162,7 @@ export function Expenses() {
             {budgeted.length === 0 ? (
               <p className={s.empty}>
                 {d.budget ? 'Your budget note has no limits yet. ' : 'No budget yet. '}
-                Tell Claude something like &ldquo;my food budget is $300 a month&rdquo; and each category&rsquo;s limit shows here.
+                Tell Claude something like &ldquo;my food budget is {example} a month&rdquo; and each category&rsquo;s limit shows here.
               </p>
             ) : (
               <ul>{budgeted.map((c) => <Meter key={c.category} c={c} cur={cur} />)}</ul>

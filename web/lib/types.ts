@@ -94,7 +94,7 @@ export interface Invoice {
 export interface ExpensesData {
   today: string; month: string; current_month: string; months: string[]; currency: string; vault: string; root: string;
   total: number; totals_by_currency: Record<string, number>;
-  budget: { path: string; limit: number | null } | null;
+  budget: { path: string; limit: number | null; spent: number } | null; // spent = spend in budgeted categories only
   categories: Category[];
   previous: { month: string; total: number; count: number };
   expenses: Expense[];
