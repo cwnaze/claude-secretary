@@ -24,6 +24,7 @@ import { installSchedule, removeSchedule, installedJobs, briefingJobs, scheduler
 import { studyOn } from './lib/config.mjs';
 import { plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
+import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
 import { requireStudy, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
@@ -67,8 +68,12 @@ Study (only with study_support: on)
   study scan [--days N] [--dry-run]   Find exams/quizzes on the calendar and feeds; upsert assessment notes,
                                  report moved ones and those due for a plan; one follow-up per exam missing units
   study courses [sync] [--dry-run]    List course notes; sync creates them from event titles (course_pattern)
-  study plan <assessment> [--units "U1, U2"] [--book [--confirmed] [--publish]]
-                                 Propose study blocks before the exam (dry run); --book writes them (gated)
+  study plan <assessment> [--units "U1, U2"] [--book [--confirmed] [--publish]] [--engram-plan ID]
+                                 Propose study blocks before the exam (dry run); --book writes them (gated).
+                                 With engram installed, each block gets its engram session link
+  study engram status             Optional engram app: detected?, live numbers, plans and practice exams
+  study engram link <assessment> [--engram-plan ID] [--dry-run] [--confirmed] [--publish]
+                                 Add engram session links to an existing plan's events and note (gated)
   study sessions [--from today] [--to +7d]
   study done|missed <session-id>  Mark a session
   study sync [--dry-run]          Copy moved/deleted study events back into the plans (by UID)
@@ -802,25 +807,29 @@ async function studyCommand(cfg, sub, rest, flags) {
       const a = findAssessment(cfg, ref);
       if (a && a.plan) throw new Error(`${a.title} already has a plan (${a.plan}). Use \`sec study reschedule\` to move missed sessions.`);
       const p = await proposePlan(cfg, ref, { units: listArg(flags.units) });
-      const sessions = p.sessions.map((x) => ({ ...x, start: formatLocal(x.startMs, tz), end: formatLocal(x.endMs, tz), startMs: undefined, endMs: undefined }));
-      const base = { assessment: p.assessment.title, date: String(p.assessment.date), units: p.units, first_day: p.first_day, sessions, dropped: p.dropped, shortened: p.shortened, warnings: p.warnings };
+      // Optional engram: each block links to its engram session (matched by phase and order).
+      const en = resolveEngramPlan(cfg, p.assessment, { id: typeof flags['engram-plan'] === 'string' ? flags['engram-plan'] : '' });
+      const links = en ? mapSessions(p.sessions, en.plan.sessions).map((m) => (m ? sessionLink(en.eg, en.plan.id, m.id) : undefined)) : [];
+      p.sessions.forEach((x, i) => { if (links[i]) x.description = withLink(x.description, links[i]); });
+      const sessions = p.sessions.map((x, i) => ({ ...x, start: formatLocal(x.startMs, tz), end: formatLocal(x.endMs, tz), startMs: undefined, endMs: undefined, url: links[i] }));
+      const base = { assessment: p.assessment.title, date: String(p.assessment.date), units: p.units, first_day: p.first_day, sessions, dropped: p.dropped, shortened: p.shortened, engram_plan: en ? en.plan.id : undefined, warnings: p.warnings };
       if (!flags.book) { out({ dry_run: true, ...base, next: 'Show the user these sessions, then re-run with --book (plus --confirmed once they say yes, if permission_manage_calendar is ask).' }); return; }
       requireRemoteIcs(cfg);
       if (!p.sessions.length) throw new Error('No free time before the exam for any session; nothing booked.');
       gate(cfg, 'manage_calendar', flags);
       const { file, text } = readMain(s, { create: true });
       let next = text; const booked = [];
-      for (const x of p.sessions) {
+      p.sessions.forEach((x, i) => {
         const uid = newUid();
         next = addEvent(next, { uid, startMs: x.startMs, endMs: x.endMs, summary: x.summary, description: x.description });
-        booked.push({ id: x.id, phase: x.phase, title: x.title, calendar_uid: uid, start: formatLocal(x.startMs, tz), minutes: x.minutes, status: 'planned' });
-      }
+        booked.push({ id: x.id, phase: x.phase, title: x.title, calendar_uid: uid, start: formatLocal(x.startMs, tz), minutes: x.minutes, status: 'planned', ...(links[i] ? { url: links[i] } : {}) });
+      });
       const bak = backup(file);
       writeMain(file, next);
       for (const b of booked) logAction(cfg, { action: 'calendar_add', target: `${p.assessment.title} · ${b.title}`, summary: `${b.start} (${b.minutes} min, study plan)` });
       const title = `${p.assessment.title} study plan`;
       const body = `# ${title}\n\nStudy blocks for [[${p.assessment.title}]] (${String(p.assessment.date).replace('T', ' ')}), booked by the secretary. The calendar holds the times; \`sec study sync\` copies moves back here.\n\n${booked.map((b) => `- ${b.start.replace('T', ' ')} · ${b.title} (${b.minutes} min)`).join('\n')}\n${p.dropped.length ? `\nDidn't fit: ${p.dropped.join('; ')}.\n` : ''}`;
-      const planFile = createNote(cfg, { type: 'study-plan', title, fields: { course: p.assessment.course, assessment: `[[${p.assessment.title}]]`, status: 'active', sessions: booked, dropped: p.dropped }, body });
+      const planFile = createNote(cfg, { type: 'study-plan', title, fields: { course: p.assessment.course, assessment: `[[${p.assessment.title}]]`, status: 'active', ...(en ? { engram_plan: en.plan.id } : {}), sessions: booked, dropped: p.dropped }, body });
       const planName = path.basename(planFile, '.md');
       setFields(cfg, p.assessment.path, { plan: `[[${planName}]]`, units: p.units });
       const pub = afterWrite(cfg, flags, `study plan ${p.assessment.title}`);
@@ -862,8 +871,62 @@ async function studyCommand(cfg, sub, rest, flags) {
       const pub = calMoves.length ? afterWrite(cfg, flags, 'reschedule study sessions') : null;
       out({ ...view, skipped, file: file || undefined, backup: bak || undefined, published: pub ? pub.status === 0 : false }); return;
     }
-    default: throw new Error('Usage: study status|scan|sync|courses [sync]|sessions|plan|done|missed|reschedule');
+    case 'engram': return studyEngram(cfg, rest, flags);
+    default: throw new Error('Usage: study status|scan|sync|courses [sync]|sessions|plan|done|missed|reschedule|engram');
   }
+}
+
+// Optional engram app (lib/engram.mjs). Read-only toward engram; the only writes are our own
+// calendar events (gated like any calendar write) and the plan note.
+async function studyEngram(cfg, rest, flags) {
+  const s = cfg.settings;
+  const [what, ...words] = rest;
+  if (what === 'status' || !what) {
+    const eg = detectEngram(s);
+    if (!eg) { out({ detected: false, engram_home: s.engram_home || 'auto', note: 'engram is optional. Not found (engram_home, $ENGRAM_CONFIG or ~/.engram.json), so sessions have no engram links and the Study tab hides reviews and practice scores.' }); return; }
+    const ov = await engramOverview(eg);
+    out({ detected: true, home: eg.home, data: eg.data, url: eg.url, live: ov.live.live, reviews_due: ov.live.reviews_due, plans: ov.view }); return;
+  }
+  if (what !== 'link') throw new Error('Usage: study engram status | study engram link <assessment> [--engram-plan ID] [--dry-run] [--confirmed] [--publish]');
+  const ref = words.join(' ');
+  const a = ref ? findAssessment(cfg, ref) : null;
+  if (!a) throw new Error(`No assessment note matches "${ref}". See \`sec find --type assessment\`.`);
+  const note = a.plan ? findNotes(cfg, { type: 'study-plan' }).find((n) => n.title === String(a.plan).replace(/^\[\[|\]\]$/g, '')) : null;
+  if (!note) throw new Error(`${a.title} has no study plan yet. Book one with \`sec study plan "${a.title}" --book\` (links are added then).`);
+  const en = resolveEngramPlan(cfg, a, { id: typeof flags['engram-plan'] === 'string' ? flags['engram-plan'] : '', planNote: note });
+  if (!en) throw new Error(`No engram plan matches ${a.title} (same course and exam title or date). Pass --engram-plan <id>; \`sec study engram status\` lists them.`);
+  const sessions = (Array.isArray(note.sessions) ? note.sessions : []).filter((x) => x && typeof x === 'object');
+  const mapped = mapSessions(sessions.map((x) => ({ phase: String(x.phase || '') })), en.plan.sessions);
+  const next = sessions.map((x, i) => (mapped[i] ? { ...x, url: sessionLink(en.eg, en.plan.id, mapped[i].id) } : x));
+  const linked = next.filter((x) => x.url).map((x) => ({ id: x.id, title: x.title, start: x.start, url: x.url }));
+  const patches = []; const skipped = [];
+  let text = null; let file = null;
+  if (s.calendar_backend === 'remote-ics') {
+    const main = readMain(s, { create: true }); file = main.file; text = main.text;
+    const events = parseCalendar(text).events;
+    for (const x of next) {
+      if (!x.url || !x.calendar_uid) continue;
+      const ev = events.find((e) => e.uid === String(x.calendar_uid) && !e.recurrenceId);
+      if (!ev) { skipped.push({ id: x.id, reason: 'event not in the calendar' }); continue; }
+      if (!ev.ours) { skipped.push({ id: x.id, reason: 'not a secretary event' }); continue; }
+      if (String(ev.description || '').includes(x.url)) continue;
+      patches.push({ id: x.id, uid: ev.uid, title: x.title, description: withLink(ev.description, x.url) });
+    }
+  }
+  const view = { assessment: a.title, plan: note.path, engram_plan: en.plan.id, linked, calendar_updates: patches.map(({ id, title }) => ({ id, title })), skipped,
+    calendar: s.calendar_backend === 'remote-ics' ? undefined : 'connector: the plan note gets the links; add them to the events\' descriptions with the calendar connector (gated by the hook) if the user wants them there.' };
+  if (flags['dry-run']) { out({ dry_run: true, ...view }); return; }
+  let bak = null; let pub = null;
+  if (patches.length) {
+    gate(cfg, 'manage_calendar', flags);
+    for (const pch of patches) text = rewriteEvent(text, pch.uid, (e) => (e.recurrenceId ? e.raw : patchEventLines(e, { description: pch.description })));
+    bak = backup(file);
+    writeMain(file, text);
+    for (const pch of patches) logAction(cfg, { action: 'calendar_update', target: `${note.title} · ${pch.title}`, summary: 'added the engram session link' });
+    pub = afterWrite(cfg, flags, `engram links ${a.title}`);
+  }
+  setFields(cfg, note.path, { engram_plan: en.plan.id, sessions: next });
+  out({ ...view, file: patches.length ? file : undefined, backup: bak || undefined, published: pub ? pub.status === 0 : false });
 }
 
 main().catch((e) => {
