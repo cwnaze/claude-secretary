@@ -92,6 +92,11 @@ does nothing. Each run uses Claude usage like a normal chat, and the computer ha
 sleeping Mac runs the missed brief when it wakes. Re-run `sec schedule install` after changing the
 times. `npx claude-secretary uninstall` removes the jobs.
 
+With `study_support: on`, `sec schedule install` also adds a daily study scan at
+`study_scan_time` (default 06:30; blank turns it off) that finds new or moved exams. It runs
+`sec study scan` directly when `sec` is installed globally with npm, otherwise
+`claude -p "/secretary:study scan scheduled"`.
+
 ## Permissions
 
 Each is `off` (draft only), `ask` (Claude Code's approval prompt) or `auto`

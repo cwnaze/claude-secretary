@@ -12,6 +12,7 @@ import {
 } from './config.mjs';
 import { readNoteText, parseInlineList } from './yaml.mjs';
 import { isValidTz } from './tz.mjs';
+import { OFFICE_MODES } from './study.mjs';
 import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { validateGradeScale } from './grades.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
@@ -166,6 +167,8 @@ export function validateStudySettings(s) {
   int('study_plan_lead_days', 1, 60);
   int('study_session_min', 15, 240);
   int('study_max_sessions_per_day', 1, 8);
+  if (!OFFICE_MODES.includes(String(s.study_office_hours ?? 'avoid'))) errs.push(`study_office_hours must be one of ${OFFICE_MODES.join(', ')}`);
+  { const v = String(s.study_scan_time ?? '').trim(); if (v && v !== 'off' && !TIME.test(v)) errs.push('study_scan_time must be HH:MM, or blank to turn it off'); }
   for (const w of list(s.study_preferred_times)) {
     const m = w.match(WINDOW);
     if (!m || w.slice(6) <= w.slice(0, 5)) errs.push(`study_preferred_times: "${w}" must be HH:MM-HH:MM with the end after the start`);
@@ -395,7 +398,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns', 'grade_scale', 'email_inboxes', 'plaid_category_map', 'plaid_skip_categories', 'plaid_country_codes']) s[k] = list(s[k]);
     s.plaid_country_codes = s.plaid_country_codes.map((c) => c.toUpperCase());
     for (const k of Object.keys(s)) if (isInboxKey(k) && parseInboxKey(k).field === 'addresses') s[k] = list(s[k]);
-    for (const k of ['briefing_morning', 'briefing_evening']) if (String(s[k]).trim() === 'off') s[k] = '';
+    for (const k of ['briefing_morning', 'briefing_evening', 'study_scan_time']) if (String(s[k]).trim() === 'off') s[k] = '';
     s.tags = [`${s.tag_prefix}/settings`];
     const errs = validateSettings(s);
     for (const [k, v] of Object.entries(secrets)) {

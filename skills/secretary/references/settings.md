@@ -201,6 +201,8 @@ In Settings.md:
 | `study_preferred_times` | [] | Windows like `19:00-22:00`; blank = work_start to hard_stop |
 | `study_days` | [] | Days study may be booked; blank = work_days |
 | `study_debrief` | true | Book a 30-minute debrief the day before each exam |
+| `study_office_hours` | avoid | Office hours in course notes (`office_hours`) when booking study blocks: `avoid` keeps them free unless no study window that day has room (the session then shows `over_office_hours`), `busy` never books over them, `off` ignores them |
+| `study_scan_time` | 06:30 | HH:MM each day the study scan runs (`sec schedule install`); blank or `off` disables it. Only installed while `study_support` is on |
 | `exam_patterns` | exam, midterm, final, quiz, test | Whole words (any case) that mark an event as an assessment |
 | `course_pattern` | `\b[A-Z]{2,4}[ -]?\d{3,4}[A-Z]?\b` | Regular expression for course codes in event titles (CS101, COP3530, MATH 2210). Codes are compared ignoring spaces and hyphens |
 | `engram_home` | "" | Optional engram app (lessons, spaced-repetition reviews, practice exams). Blank: auto-detect from `$ENGRAM_CONFIG` or `~/.engram.json`; a path: that install (a folder with `engram.sh`); `off`: never use it. Only an `http://` URL on 127.0.0.1 / localhost / ::1 is used. Read-only: the secretary never runs engram or writes its files |
@@ -208,3 +210,12 @@ In Settings.md:
 
 School calendars come in through `calendar_feeds`: any LMS that exports an iCalendar link
 (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) works the same way.
+
+The daily study job runs `claude -p "/secretary:study scan scheduled"` (only `Bash(sec *)`),
+or `sec study scan` directly when the npm package's `sec` is installed globally (outside the
+plugin cache, and verified to be claude-secretary's own `sec.mjs`). Its log is `~/.cache/claude-secretary/study-scan.log`.
+
+With `time_tracking` on, `sec study sync` (and every scan) reads the time log: a study block
+with a finished Start/Finish becomes `done` (with `actual_min`), and a past block with no Start
+becomes `missed`, both with `status_from: timelog`. Sessions marked by hand
+(`sec study done|missed`) are never changed. Finished rows count even with tracking off.

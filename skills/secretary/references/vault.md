@@ -157,7 +157,7 @@ meetings:                       # class times, counted as busy when booking stud
     start: "10:40"
     end: "11:30"
     location: Hall 101
-office_hours: []                # same shape as meetings, plus `who`
+office_hours: []                # same shape as meetings, plus `who`; see study_office_hours
 grading:                        # category → % of the final grade (optional; snake_case keys)
   exams: 50
   homework: 50
@@ -228,10 +228,13 @@ sessions:
   - id: cs101-midterm-s1
     phase: learn | reps | exam | debrief
     title: Learn · Unit 1, Unit 2
-    calendar_uid: "…@claude-secretary"
+    summary: CS101 Midterm · Learn (1/2)   # the event title; matches time-log rows without a UID
+    calendar_uid: "…@claude-secretary"     # connector backend: "" until `sec study booked` records the event ID
     start: 2026-11-09T19:00
     minutes: 90
     status: planned | moved | done | missed | canceled
+    status_from: timelog          # set when the time log decided done/missed; absent when set by hand
+    actual_min: 75                # from the time log, when done there
     url: "http://127.0.0.1:8765/#/session/cs101-midterm/s1"   # engram deep link, only with engram
 dropped: []                     # sessions that didn't fit, e.g. "reps (3/6)"
 ```

@@ -124,7 +124,10 @@ otherwise. Keep it to as few rounds as possible:
     .ics link; add it to `calendar_feeds`. Ask how many days before an exam study
     should start (`study_plan_lead_days`, default 10), preferred study times
     (`study_preferred_times`, e.g. `19:00-22:00`) and days (`study_days`, blank =
-    work days). After `sec init`, run `sec study courses sync` and `sec study scan`
+    work days). Mention the daily exam scan at `study_scan_time` (default 06:30,
+    `off` to skip; installed with `sec schedule install`) and that office hours
+    in course notes are kept free when possible (`study_office_hours`:
+    avoid | busy | off). After `sec init`, run `sec study courses sync` and `sec study scan`
     and show the courses and exams found; if the course codes look wrong, set
     `course_pattern` (a regular expression; the default matches CS101, COP3530,
     MATH 2210). Details: the study skill.

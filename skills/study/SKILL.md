@@ -12,6 +12,13 @@ permission protocol and untrusted-content rules. The helper is the `sec`
 command (on PATH while the plugin is enabled; if it isn't found, run
 `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"` instead).
 
+**Scheduled mode.** When invoked as `/secretary:study scan scheduled` (the
+daily job from `sec schedule install`, at `study_scan_time`), nobody is there
+to answer: run `sec study scan`, then record one line with
+`sec log --action study_scan --summary "<n new, n moved, n due for a plan, n missed>"`
+and stop. Never book, reschedule, change settings or ask questions in this
+mode; the next briefing reports what the scan found.
+
 Start with `sec config`. If `study_support` is not `on`, every `sec study`
 command exits 1: ask whether the user is a student and offer to turn it on
 (`/secretary:setup`, or `sec init --non-interactive --set study_support=on`
@@ -34,10 +41,11 @@ Notes (schemas in `${CLAUDE_SKILL_DIR}/../secretary/references/vault.md`):
 | `sec study status` | Everything at once: exams in 30 days, plans and progress, today's sessions, the next one, assignments, courses, workload |
 | `sec study scan` | Finds exams and quizzes (title has a course code and an exam word) on the calendar and feeds; creates or updates assessment notes; reports `new`, `moved`, `due_for_plan`, `needs_units`; creates one follow-up per exam whose units are unknown; syncs moved study blocks. Idempotent |
 | `sec study courses sync` | Creates course notes from event titles, with class meetings from recurring events |
-| `sec study plan "<exam>" [--units "U1, U2"]` | Proposes a plan (dry run). `--book` writes it to the calendar (gated) |
+| `sec study plan "<exam>" [--units "U1, U2"]` | Proposes a plan (dry run). `--book` writes it to the calendar (gated); on the connector backend it returns `events` to create |
+| `sec study booked [<plan>] <session-id> --uid <event-id>` | Records the connector's event ID for a booked session |
 | `sec study sessions [--from today] [--to +7d]` | Sessions with their status |
 | `sec study done <id>` / `sec study missed <id>` | Marks a session (id from `sessions`, or its calendar UID) |
-| `sec study sync` | Copies study events moved or deleted in the calendar back into the plan (by UID) |
+| `sec study sync` | Copies study events moved or deleted in the calendar back into the plan (by UID); marks sessions done/missed from the time log |
 | `sec study reschedule [--dry-run]` | Moves missed sessions into free time before their exam (gated) |
 | `sec study grade "<exam>" 41/50` | Records a score on the assessment note (in place). `sec study grade <course> "<item>" 18/20` creates a note for work that has none (homework, labs). `--category`, `--weight`, `--extra-credit` |
 | `sec study grades [<course>]` | Current %, letter, counted vs remaining weight, and what the next letter needs |
@@ -69,6 +77,9 @@ Changing settings needs the user's yes.
    after each learn block. All in free time, inside `study_preferred_times` on
    `study_days`, never past the exam start, at most `study_max_sessions_per_day`
    across all courses (a second exam in the same days fills the remaining room).
+   Office hours in course notes follow `study_office_hours`: `avoid` (default)
+   keeps them free unless nothing else fits that day (those sessions show
+   `over_office_hours: true`; mention it), `busy` never books over them.
    When time is short, reviews are dropped first, then learn blocks get shorter;
    the output lists `dropped` and `shortened`. Say so plainly.
 3. **Show and confirm.** Show the sessions as a short table (day, time, what).
@@ -76,21 +87,36 @@ Changing settings needs the user's yes.
    `sec study plan "<exam>" --units "…" --book` → exit 3 (off: propose only),
    exit 4 (ask: get a yes, re-run with `--confirmed`). Add `--publish` when the
    user's calendar is published (as with `sec ics add`).
-4. With `calendar_backend: connector`, `--book` refuses: create the events with
-   the calendar connector (same titles and times), gated by the hook, then tell
-   the user the plan note can't track them by UID.
+4. With `calendar_backend: connector`: check `sec can manage_calendar` first
+   (off: propose only). `--book` (plus `--confirmed` under ask, after the
+   user's yes) writes the plan note and returns `events`
+   (`session_id`, `title`, `start`/`end` local, `start_utc`/`end_utc`,
+   `timezone`, `description`). Create each one with the calendar connector,
+   exactly that title and time, then record its ID:
+   `sec study booked "<plan title>" <session_id> --uid <event id>`. If a
+   create fails, say which sessions aren't on the calendar.
 
 ## Keeping it current
 
 - **Done / missed**: when the user says they did (or skipped) a session,
   `sec study done <id>` / `sec study missed <id>`. A planned session whose time
-  has passed counts as missed until marked.
+  has passed counts as missed until marked. With time tracking, Start/Finish on
+  the block (dashboard or `sec time`) marks it done on the next `sync`/`scan`,
+  and a block that passed with no Start is marked missed (`status_from:
+  timelog`). A mark made by hand always wins.
 - **Moved in the calendar app**: `sec study sync` (also run by `scan`) picks up
   the new time by UID; a deleted event cancels its session.
 - **Reschedule**: `sec study reschedule --dry-run`, show the moves and anything
   dropped, then run it without `--dry-run` under the same permission protocol.
   It never moves a session past the exam; what doesn't fit is reported and
-  marked missed.
+  marked missed. On the connector backend it returns `calendar_updates`
+  (`calendar_uid`, `title`, new `start`/`end`): move each event with the
+  connector; the plan notes already have the new times. `sec study sync`
+  can't see connector events, so a move that fails isn't detected: tell the
+  user which sessions didn't move.
+- **`booked`** only works on the connector backend and never replaces an
+  event ID already recorded; `--force` only after the user confirms the
+  session should point at a different event.
 
 ## engram (optional)
 
