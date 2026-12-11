@@ -58,7 +58,9 @@ otherwise. Keep it to as few rounds as possible:
      you the `webcal://` link, which goes in `calendar_feeds`. Mention that
      anyone with that link can read the calendar.
 6. **Extra feeds** — read-only ICS URLs that count as busy (Canvas, shared
-   calendars). Optional.
+   calendars). Optional. They're saved in `~/.claude-secretary.json` on this
+   computer only, never in the vault, since the links often contain private
+   keys; tell the user each computer sharing the vault needs its own.
 7. **Email / messaging** — connector or none for each.
 8. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,

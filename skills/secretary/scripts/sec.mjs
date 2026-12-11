@@ -200,6 +200,9 @@ async function main() {
         if (fs.existsSync(dir)) res.ok.push(`${t} notes go in your folder ${path.relative(cfg.vault, dir)}`);
         else res.problems.push(`folder_${t}: ${path.relative(cfg.vault, dir)} doesn't exist in the vault (check the spelling; it's created on the first ${t} note)`);
       }
+      for (const k of cfg.machineOnlyInVault || []) {
+        res.problems.push(`${k} is in Settings.md, which syncs with your vault, and its links often contain private keys. Run \`sec init --non-interactive\` to move it to ${pointerPath()} (this computer only). If the vault is in git, the old links stay in its history, so replace any secret ones.`);
+      }
       res.permissions = Object.fromEntries(ACTIONS.map((a) => [a, permission(s, a)]));
       res.organize_by = s.organize_by;
       res.calendar_backend = s.calendar_backend;

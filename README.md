@@ -178,6 +178,17 @@ briefings. It also
 handles ICS: RRULE, EXDATE, RECURRENCE-ID, TZID/DST, free-slot search, editing
 and publishing.
 
+To use `sec` in your own terminal too, install the package globally:
+
+```sh
+npm install -g claude-secretary   # puts sec and claude-secretary on your PATH (Windows too)
+sec followups due
+npm update -g claude-secretary    # keep it in step with the plugin version
+```
+
+It reads the same `~/.claude-secretary.json` and vault as the plugin. Skip it if you only use
+Secretary through Claude.
+
 ## Dashboard
 
 `sec ui` serves a read-only dashboard at `http://localhost:7410/` (`--port` to change it,
