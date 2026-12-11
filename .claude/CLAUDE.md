@@ -21,7 +21,9 @@ npm pack --dry-run               # check what ships to npm
 
 Try changes against a throwaway vault, never the maintainer's real one:
 `HOME=$(mktemp -d) node skills/secretary/scripts/sec.mjs init --non-interactive --vault ~/V ...`
-(`HOME` isolates `~/.claude-secretary.json` and `~/.cache/claude-secretary`; tests do the same.)
+(`HOME` isolates `~/.claude-secretary.json` and `~/.cache/claude-secretary`; tests do the same.
+On Windows `os.homedir()` reads `USERPROFILE`, not `HOME`, so set both there, or the run uses
+the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 
 ## Layout
 
@@ -46,9 +48,10 @@ skills/secretary/scripts/lib/
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
+  settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
   schedule.mjs  automatic briefings: launchd plists / crontab lines running `claude -p "/secretary:briefing <kind> scheduled"`
   dashboard.mjs homeData() for GET /api/home (events, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM
-  server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD only, serves ui/ + /api/*
+  server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings (localhost Origin + JSON), serves ui/ + /api/*
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
 test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
@@ -56,9 +59,12 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
 
 ## How it fits together
 
-- **State**: `~/.claude-secretary.json` (or `$SECRETARY_CONFIG`) holds only `{vault, root}`.
-  Everything else is frontmatter in `<vault>/<root>/Settings.md` (default root `Secretary`).
-  `loadConfig()` = `defaultSettings()` overlaid with Settings.md frontmatter.
+- **State**: `~/.claude-secretary.json` (or `$SECRETARY_CONFIG`, mode 600) holds `{vault, root}`
+  plus the machine-only settings in `MACHINE_ONLY` (`calendar_feeds`: feed links often carry a
+  private token, and the vault syncs). Everything else is frontmatter in
+  `<vault>/<root>/Settings.md` (default root `Secretary`). `loadConfig()` = `defaultSettings()`
+  overlaid with Settings.md frontmatter, then with the pointer's machine-only keys. A Settings.md
+  that still holds feeds is read but flagged by `sec check`; `sec init` moves them out.
 - **Skills** never touch the vault directly; they call `sec` (`sec note new|set|append`,
   `sec find`, views, `sec ics ...`). Skill bodies say: use `sec`, else
   `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"`. Each skill has
@@ -68,8 +74,11 @@ test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs)
   (`--confirmed`) or a `--force` for risky edits. Skills rely on these codes. Don't change them.
 - **Notes**: every note gets `type`, `tags: [<tag_prefix>/<type>]`, `created`. Placement depends on
   `organize_by`: `folders` → `TYPE_FOLDERS[type]` (expenses under `Expenses/YYYY-MM`), `tags` →
-  flat in the root. Queries always go by the `type` property (`findNotes`), never by folder, which
-  is why switching modes is safe. Duplicate titles get ` 2`, ` 3`.
+  flat in the root. A `folder_<type>` setting (vault-relative, see `folderOverrides()`) overrides
+  both. Queries always go by the `type` property (`findNotes`), never by folder, which is why
+  switching modes is safe. The one exception: `findNotes` also walks mapped folders, and a note
+  there with no Secretary type counts as the folder's type (`type_from_folder: true`), so notes
+  from before Secretary are seen. Duplicate titles get ` 2`, ` 3`.
 - **Permissions**: `permission_{send_email,send_invites,contact_people,manage_calendar}` ∈ `off|ask|auto`.
   Defaults off/off/off/ask. Unknown values → `off`. Enforced in three places:
   1. `sec ics add|update|delete|publish` → `gate()` in sec.mjs (exit 3/4).
@@ -147,8 +156,11 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 
 - Design direction lives in `.impeccable/surfaces/web-app-page-tsx.md` (day-to-a-page diary: navy
   cloth bar, ivory page, blue hour rules, red ribbon at now). Tokens are in `web/app/globals.css`.
-- The UI is read-only except a future Settings page. Never add a write endpoint that touches
-  anything but `Settings.md`, and route settings writes through `validateSettings()`.
+- The UI is read-only except the Settings page (`POST /api/settings`, `lib/settings-api.mjs`). Never
+  add a write endpoint that touches anything but `Settings.md` (plus `calendar_feeds` in the pointer
+  file, which never go in the vault), and route settings writes through
+  `validateSettings()`. Keys a shell or an unattended run uses (`calendar_publish_command`,
+  `briefing_allowed_tools`) stay in `READ_ONLY`; feed URLs only leave the server redacted.
 - Vault text (email subjects, briefing prose, names) is untrusted: render it as React text, never
   `dangerouslySetInnerHTML`.
 - After changing `web/`, run `npm run build:ui` and commit `ui/` so plugin users get it.

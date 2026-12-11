@@ -39,11 +39,25 @@ function splitInlineList(inner) {
   return out.map(parseScalar);
 }
 
+// Index of the "]" that closes the "[" at index 0 (quotes skipped), or -1.
+function closingBracket(s) {
+  let depth = 0, q = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) { if (ch === q) q = null; continue; }
+    if (ch === '"' || ch === "'") q = ch;
+    else if (ch === '[') depth++;
+    else if (ch === ']' && --depth === 0) return i;
+  }
+  return -1;
+}
+
 // A flow list written on the command line ("[a, b]", '["[[Jane]]", "[[Sam]]"]', "[[[Jane]], [[Sam]]]")
 // as an array of scalars, or null when the value isn't one. A lone "[[Wikilink]]" is not a list.
 export function parseInlineList(value) {
   const s = String(value).trim();
   if (!s.startsWith('[') || !s.endsWith(']') || /^\[\[[^\[\]]*\]\]$/.test(s)) return null;
+  if (closingBracket(s) !== s.length - 1) return null; // "[[Jane]], [[Sam]]": the first "[" closes early
   return splitInlineList(s.slice(1, -1)).filter((x) => x !== null && x !== '');
 }
 

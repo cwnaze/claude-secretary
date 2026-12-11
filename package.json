@@ -4,7 +4,8 @@
   "description": "The Secretary plugin for Claude Code: briefings, inbox triage, calendar, meetings, follow-ups, contacts and expenses stored in your Obsidian vault, with outbound actions off by default and enforced by a hook.",
   "type": "module",
   "bin": {
-    "claude-secretary": "cli/claude-secretary.mjs"
+    "claude-secretary": "cli/claude-secretary.mjs",
+    "sec": "skills/secretary/scripts/sec.mjs"
   },
   "files": [
     ".claude-plugin/",
