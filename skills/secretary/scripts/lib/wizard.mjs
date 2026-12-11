@@ -7,12 +7,12 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import {
-  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig,
+  defaultSettings, readPointer, writePointer, settingsPath, writeSettings, loadConfig, MACHINE_ONLY, mergeLists,
   expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND, studyOn,
 } from './config.mjs';
 import { readNoteText, parseInlineList } from './yaml.mjs';
 import { isValidTz } from './tz.mjs';
-import { ensureLayout } from './vault.mjs';
+import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
 
@@ -93,6 +93,12 @@ export function validateSettings(s) {
   const errs = [];
   if (!isValidTz(s.timezone)) errs.push(`timezone "${s.timezone}" is not a valid IANA zone`);
   for (const k of ['work_start', 'work_end', 'hard_stop']) if (!TIME.test(String(s[k]))) errs.push(`${k} must be HH:MM`);
+  for (const d of list(s.work_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`work_days: "${d}" is not one of ${DAYS.join(', ')}`);
+  for (const k of ['meeting_buffer_min', 'default_meeting_min', 'keep_in_touch_days']) {
+    const n = Number(s[k]);
+    if (!Number.isInteger(n) || n < 0 || (k === 'default_meeting_min' && n === 0)) errs.push(`${k} must be a whole number${k === 'default_meeting_min' ? ' above 0' : ', 0 or more'}`);
+  }
+  for (const k of ['email_backend', 'messaging_backend']) if (!['connector', 'none'].includes(s[k])) errs.push(`${k} must be connector or none`);
   if (!['folders', 'tags'].includes(s.organize_by)) errs.push('organize_by must be folders or tags');
   if (!/^[A-Za-z0-9_\-/]+$/.test(String(s.tag_prefix))) errs.push('tag_prefix may only contain letters, numbers, _ - /');
   if (!['remote-ics', 'connector'].includes(s.calendar_backend)) errs.push('calendar_backend must be remote-ics or connector');
@@ -106,6 +112,7 @@ export function validateSettings(s) {
   }
   for (const d of list(s.briefing_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`briefing_days: "${d}" is not one of ${DAYS.join(', ')}`);
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
+  for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) errs.push(e); }
   errs.push(...validateStudySettings(s));
   return errs;
 }
@@ -147,11 +154,15 @@ function coerce(key, value, defaults) {
 export async function runWizard({ interactive = true, sets = {}, vault = null, root = null, log = console.log } = {}) {
   const defaults = defaultSettings();
   const prevPtr = readPointer();
-  let prev = {};
-  if (prevPtr?.vault && fs.existsSync(settingsPath(prevPtr))) {
-    prev = readNoteText(fs.readFileSync(settingsPath(prevPtr), 'utf8')).data;
-  }
-  const s = { ...defaults, ...Object.fromEntries(Object.entries(prev).filter(([, v]) => v !== null)) };
+  const readSettingsAt = (ptr) => (
+    ptr?.vault && fs.existsSync(settingsPath(ptr))
+      ? readNoteText(fs.readFileSync(settingsPath(ptr), 'utf8')).data
+      : null
+  );
+  // Starts as bare defaults; the target's existing settings are merged in at
+  // the end of step 1, once the vault/root are actually known. Nothing reads
+  // `s` before then (step 2 is the first use).
+  const s = { ...defaults };
   let rl = null;
   const ask = async (q, def = '') => {
     if (!interactive) return def;
@@ -193,6 +204,21 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       fs.mkdirSync(vaultPath, { recursive: true });
     }
     const rootFolder = root || (interactive ? await ask('Folder inside the vault for secretary notes', prevPtr?.root || 'Secretary') : (prevPtr?.root || 'Secretary'));
+
+    // Load any settings already at the target. This has to happen HERE, not at
+    // function entry: interactively the vault and root come from the prompts
+    // above, so at entry they are still null and `target` would be the old
+    // pointer. Reading the old pointer meant repointing at a location that
+    // already had its own Settings.md never loaded it — the wizard prefilled
+    // every prompt with the old values and wrote them over the real config.
+    // Fall back to the old pointer when the target has none, so moving a vault
+    // still carries settings across.
+    const prev = readSettingsAt({ vault: vaultPath, root: rootFolder })
+      ?? readSettingsAt(prevPtr) ?? {};
+    Object.assign(s, Object.fromEntries(Object.entries(prev).filter(([, v]) => v !== null)));
+    // Machine-only settings (feed URLs) live in this computer's pointer file, not the vault.
+    // Merge in any copy still in Settings.md so moving it out never loses a URL.
+    for (const k of MACHINE_ONLY) if (prevPtr?.[k] !== undefined) s[k] = mergeLists(prevPtr[k], prev[k]);
 
     // 2. Organisation
     s.organize_by = await choose('Organise notes by', ['folders', 'tags'], s.organize_by);
@@ -269,7 +295,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
 
     // apply --set overrides last
     for (const [k, v] of Object.entries(sets)) {
-      if (!(k in defaults)) throw new Error(`Unknown setting "${k}"`);
+      if (!(k in defaults) && !isFolderKey(k)) throw new Error(`Unknown setting "${k}"`);
       s[k] = coerce(k, v, defaults);
     }
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'calendar_apple_names']) s[k] = list(s[k]);
@@ -279,9 +305,10 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     const errs = validateSettings(s);
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
-    const ptr = { vault: vaultPath, root: rootFolder };
+    const ptr = { vault: vaultPath, root: rootFolder, ...Object.fromEntries(MACHINE_ONLY.map((k) => [k, s[k]])) };
     writePointer(ptr);
     const { type, tags, ...rest } = s;
+    for (const k of MACHINE_ONLY) delete rest[k]; // rewriting Settings.md also drops any copy left there
     const sp = writeSettings(ptr, { type: 'settings', tags, ...rest });
     const cfg = loadConfig();
     ensureLayout(cfg);

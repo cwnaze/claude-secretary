@@ -31,14 +31,42 @@ export function sanitizeTitle(title) {
   return t.slice(0, 120);
 }
 
+// `folder_<type>` settings (e.g. `folder_person: 04 People`) point a note type at a folder
+// that already exists in the vault, so Secretary files into it instead of making a second
+// People/ or Meetings/ beside the user's own. Paths are relative to the vault's top folder.
+const FOLDER_KEY = /^folder_(.+)$/;
+export const isFolderKey = (k) => FOLDER_KEY.test(k);
+
+export function folderSettingError(key, value) {
+  const type = FOLDER_KEY.exec(key)?.[1];
+  if (!TYPES.includes(type)) return `${key}: "${type}" is not a note type (${TYPES.join(', ')})`;
+  const v = String(value ?? '').trim();
+  if (!v) return null; // blank = Secretary's own folder
+  if (path.isAbsolute(v) || /^[A-Za-z]:/.test(v) || /^[\\/~]/.test(v)) return `${key} must be a folder inside the vault, relative to its top (e.g. "04 People")`;
+  if (v.split(/[\\/]/).includes('..')) return `${key} may not contain ".."`;
+  // "." or "./" would map the whole vault, so every untyped note anywhere would count as this type.
+  if (v.split(/[\\/]/).every((p) => p === '' || p === '.')) return `${key} must name a folder inside the vault, not the vault itself`;
+  return null;
+}
+
+export function folderOverrides(cfg) {
+  const out = {};
+  for (const [k, v] of Object.entries(cfg.settings)) {
+    const type = FOLDER_KEY.exec(k)?.[1];
+    if (!type || folderSettingError(k, v) || !String(v ?? '').trim()) continue;
+    out[type] = path.join(cfg.vault, String(v).trim());
+  }
+  return out;
+}
+
 export function folderFor(cfg, type, data = {}) {
   const s = cfg.settings;
+  const month = () => String(data.date || todayIn(s.timezone)).slice(0, 7);
+  const over = folderOverrides(cfg)[type];
+  if (over) return type === 'expense' ? path.join(over, month()) : over;
   if (s.organize_by === 'tags') return cfg.rootDir;
   let sub = TYPE_FOLDERS[type] || 'Notes';
-  if (type === 'expense') {
-    const month = String(data.date || todayIn(s.timezone)).slice(0, 7);
-    sub = path.join(sub, month);
-  }
+  if (type === 'expense') sub = path.join(sub, month());
   return path.join(cfg.rootDir, sub);
 }
 
@@ -121,12 +149,19 @@ function* walk(dir) {
   }
 }
 
-// Find notes by `type` property anywhere under the secretary root.
+// Find notes by `type` property under the secretary root and any `folder_<type>` folders.
+// A note in a mapped folder that has no Secretary type of its own (the user's notes from
+// before Secretary) counts as that folder's type, flagged with `type_from_folder: true`.
 export function findNotes(cfg, { type = null, where = {} } = {}) {
   const out = [];
-  for (const f of walk(cfg.rootDir)) {
+  const seen = new Set();
+  const roots = [[cfg.rootDir, null], ...Object.entries(folderOverrides(cfg)).map(([t, dir]) => [dir, t])];
+  for (const [dir, folderType] of roots) for (const f of walk(dir)) {
+    if (seen.has(f)) continue;
+    seen.add(f);
     let data;
     try { ({ data } = readNoteText(fs.readFileSync(f, 'utf8'))); } catch { continue; }
+    if (folderType && !TYPES.includes(data.type)) data = { ...data, type: folderType, type_from_folder: true };
     if (type && data.type !== type) continue;
     let ok = true;
     for (const [k, v] of Object.entries(where)) {
@@ -158,9 +193,10 @@ export function logAction(cfg, { action, target = '', summary = '', status = 'do
 export function ensureLayout(cfg) {
   fs.mkdirSync(cfg.rootDir, { recursive: true });
   if (cfg.settings.organize_by !== 'tags') {
+    const over = folderOverrides(cfg); // mapped types use the user's folder; don't make an empty twin
     // Study folders only for students: with study_support off nothing study-related appears.
-    const subs = Object.entries(TYPE_FOLDERS).filter(([t]) => studyOn(cfg.settings) || !STUDY_TYPES.includes(t)).map(([, f]) => f);
-    for (const sub of new Set(subs)) fs.mkdirSync(path.join(cfg.rootDir, sub), { recursive: true });
+    const types = TYPES.filter((t) => !over[t] && (studyOn(cfg.settings) || !STUDY_TYPES.includes(t)));
+    for (const sub of new Set(types.map((t) => TYPE_FOLDERS[t]))) fs.mkdirSync(path.join(cfg.rootDir, sub), { recursive: true });
   }
   const budget = findNotes(cfg, { type: 'budget' });
   if (budget.length === 0) {
