@@ -297,7 +297,20 @@ export function diffNote(note, fields, settings) {
 
 // Applies one item's added/modified/removed lists to the vault. Never deletes: a transaction
 // Plaid removes is marked `status: removed`, and summaries skip those notes.
-export function applyTransactions(cfg, item, { added = [], modified = [], removed = [] }, { days = null, dryRun = false, now = Date.now() } = {}) {
+// History Plaid is asked for when a bank is linked: plaid_sync_days, at least Plaid's 30, at most 730.
+export const daysRequested = (settings) => Math.min(730, Math.max(30, Math.trunc(Number(settings.plaid_sync_days) || 30)));
+
+// Oldest date a NEW note may have. Plaid keeps delivering history for a while after linking, and
+// that late history arrives after the first cursor, so the window is anchored to when the bank was
+// linked, not to the first sync: linked_at − plaid_sync_days. `--days N` replaces it for one run.
+export function cutoffFor(item, settings, { days = null, now = Date.now() } = {}) {
+  const today = todayIn(settings.timezone, now);
+  if (days !== null && days !== undefined) return addDays(today, -Number(days));
+  const linked = /^\d{4}-\d{2}-\d{2}/.test(String(item.linked_at || '')) ? String(item.linked_at).slice(0, 10) : today;
+  return addDays(linked, -Number(settings.plaid_sync_days ?? 30));
+}
+
+export function applyTransactions(cfg, item, { added = [], modified = [], removed = [] }, { cutoff = null, dryRun = false } = {}) {
   const s = cfg.settings;
   const byId = new Map();
   for (const n of findNotes(cfg, { type: 'expense' })) {
@@ -305,7 +318,6 @@ export function applyTransactions(cfg, item, { added = [], modified = [], remove
     if (n.plaid_pending_id && !byId.has(String(n.plaid_pending_id))) byId.set(String(n.plaid_pending_id), n);
   }
   const accounts = new Map((item.accounts || []).map((a) => [a.account_id, a]));
-  const cutoff = days ? addDays(todayIn(s.timezone, now), -Number(days)) : null;
   const res = { created: [], updated: [], removed: [], unchanged: 0, skipped: {} };
   const skip = (why) => { res.skipped[why] = (res.skipped[why] || 0) + 1; };
   const superseded = new Set();
@@ -387,13 +399,11 @@ export async function syncAll(cfg, { client, ref = null, days = null, dryRun = f
       ? `No linked institutions for plaid_env "${env}" (${other.length} linked in another environment). Switch plaid_env or run \`sec plaid link\`.`
       : 'No bank linked yet: run `sec plaid link` first.');
   }
-  const firstDays = Number(days ?? cfg.settings.plaid_sync_days ?? 30);
   const results = [];
   for (const item of items) {
     const ch = await fetchChanges(client, item);
-    // --days limits which new transactions become notes; on the first sync the setting does.
-    const window = days !== null && days !== undefined ? firstDays : (item.cursor ? null : firstDays);
-    const r = applyTransactions(cfg, item, ch, { days: window, dryRun, now });
+    const cutoff = cutoffFor(item, cfg.settings, { days, now });
+    const r = applyTransactions(cfg, item, ch, { cutoff, dryRun });
     const counts = { created: r.created.length, updated: r.updated.length, removed: r.removed.length, unchanged: r.unchanged, skipped: r.skipped };
     if (!dryRun) {
       // Re-read: a link or another sync may have written the store meanwhile.
@@ -405,7 +415,7 @@ export async function syncAll(cfg, { client, ref = null, days = null, dryRun = f
       }
     }
     results.push({
-      institution: item.institution, ...counts, update_status: ch.status || undefined,
+      institution: item.institution, ...counts, oldest_new: cutoff, update_status: ch.status || undefined,
       created_notes: r.created.slice(0, 50), updated_notes: r.updated.slice(0, 50), removed_notes: r.removed.slice(0, 50),
       note: ch.status === 'NOT_READY' ? 'Plaid is still pulling history for this bank; sync again in a few minutes.' : undefined,
     });
@@ -438,7 +448,7 @@ export async function completeLink(cfg, client, publicToken, { countryCodes = ['
   const item = { item_id: ex.item_id, env, access_token: ex.access_token, institution_id: instId, institution, accounts, cursor: '', linked_at: formatLocal(now, cfg.settings.timezone), last_sync: null };
   const prev = store.items.findIndex((i) => i.item_id === ex.item_id);
   const dupes = store.items.filter((i) => i.item_id !== ex.item_id && instId && i.institution_id === instId && i.env === env).map((i) => i.institution);
-  if (prev >= 0) store.items[prev] = { ...store.items[prev], ...item, cursor: store.items[prev].cursor || '' };
+  if (prev >= 0) store.items[prev] = { ...store.items[prev], ...item, cursor: store.items[prev].cursor || '', linked_at: store.items[prev].linked_at || item.linked_at };
   else store.items.push(item);
   writeStore(store);
   logAction(cfg, { action: 'plaid_link', target: institution, summary: `${accounts.length} account(s): ${accounts.map((a) => paymentLabel(institution, a)).join(', ')}` });

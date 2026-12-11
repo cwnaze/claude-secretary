@@ -86,6 +86,12 @@ digit run in a merchant name is masked. Linking happens on a one-time page serve
 127.0.0.1 (random port and path, Host and Origin checked, no Referer sent) that the
 user opens in their own browser; their bank login goes to Plaid's own Link window.
 `sec plaid unlink` asks for `--confirmed` (exit 4) and revokes the access at Plaid.
+If Plaid can't revoke it (an error, or the bank was linked in the other `plaid_env`),
+the token is kept and the command fails, since it is the only way to revoke the link;
+`--forget --confirmed` drops it from this computer anyway, with a reminder to remove
+it at dashboard.plaid.com. The link page's CSP follows Plaid's documented Link policy
+(the script by URL plus a nonce, `frame-src https://cdn.plaid.com/`, `connect-src` only
+to the environment's Plaid host).
 Sync never deletes a note: a transaction the bank drops gets `status: removed`.
 
 ## Prompt injection

@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { listen } from '../skills/secretary/scripts/lib/server.mjs';
 import { apiBase, applyTransactions, createPlaid, mapCategory, mapTransaction, maskDigits, paymentLabel, plaidCreds, scrub, HOSTS } from '../skills/secretary/scripts/lib/plaid.mjs';
-import { createLinkServer, sameOrigin } from '../skills/secretary/scripts/lib/plaid-link.mjs';
+import { createLinkServer, linkCsp, sameOrigin } from '../skills/secretary/scripts/lib/plaid-link.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
 import { defaultSettings, loadConfig } from '../skills/secretary/scripts/lib/config.mjs';
 import { expensesData } from '../skills/secretary/scripts/lib/dashboard.mjs';
@@ -29,7 +29,7 @@ const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0
 
 function mockPlaid() {
   const got = [];
-  const st = { mutated: false, accountsFail: false };
+  const st = { mutated: false, accountsFail: false, removeFail: false };
   const d2 = daysAgo(2); const d3 = daysAgo(3);
   const tx = (id, o) => ({ transaction_id: id, account_id: 'acc2', iso_currency_code: 'USD', pending: false, date: d2, ...o });
   const pages = {
@@ -44,7 +44,12 @@ function mockPlaid() {
       tx('T6', { merchant_name: null, name: `CARD PAYMENT ${CARD} STORE`, amount: 50, personal_finance_category: { primary: 'GENERAL_MERCHANDISE', detailed: 'GENERAL_MERCHANDISE_OTHER' } }),
     ], modified: [], removed: [], next_cursor: 'c2', has_more: false, transactions_update_status: 'HISTORICAL_UPDATE_COMPLETE' },
     c2: {
-      added: [tx('T1b', { merchant_name: 'Starbucks', amount: 4.5, pending: false, pending_transaction_id: 'T1', personal_finance_category: { primary: 'FOOD_AND_DRINK', detailed: 'FOOD_AND_DRINK_COFFEE' } })],
+      added: [
+        tx('T1b', { merchant_name: 'Starbucks', amount: 4.5, pending: false, pending_transaction_id: 'T1', personal_finance_category: { primary: 'FOOD_AND_DRINK', detailed: 'FOOD_AND_DRINK_COFFEE' } }),
+        // Late history after the first cursor: 60 days back is before linked_at − 45 days, 40 is inside it.
+        tx('T7', { merchant_name: 'Way Back', amount: 11, date: daysAgo(60), personal_finance_category: { primary: 'GENERAL_MERCHANDISE', detailed: 'GENERAL_MERCHANDISE_OTHER' } }),
+        tx('T8', { merchant_name: 'Recent Enough', amount: 12, date: daysAgo(40), personal_finance_category: { primary: 'GENERAL_MERCHANDISE', detailed: 'GENERAL_MERCHANDISE_OTHER' } }),
+      ],
       modified: [tx('T3', { merchant_name: 'Uber', amount: 7, date: d3, personal_finance_category: { primary: 'TRANSPORTATION', detailed: 'TRANSPORTATION_TAXIS_AND_RIDE_SHARES' } })],
       removed: [{ transaction_id: 'T1' }, { transaction_id: 'T6' }], next_cursor: 'c3', has_more: false,
     },
@@ -76,7 +81,7 @@ function mockPlaid() {
           if (c === 'c1' && !st.mutated) { st.mutated = true; return fail(400, 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION', 'changed'); }
           return res.end(JSON.stringify(pages[c] || pages.c3));
         }
-        case '/item/remove': return res.end(JSON.stringify({ request_id: 'r' }));
+        case '/item/remove': return st.removeFail ? fail(500, 'INTERNAL_SERVER_ERROR', 'try later') : res.end(JSON.stringify({ request_id: 'r' }));
         default: return fail(404, 'NOT_FOUND', 'no');
       }
     });
@@ -184,7 +189,12 @@ test('plaid link server: one-time random path, Host and Origin checks, then 410'
     assert.match(page.body, /<script src="https:\/\/cdn\.plaid\.com\/link\/v2\/stable\/link-initialize\.js"><\/script>/);
     assert.ok(page.body.includes(JSON.stringify(LINK)));
     assert.equal(page.headers['referrer-policy'], 'no-referrer');
-    assert.match(page.headers['content-security-policy'], /script-src 'nonce-[^']+' https:\/\/cdn\.plaid\.com/);
+    const csp = page.headers['content-security-policy'];
+    assert.match(csp, /script-src 'nonce-[^']+' https:\/\/cdn\.plaid\.com\/link\/v2\/stable\/link-initialize\.js/);
+    assert.match(csp, /connect-src 'self' https:\/\/sandbox\.plaid\.com\//, 'Link may call the Plaid host of its environment');
+    assert.match(csp, /frame-src https:\/\/cdn\.plaid\.com\//);
+    assert.match(linkCsp('n', 'production'), /connect-src 'self' https:\/\/production\.plaid\.com\//);
+    assert.ok(!/production/.test(csp));
     assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
 
     assert.equal((await req(port, { method: 'POST', path: base })).status, 405);
@@ -223,7 +233,7 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
   const store = path.join(home, '.claude-secretary.plaid.json');
   const settingsFile = path.join(vault, 'Secretary', 'Settings.md');
   try {
-    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'plaid_category_map=FOOD_AND_DRINK_COFFEE=coffee'])).code, 0);
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'plaid_category_map=FOOD_AND_DRINK_COFFEE=coffee', '--set', 'plaid_sync_days=45'])).code, 0);
 
     // Not configured: every command that needs Plaid refuses, without a network call.
     for (const args of [['plaid', 'sync'], ['plaid', 'link'], ['plaid', 'accounts']]) {
@@ -273,6 +283,7 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
     const lt = got.find((x) => x.url === '/link/token/create').body;
     assert.deepEqual(lt.products, ['transactions']);
     assert.deepEqual(lt.country_codes, ['US']);
+    assert.equal(lt.transactions.days_requested, 45, 'plaid_sync_days is the history asked for at link time');
     assert.match(lt.user.client_user_id, /^csec-[0-9a-f]{24}$/);
 
     const saved = JSON.parse(fs.readFileSync(store, 'utf8'));
@@ -312,13 +323,16 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
     assert.equal((await run(['note', 'set', byId('T3').path, 'category=rides'])).code, 0);
 
     // Second sync: T1 posts as T1b (same note, new id, new amount); T3's amount changes; T6 is removed.
+    // Late history: T7 (before linked_at − plaid_sync_days) is skipped even though the cursor is set; T8 is new.
     const s2 = await run(['plaid', 'sync']);
     assert.equal(s2.code, 0, s2.err);
-    assert.equal(s2.json.items[0].created, 0);
+    assert.equal(s2.json.items[0].created, 1);
+    assert.deepEqual(s2.json.items[0].skipped, { older_than_days: 1 });
+    assert.equal(s2.json.items[0].created_notes[0].vendor, 'Recent Enough');
     assert.equal(s2.json.items[0].updated, 2);
     assert.equal(s2.json.items[0].removed, 1);
     notes = await find();
-    assert.equal(notes.length, 3, 'nothing new, nothing deleted');
+    assert.equal(notes.length, 4, 'only T8 is new, nothing deleted');
     const t1 = notes.find((n) => n.plaid_pending_id === 'T1');
     assert.equal(t1.plaid_id, 'T1b'); assert.equal(t1.amount, 4.5); assert.equal(t1.pending, false); assert.equal(t1.category, 'coffee');
     assert.equal(byId('T3').amount, 7); assert.equal(byId('T3').category, 'rides');
@@ -377,12 +391,33 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
     // Unlink needs a yes, revokes at Plaid, forgets the token, keeps the notes.
     assert.equal((await run(['plaid', 'unlink', 'Nope Bank', '--confirmed'])).code, 1);
     assert.equal((await run(['plaid', 'unlink', 'first platypus'])).code, 4);
+    // If Plaid can't revoke it (error, or the item belongs to the other environment), the only token is kept.
+    st.removeFail = true;
+    const nope = await run(['plaid', 'unlink', 'First Platypus Bank', '--confirmed']);
+    assert.equal(nope.code, 1);
+    assert.match(nope.err, /Not unlinked: Plaid did not confirm/);
+    assert.ok(!nope.err.includes(ACCESS) && !nope.err.includes(SECRET));
+    assert.equal(JSON.parse(fs.readFileSync(store, 'utf8')).items.length, 1);
+    const otherEnv = await run(['plaid', 'unlink', 'First Platypus Bank', '--confirmed'], { env: { PLAID_ENV: 'production' } });
+    assert.equal(otherEnv.code, 1);
+    assert.match(otherEnv.err, /plaid_env "sandbox"/);
+    assert.equal(JSON.parse(fs.readFileSync(store, 'utf8')).items.length, 1);
+    // --forget drops it locally only with an explicit yes.
+    assert.equal((await run(['plaid', 'unlink', 'First Platypus Bank', '--forget'])).code, 4);
+    const storeBefore = fs.readFileSync(store, 'utf8');
+    const forgot = await run(['plaid', 'unlink', 'First Platypus Bank', '--forget', '--confirmed']);
+    assert.equal(forgot.code, 0, forgot.err);
+    assert.equal(forgot.json.revoked_at_plaid, false);
+    assert.match(forgot.json.warning, /dashboard\.plaid\.com/);
+    assert.equal(JSON.parse(fs.readFileSync(store, 'utf8')).items.length, 0);
+    fs.writeFileSync(store, storeBefore, { mode: 0o600 }); // put it back to test a normal unlink
+    st.removeFail = false;
     const un = await run(['plaid', 'unlink', 'First Platypus Bank', '--confirmed']);
     assert.equal(un.code, 0, un.err);
     assert.equal(un.json.revoked_at_plaid, true);
     assert.equal(got.at(-1).url, '/item/remove');
     assert.equal(JSON.parse(fs.readFileSync(store, 'utf8')).items.length, 0);
-    assert.equal((await find()).length, 3);
+    assert.equal((await find()).length, 4);
     assert.match((await run(['plaid', 'sync'])).err, /No bank linked/);
 
     // Every request went to the mock with the keys in headers, never in a URL.
@@ -407,4 +442,44 @@ test('plaid sync: notes follow organize_by and folder_expense; the month folder 
   const file = path.join(vault, 'Money', '2026-12', 'Cafe 2026-12-01.md');
   assert.ok(fs.existsSync(file));
   assert.match(fs.readFileSync(file, 'utf8'), /payment: .*Bank •••• 9876/);
+});
+
+test('init: per-inbox Resend keys and Plaid keys share one pointer-only path', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-plaid-init-'));
+  const run = cli(home, 9);
+  const vault = path.join(home, 'V');
+  const pointer = path.join(home, '.claude-secretary.json');
+  const settingsFile = path.join(vault, 'Secretary', 'Settings.md');
+  const WORK = 're_WorkInbox_1234567890';
+  const ptr = () => JSON.parse(fs.readFileSync(pointer, 'utf8'));
+  const r = await run(['init', '--non-interactive', '--vault', vault,
+    '--set', 'email_inboxes=personal, work', '--set', 'inbox_personal_provider=connector', '--set', 'inbox_personal_addresses=me@gmail.com',
+    '--set', 'inbox_work_provider=resend', '--set', 'inbox_work_from=Me <me@example.com>', '--set', 'inbox_work_addresses=me@example.com',
+    '--set', `resend_api_key_work=${WORK}`,
+    '--set', `plaid_client_id=${CLIENT_ID}`, '--set', `plaid_secret=${SECRET}`, '--set', 'plaid_env=production']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual([ptr().resend_api_key_work, ptr().plaid_client_id, ptr().plaid_secret, ptr().plaid_env], [WORK, CLIENT_ID, SECRET, 'production']);
+  const vaultSettings = fs.readFileSync(settingsFile, 'utf8');
+  for (const v of [WORK, CLIENT_ID, SECRET, 'plaid_env']) assert.ok(!vaultSettings.includes(v), v);
+
+  // A later init keeps both kinds, plus other keys in the pointer it doesn't manage.
+  fs.writeFileSync(pointer, JSON.stringify({ ...ptr(), some_future_key: 'kept' }));
+  assert.equal((await run(['init', '--non-interactive', '--set', 'currency=EUR'])).code, 0);
+  assert.deepEqual([ptr().resend_api_key_work, ptr().plaid_secret, ptr().plaid_env, ptr().some_future_key], [WORK, SECRET, 'production', 'kept']);
+
+  // '' removes one secret and leaves the others.
+  assert.equal((await run(['init', '--non-interactive', '--set', 'resend_api_key_work='])).code, 0);
+  assert.ok(!('resend_api_key_work' in ptr()));
+  assert.equal(ptr().plaid_secret, SECRET);
+  assert.equal((await run(['init', '--non-interactive', '--set', 'plaid_secret='])).code, 0);
+  assert.ok(!('plaid_secret' in ptr()));
+  assert.equal(ptr().plaid_client_id, CLIENT_ID);
+
+  // Pasted into Settings.md by hand: ignored, flagged, and never printed.
+  fs.writeFileSync(settingsFile, fs.readFileSync(settingsFile, 'utf8').replace(/^---\n/, `---\nplaid_client_id: ${CLIENT_ID}\nresend_api_key_work: ${WORK}\nplaid_env: sandbox\n`));
+  const chk = await run(['check']);
+  for (const k of ['plaid_client_id', 'resend_api_key_work']) assert.ok(chk.json.problems.some((p) => p.startsWith(`${k} is in Settings.md`)), k);
+  const cfgOut = (await run(['config'])).out;
+  assert.ok(!cfgOut.includes(WORK) && !cfgOut.includes(CLIENT_ID) && !cfgOut.includes('plaid_env'));
+  assert.equal((await run(['plaid', 'status'])).json.env, 'production', 'plaid_env in the vault never overrides this computer');
 });

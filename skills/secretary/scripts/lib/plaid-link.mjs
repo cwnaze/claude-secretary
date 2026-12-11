@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { isLocalHost } from './server.mjs';
-import { LINK_SCRIPT, validLinkToken } from './plaid.mjs';
+import { HOSTS, LINK_SCRIPT, validLinkToken } from './plaid.mjs';
 
 const MAX_BODY = 16 * 1024;
 
@@ -66,14 +66,30 @@ Only merchant, amount, date and the last digits of the account are saved to your
 `;
 }
 
-function headers(nonce) {
+// Plaid's documented Link CSP (plaid.com/docs/link/web, "CSP nonce" variant): the script by its
+// full URL plus this page's nonce, Link's iframe from cdn.plaid.com, and connect-src to the Plaid
+// host of this environment. Styles stay inline: Link injects its own.
+export function linkCsp(nonce, envName) {
+  const api = HOSTS[envName] || HOSTS.sandbox;
+  return [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}' ${LINK_SCRIPT}`,
+    "style-src 'unsafe-inline'", "style-src-elem 'unsafe-inline'", "style-src-attr 'unsafe-inline'",
+    'frame-src https://cdn.plaid.com/',
+    `connect-src 'self' ${api}/`,
+    "img-src 'self' data: https://cdn.plaid.com/",
+    "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+function headers(nonce, envName) {
   return {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     // The path is the credential for this page: never send it to Plaid's CDN as a Referer.
     'Referrer-Policy': 'no-referrer',
     'X-Frame-Options': 'DENY',
-    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}' https://cdn.plaid.com; style-src 'unsafe-inline'; frame-src https://cdn.plaid.com; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    'Content-Security-Policy': linkCsp(nonce, envName),
   };
 }
 
@@ -108,23 +124,23 @@ export function createLinkServer({ linkToken, envName = 'sandbox', onSuccess, on
   let resolveDone; let rejectDone;
   const done = new Promise((res, rej) => { resolveDone = res; rejectDone = rej; });
   const prefix = `/${pathToken}`;
-  const json = (res, status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers(nonce) }); res.end(JSON.stringify(obj)); };
+  const json = (res, status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers(nonce, envName) }); res.end(JSON.stringify(obj)); };
 
   const server = http.createServer(async (req, res) => {
     try {
-      if (!isLocalHost(req.headers.host)) { res.writeHead(403, headers(nonce)); return res.end('Forbidden'); }
+      if (!isLocalHost(req.headers.host)) { res.writeHead(403, headers(nonce, envName)); return res.end('Forbidden'); }
       const url = new URL(req.url, 'http://localhost');
       const p = url.pathname.replace(/\/+$/, '');
-      if (p !== prefix && !p.startsWith(`${prefix}/`)) { res.writeHead(404, headers(nonce)); return res.end('Not found'); }
+      if (p !== prefix && !p.startsWith(`${prefix}/`)) { res.writeHead(404, headers(nonce, envName)); return res.end('Not found'); }
       if (used) return json(res, 410, { ok: false, message: 'This link was already used. Run `sec plaid link` again to connect another bank.' });
       if (p === prefix) {
-        if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD', ...headers(nonce) }); return res.end(); }
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...headers(nonce) });
+        if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD', ...headers(nonce, envName) }); return res.end(); }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...headers(nonce, envName) });
         return res.end(req.method === 'HEAD' ? undefined : linkPage({ linkToken, nonce, envName }));
       }
       const kind = p.slice(prefix.length + 1);
       if (!['success', 'exit'].includes(kind)) return json(res, 404, { ok: false, message: 'Not found' });
-      if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST', ...headers(nonce) }); return res.end(); }
+      if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST', ...headers(nonce, envName) }); return res.end(); }
       if (!sameOrigin(req)) return json(res, 403, { ok: false, message: 'Forbidden' });
       const body = await readJson(req);
       if (kind === 'exit') { onExit(String(body?.error || 'exit').slice(0, 80)); return json(res, 200, { ok: true }); }

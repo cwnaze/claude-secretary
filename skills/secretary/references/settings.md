@@ -185,7 +185,7 @@ In Settings.md:
 | `plaid_category_map` | [] | `PLAID_CATEGORY=category` pairs mapping Plaid's [personal finance categories](https://plaid.com/documents/transactions-personal-finance-category-taxonomy.csv) to your budget categories (the `limit_*` names), e.g. `FOOD_AND_DRINK_COFFEE=coffee, TRAVEL=trips`. A detailed category beats its primary one. Unmapped ones use built-in defaults (food, groceries, shopping, transport, travel, utilities, rent, health, entertainment, …) |
 | `plaid_skip_categories` | TRANSFER_IN, TRANSFER_OUT, LOAN_PAYMENTS_CREDIT_CARD_PAYMENT | Plaid categories (primary or detailed) never imported, so moving money between your own accounts and paying the card aren't counted as spending |
 | `plaid_include_credits` | false | Also import money coming in (refunds) as negative expenses with `refund: true` |
-| `plaid_sync_days` | 30 | How many days back the first sync of a bank imports (1–730). `sec plaid sync --days N` overrides it for one run |
+| `plaid_sync_days` | 30 | History window (1–730). `sec plaid link` asks Plaid for this many days (at least 30, Plaid's minimum), and sync never makes notes for transactions dated before the day the bank was linked minus this many days, even when Plaid delivers older history later. `sec plaid sync --days N` uses "the last N days" instead for one run |
 | `plaid_country_codes` | US | Countries offered in Plaid Link (two-letter codes) |
 | `plaid_sync_on_briefing` | true | When a bank is linked, briefings run `sec plaid sync` first |
 

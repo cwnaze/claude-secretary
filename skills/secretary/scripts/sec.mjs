@@ -22,7 +22,7 @@ import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey,
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, briefingJobs, scheduler, findClaude } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
-import { plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
+import { plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { requireStudy, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
@@ -91,7 +91,8 @@ Bank sync through Plaid (keys and bank tokens stay on this computer, never in th
   plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
   plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
   plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
-  plaid unlink <institution> [--confirmed]   Revoke the bank's access at Plaid and forget its token
+  plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
+                                 (--forget: drop it locally even if Plaid can't revoke it)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
   ics list [--from today] [--to +7d] [--no-feeds]
   ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
@@ -555,7 +556,7 @@ async function plaidCommand(cfg, sub, rest, flags) {
         const store = readStore();
         const uid = userId(store);
         writeStore(store);
-        const lt = await client.linkToken({ userId: uid, countryCodes: countries });
+        const lt = await client.linkToken({ userId: uid, countryCodes: countries, daysRequested: daysRequested(s) });
         const link = createLinkServer({
           linkToken: lt.link_token, envName: creds.env,
           onSuccess: (publicToken, { institutionName }) => completeLink(cfg, client, publicToken, { countryCodes: countries, hintName: institutionName }),
@@ -578,7 +579,7 @@ async function plaidCommand(cfg, sub, rest, flags) {
             rows.push({
               institution: it.institution,
               accounts: (r.accounts || []).map((a) => ({
-                name: a.official_name || a.name, mask: safeMask(a.mask) || null, type: a.type, subtype: a.subtype,
+                name: maskDigits(a.official_name || a.name), mask: safeMask(a.mask) || null, type: a.type, subtype: a.subtype,
                 balances: { current: a.balances?.current ?? null, available: a.balances?.available ?? null, currency: a.balances?.iso_currency_code || a.balances?.unofficial_currency_code || null },
               })),
             });
@@ -596,16 +597,27 @@ async function plaidCommand(cfg, sub, rest, flags) {
       }
       case 'unlink': {
         const ref = rest.join(' ');
-        if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed]');
+        if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
         const hits = findItems(readStore(), ref);
         if (!hits.length) throw new Error(`No linked institution matches "${ref}". See \`sec plaid status\`.`);
         if (hits.length > 1) throw new Error(`"${ref}" matches ${hits.length} links (${hits.map((h) => h.institution).join(', ')}). Use the exact name.`);
         const it = hits[0];
-        if (!flags.confirmed) throw new Exit(4, `This revokes the secretary's access to ${it.institution} at Plaid and forgets it on this computer (expense notes stay). Get the user's yes, then re-run with --confirmed.`);
-        let revoked = false; let warning;
-        if ((it.env || 'sandbox') === creds.env && creds.clientId && creds.secret) {
-          try { await clientFor(cfg).remove(it.access_token); revoked = true; } catch (e) { warning = `Plaid did not confirm the removal (${hide(e).message}); remove it at dashboard.plaid.com if needed.`; }
-        } else warning = 'Not revoked at Plaid (no keys for its environment here); remove it at dashboard.plaid.com.';
+        const forget = !!flags.forget;
+        if (!flags.confirmed) {
+          throw new Exit(4, forget
+            ? `--forget deletes this computer's only access token for ${it.institution} even if Plaid can't revoke it (it then stays connected at Plaid until removed at dashboard.plaid.com). Get the user's yes, then re-run with --confirmed.`
+            : `This revokes the secretary's access to ${it.institution} at Plaid and forgets it on this computer (expense notes stay). Get the user's yes, then re-run with --confirmed.`);
+        }
+        let revoked = false; let problem = null;
+        if ((it.env || 'sandbox') !== creds.env) problem = `${it.institution} was linked in plaid_env "${it.env}", but this computer is set to "${creds.env}"; switch plaid_env (and its keys) to revoke it`;
+        else if (!creds.clientId || !creds.secret) problem = 'no Plaid keys are set here (`sec plaid key set`)';
+        else {
+          try { await clientFor(cfg).remove(it.access_token); revoked = true; } catch (e) { problem = `Plaid did not confirm the removal (${hide(e).message})`; }
+        }
+        // The access token is the only way to revoke the link, so it is kept unless revoking worked
+        // or the user explicitly chose to forget it anyway.
+        if (!revoked && !forget) throw new Error(`Not unlinked: ${problem}. The bank stays linked and its token is kept. Fix that and retry, or re-run with --forget --confirmed to drop it from this computer only (then remove it at dashboard.plaid.com).`);
+        const warning = revoked ? undefined : `Forgotten on this computer only: ${problem}. Remove the connection at dashboard.plaid.com.`;
         const fresh = readStore();
         fresh.items = fresh.items.filter((i) => i.item_id !== it.item_id);
         writeStore(fresh);
