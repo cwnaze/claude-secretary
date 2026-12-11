@@ -231,6 +231,12 @@ test('study sync and reschedule: moved blocks are picked up by UID; missed ones 
   const first = booked.json.sessions[booked.json.sessions.length - 1];
   const upd = run('ics', 'update', first.calendar_uid, '--start', `${day(5)}T07:00`, '--duration', String(first.minutes));
   assert.equal(upd.code, 0, upd.err);
+  // remote-ics: plan --book recorded the UIDs; `booked` refuses, even with --force
+  for (const extra of [[], ['--force']]) {
+    const b = run('study', 'booked', first.id, '--uid', 'other', ...extra);
+    assert.equal(b.code, 1); assert.match(b.err, /calendar_backend: connector/);
+  }
+  assert.equal(run('find', '--type', 'study-plan').json[0].sessions.find((x) => x.id === first.id).calendar_uid, first.calendar_uid);
   const sync = run('study', 'sync').json;
   assert.deepEqual(sync.moved.map((m) => [m.id, m.to]), [[first.id, `${day(5)}T07:00`]]);
   const plan = run('find', '--type', 'study-plan').json[0];
@@ -500,6 +506,13 @@ test('connector backend: plan --book lists events to create; booked records IDs;
   const e1 = r.json.events[1];
   assert.equal(run('study', 'booked', e1.session_id, '--uid', 'gcal-456').code, 0);
   assert.equal(run('study', 'booked', 'No such plan', e1.session_id, '--uid', 'x').code, 1);
+  // an ID already recorded is never replaced by a stray call
+  const again = run('study', 'booked', e0.session_id, '--uid', 'gcal-999');
+  assert.equal(again.code, 1); assert.match(again.err, /already linked to event "gcal-123"/);
+  assert.equal(run('study', 'booked', e0.session_id, '--uid', 'gcal-123').json.unchanged, true, 'same ID: no-op');
+  assert.equal(run('study', 'booked', e0.session_id, '--uid', 'gcal-999', '--force').code, 0);
+  assert.equal(run('find', '--type', 'study-plan').json[0].sessions.find((x) => x.id === e0.session_id).calendar_uid, 'gcal-999');
+  assert.equal(run('study', 'booked', e0.session_id, '--uid', 'gcal-123', '--force').code, 0);
   const after = run('find', '--type', 'study-plan').json[0].sessions;
   assert.equal(after.find((x) => x.id === e0.session_id).calendar_uid, 'gcal-123');
   assert.equal(after.find((x) => x.id === e1.session_id).calendar_uid, 'gcal-456');
@@ -525,4 +538,15 @@ test('connector backend: plan --book lists events to create; booked records IDs;
   fs.writeFileSync(file, setNoteFields(fs.readFileSync(file, 'utf8'), { sessions: [...cur, { ...sessions.at(-1), id: 'old2', calendar_uid: 'gcal-old2' }] }));
   assert.equal(run('study', 'reschedule', '--confirmed').code, 3);
   assert.equal(run('find', '--type', 'study-plan').json[0].sessions.find((x) => x.id === 'old2').start, `${day(-1)}T19:00`);
+});
+
+test('schedule: a global sec counts only when it is this package', async () => {
+  const { isOurSec } = await import('../skills/secretary/scripts/lib/schedule.mjs');
+  assert.equal(isOurSec(SEC), true, 'the package\'s own sec.mjs');
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-other-'));
+  fs.mkdirSync(path.join(other, 'a', 'b', 'c'), { recursive: true });
+  fs.writeFileSync(path.join(other, 'package.json'), JSON.stringify({ name: 'some-other-sec' }));
+  fs.writeFileSync(path.join(other, 'a', 'b', 'c', 'sec.mjs'), '');
+  assert.equal(isOurSec(path.join(other, 'a', 'b', 'c', 'sec.mjs')), false);
+  assert.equal(isOurSec('/usr/local/bin/sec'), false, 'an unrelated `sec` binary');
 });

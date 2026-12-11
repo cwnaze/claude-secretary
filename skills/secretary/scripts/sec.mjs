@@ -74,7 +74,8 @@ Study (only with study_support: on)
                                  Propose study blocks before the exam (dry run); --book writes them (gated).
                                  With engram installed, each block gets its engram session link.
                                  With calendar_backend connector, --book writes the plan and lists events to create
-  study booked [<plan>] <session-id> --uid <event-id>   Record the connector event ID of a booked session
+  study booked [<plan>] <session-id> --uid <event-id> [--force]   Record the connector event ID of a booked session
+                                 (connector backend only; --force replaces a different ID already recorded)
   study engram status             Optional engram app: detected?, live numbers, plans and practice exams
   study engram link <assessment> [--engram-plan ID] [--dry-run] [--confirmed] [--publish]
                                  Add engram session links to an existing plan's events and note (gated)
@@ -815,6 +816,9 @@ async function studyCommand(cfg, sub, rest, flags) {
       const uid = flags.uid && flags.uid !== true ? String(flags.uid).trim() : '';
       if (!id || !uid) throw new Error('Usage: study booked [<plan>] <session-id> --uid <event-id>');
       if (/[\r\n]/.test(uid) || uid.length > 512) throw new Error('--uid must be one line of text');
+      // Only the connector backend books without a UID; on remote-ics the plan's UIDs are the
+      // secretary's own events, and replacing one would detach the session (sync then cancels it).
+      if (s.calendar_backend !== 'connector') throw new Error('study booked is for calendar_backend: connector. With remote-ics, `sec study plan --book` already records each event UID.');
       let hit = null;
       if (planRef) {
         const key = (v) => String(v || '').replace(/^\[\[|\]\]$/g, '').replace(/\.md$/, '').split('/').pop().toLowerCase();
@@ -825,6 +829,9 @@ async function studyCommand(cfg, sub, rest, flags) {
         if (index >= 0) hit = { plan, sessions, index };
       } else hit = findSession(cfg, id);
       if (!hit) throw new Error(`No study session with id "${id}". See \`sec study sessions\`.`);
+      const prev = String(hit.sessions[hit.index].calendar_uid || '');
+      if (prev && prev !== uid && !flags.force) throw new Error(`Session "${id}" is already linked to event "${prev}". Re-run with --force only if the user confirms it should point at "${uid}" instead.`);
+      if (prev === uid) { out({ updated: null, id, calendar_uid: uid, unchanged: true }); return; }
       const sessions = hit.sessions.map((x, i) => (i === hit.index ? { ...x, calendar_uid: uid } : x));
       setFields(cfg, hit.plan.path, { sessions });
       logAction(cfg, { action: 'calendar_add', target: `${hit.plan.title} · ${sessions[hit.index].title}`, summary: `${sessions[hit.index].start} (study plan, connector)` });

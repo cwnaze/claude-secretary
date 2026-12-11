@@ -108,7 +108,12 @@ Changing settings needs the user's yes.
   It never moves a session past the exam; what doesn't fit is reported and
   marked missed. On the connector backend it returns `calendar_updates`
   (`calendar_uid`, `title`, new `start`/`end`): move each event with the
-  connector; the plan notes already have the new times.
+  connector; the plan notes already have the new times. `sec study sync`
+  can't see connector events, so a move that fails isn't detected: tell the
+  user which sessions didn't move.
+- **`booked`** only works on the connector backend and never replaces an
+  event ID already recorded; `--force` only after the user confirms the
+  session should point at a different event.
 
 ## engram (optional)
 

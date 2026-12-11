@@ -84,7 +84,23 @@ export function findSec() {
   if (!p || !path.isAbsolute(p)) return null;
   let real = p;
   try { real = fs.realpathSync(p); } catch { return null; }
-  return /[\\/]\.claude[\\/]plugins[\\/]/.test(real) || /[\\/]plugins[\\/]cache[\\/]/.test(real) ? null : p;
+  if (/[\\/]\.claude[\\/]plugins[\\/]/.test(real) || /[\\/]plugins[\\/]cache[\\/]/.test(real)) return null;
+  return isOurSec(real) ? p : null;
+}
+
+// True when `file` (a resolved path) is this package's sec.mjs: a claude-secretary
+// package.json sits a few folders up (node_modules/claude-secretary/skills/secretary/scripts/).
+export function isOurSec(file) {
+  if (path.basename(file) !== 'sec.mjs') return false;
+  let dir = path.dirname(file);
+  for (let i = 0; i < 4; i++) {
+    dir = path.dirname(dir);
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      if (pkg && pkg.name === 'claude-secretary') return true;
+    } catch { /* keep looking */ }
+  }
+  return false;
 }
 
 // What a job runs: the study scan through a global `sec` when there is one, else claude -p.

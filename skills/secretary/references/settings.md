@@ -212,7 +212,7 @@ School calendars come in through `calendar_feeds`: any LMS that exports an iCale
 
 The daily study job runs `claude -p "/secretary:study scan scheduled"` (only `Bash(sec *)`),
 or `sec study scan` directly when the npm package's `sec` is installed globally (outside the
-plugin cache). Its log is `~/.cache/claude-secretary/study-scan.log`.
+plugin cache, and verified to be claude-secretary's own `sec.mjs`). Its log is `~/.cache/claude-secretary/study-scan.log`.
 
 With `time_tracking` on, `sec study sync` (and every scan) reads the time log: a study block
 with a finished Start/Finish becomes `done` (with `actual_min`), and a past block with no Start
