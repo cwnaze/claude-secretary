@@ -1072,3 +1072,47 @@ test('dashboard timelog: Start/Finish for a block on today\'s calendar, same-sit
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/home`)).json()).timelog.enabled, false);
   } finally { server.close(); }
 });
+
+test('time: Finish pairs by UID after a rename, and backslashes round-trip (#40 review)', async () => {
+  const { home, run } = sandbox();
+  const cal = path.join(home, 'cal.ics');
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${cal}`, '--set', 'time_min_samples=2').code, 0);
+  assert.equal(run('init', '--non-interactive', '--set', 'time_min_samples=21').code, 1, 'capped at the 20-session window');
+  const ics = (title) => fs.writeFileSync(cal, ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:ren-1', 'DTSTART;TZID=America/New_York:20261110T140000', 'DTEND;TZID=America/New_York:20261110T150000', `SUMMARY:${title}`, 'END:VEVENT',
+    'END:VCALENDAR', ''].join('\r\n'));
+  ics('Essay draft');
+  let now = zonedToUtc(2026, 11, 10, 14, 5, 0, NY);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => withHome(home, loadConfig), clock: () => now });
+  const port = await listen(server, 0);
+  const post = (body) => fetch(`http://127.0.0.1:${port}/api/timelog`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify(body) });
+  const ev = { uid: 'ren-1', start: '2026-11-10T14:00' };
+  try {
+    assert.equal((await post({ action: 'start', ...ev })).status, 200);
+    ics('Essay draft (renamed)');
+    assert.equal((await post({ action: 'start', ...ev })).status, 409, 'still running under its new title');
+    now = zonedToUtc(2026, 11, 10, 14, 50, 0, NY);
+    const fin = await post({ action: 'finish', ...ev });
+    assert.equal(fin.status, 200, 'a renamed event still finishes');
+    assert.equal((await fin.json()).timelog.done[0].actual_min, 45);
+  } finally { server.close(); }
+
+  // A title with backslashes and pipes is stored reversibly and pairs.
+  const title = 'Notes C:\\work\\x | part\\|2';
+  assert.equal(run('time', 'start', title, '--planned', '30', '--at', '-2h').code, 0);
+  const fin = run('time', 'finish', title, '--at', '-1h');
+  assert.equal(fin.code, 0, fin.err);
+  assert.equal(fin.json.summary, title);
+  assert.ok(run('time', 'status').json.today.some((d) => d.summary === title && d.actual_min === 60));
+});
+
+test('time: ratio estimates need time_min_samples planned sessions', () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'time_min_samples=2', '--set', 'calendar_backend=connector').code, 0);
+  run('time', 'start', 'Reading 1', '--planned', '30', '--at', '-5h'); run('time', 'finish', '--at', '-4h');
+  run('time', 'start', 'Reading 2', '--at', '-3h'); run('time', 'finish', '--at', '-150m');
+  const est = run('time', 'estimate', 'Reading 3', '--duration', '30').json;
+  assert.equal(est.enough_data, true);
+  assert.equal(est.basis, 'median', 'one planned session is not enough for a ratio');
+  assert.equal(est.suggested_min, 45);
+});

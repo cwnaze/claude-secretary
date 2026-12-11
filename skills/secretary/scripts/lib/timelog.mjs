@@ -16,7 +16,7 @@ export const GROUP_BY = ['summary', 'prefix', 'code', 'tag'];
 export const STALE_MS = 16 * 3600000; // an open start older than this was forgotten, not still running
 export const EARLY_START_MS = 15 * 60000; // Start shows up to 15 minutes before a block
 const MAX_TEXT = 200;
-const RECENT = 20; // estimates use each kind's most recent sessions
+export const RECENT = 20; // estimates use each kind's most recent sessions
 const ROUND = 5;
 const LOCAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
@@ -26,8 +26,20 @@ export class TimeError extends Error {
 
 const HEADER = '| When | Action | Task | Kind | Block | Planned min | Event |\n|---|---|---|---|---|---|---|\n';
 const clean = (v) => String(v ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
-const esc = (v) => clean(v).replace(/\\/g, '/').replace(/\|/g, '\\|');
-const cells = (line) => line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+// Table cells escape `\` as `\\` and `|` as `\|`, so any title round-trips exactly.
+const esc = (v) => clean(v).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+function cells(line) {
+  const s = line.trim().replace(/^\|/, '');
+  const out = []; let cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && (s[i + 1] === '\\' || s[i + 1] === '|')) { cur += s[++i]; continue; }
+    if (c === '|') { out.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
 
 // ---------- grouping ----------
 
@@ -112,7 +124,9 @@ function dayNote(cfg, date) {
 function openMatching(cfg, { uid, summary, block } = {}, now = Date.now()) {
   const tz = cfg.settings.timezone;
   return sessions(cfg).open
-    .filter((o) => (!uid || o.uid === uid) && (!block || o.block === block) && (!summary || clean(o.summary).toLowerCase() === clean(summary).toLowerCase()))
+    // An event with a UID is matched by UID (+ block) alone, so renaming it mid-block still pairs;
+    // the title only identifies tasks that have no UID.
+    .filter((o) => (uid ? o.uid === uid : !summary || clean(o.summary).toLowerCase() === clean(summary).toLowerCase()) && (!block || o.block === block))
     .map((o) => ({ ...o, stale: now - parseWhen(o.start, tz) > STALE_MS }))
     .sort((a, b) => b.start.localeCompare(a.start));
 }
@@ -166,7 +180,7 @@ export function timeStats(cfg, { days = 0, now = Date.now() } = {}) {
     const planned = xs.filter((x) => x.planned_min);
     const ratio = median(planned.map((x) => x.actual_min / x.planned_min));
     return {
-      kind, sessions: all.length, used: xs.length,
+      kind, sessions: all.length, used: xs.length, planned_sessions: planned.length,
       median_actual_min: median(xs.map((x) => x.actual_min)),
       median_planned_min: median(planned.map((x) => x.planned_min)),
       ratio: ratio === null ? null : Math.round(ratio * 100) / 100,
@@ -191,7 +205,7 @@ export function timeEstimate(cfg, summary, { duration = null, stats = null } = {
   if (!st.time_tracking) return { ...base, enough_data: false, suggested_min: fallback, basis: 'default', note: 'Time tracking is off.' };
   if (!k || k.used < min) return { ...base, enough_data: false, suggested_min: fallback, basis: 'default', note: `Fewer than ${min} finished "${kind}" sessions; use the planned length.` };
   const out = { ...base, enough_data: true, median_actual_min: k.median_actual_min, median_planned_min: k.median_planned_min, ratio: k.ratio };
-  if (planned && k.ratio) return { ...out, suggested_min: round(planned * k.ratio), basis: 'ratio', note: `"${kind}" usually takes ${Math.round(k.ratio * 100)}% of the time planned.` };
+  if (planned && k.ratio && k.planned_sessions >= min) return { ...out, suggested_min: round(planned * k.ratio), basis: 'ratio', note: `"${kind}" usually takes ${Math.round(k.ratio * 100)}% of the time planned.` };
   return { ...out, suggested_min: round(k.median_actual_min), basis: 'median', note: `"${kind}" usually takes about ${Math.round(k.median_actual_min)} min.` };
 }
 
