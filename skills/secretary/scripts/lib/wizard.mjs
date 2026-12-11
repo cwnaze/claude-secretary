@@ -13,6 +13,7 @@ import {
 import { readNoteText, parseInlineList } from './yaml.mjs';
 import { isValidTz } from './tz.mjs';
 import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
+import { validateGradeScale } from './grades.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
 import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resend.mjs';
@@ -173,6 +174,7 @@ export function validateStudySettings(s) {
   if (!list(s.exam_patterns).length) errs.push('exam_patterns needs at least one word');
   try { new RegExp(String(s.course_pattern || '')); if (!String(s.course_pattern || '').trim()) errs.push('course_pattern is empty'); }
   catch (e) { errs.push(`course_pattern is not a valid regular expression: ${e.message}`); }
+  if (s.grade_scale !== undefined) errs.push(...validateGradeScale(s.grade_scale));
   return errs;
 }
 
@@ -390,7 +392,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       s[k] = coerce(k, v, defaults);
     }
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'calendar_apple_names']) s[k] = list(s[k]);
-    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns', 'email_inboxes', 'plaid_category_map', 'plaid_skip_categories', 'plaid_country_codes']) s[k] = list(s[k]);
+    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns', 'grade_scale', 'email_inboxes', 'plaid_category_map', 'plaid_skip_categories', 'plaid_country_codes']) s[k] = list(s[k]);
     s.plaid_country_codes = s.plaid_country_codes.map((c) => c.toUpperCase());
     for (const k of Object.keys(s)) if (isInboxKey(k) && parseInboxKey(k).field === 'addresses') s[k] = list(s[k]);
     for (const k of ['briefing_morning', 'briefing_evening']) if (String(s[k]).trim() === 'off') s[k] = '';

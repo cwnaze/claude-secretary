@@ -65,7 +65,7 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 | `/secretary:followups` | To-dos, promises you made, things you're waiting on, nudges, weekly review |
 | `/secretary:contacts` | Person notes, birthdays, last contact, keep-in-touch reminders; people you email with are added automatically (`contacts_from_email`) |
 | `/secretary:expenses` | Receipts, reimbursements, invoices/bills, monthly budget; optional bank sync through Plaid |
-| `/secretary:study` | For students (`study_support: on`): exams and assignments from the calendar and school feeds, study plans booked before each exam, rescheduling missed sessions, Study tab |
+| `/secretary:study` | For students (`study_support: on`): exams and assignments from the calendar and school feeds, study plans booked before each exam, rescheduling missed sessions, grades and a what-if calculator, Study tab |
 
 You don't have to type the commands: "brief me", "when am I free Thursday?" or
 "triage my inbox" load the right skill on their own.

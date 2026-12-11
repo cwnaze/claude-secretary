@@ -84,6 +84,8 @@ export function defaultSettings() {
     exam_patterns: ['exam', 'midterm', 'final', 'quiz', 'test'],
     course_pattern: DEFAULT_COURSE_PATTERN,
     engram_home: '',
+    // Letter grades: "LETTER=MIN %", highest first. A course note's own grade_scale overrides it.
+    grade_scale: ['A=93', 'A-=90', 'B+=87', 'B=83', 'B-=80', 'C+=77', 'C=73', 'C-=70', 'D+=67', 'D=63', 'D-=60', 'F=0'],
   };
 }
 
@@ -290,6 +292,8 @@ At most \`study_max_sessions_per_day\` blocks a day across all courses, inside
 \`study_days\` (blank means work_days). \`exam_patterns\` are the words that mark an event as an
 exam or quiz; \`course_pattern\` is the regular expression for course codes in event titles.
 \`engram_home\` (optional): the engram study app, auto-detected when blank, \`off\` to ignore it.
+\`grade_scale\` maps letters to minimum percentages (\`A=93\`, \`B+=87\`…); a course note can set its
+own. Category weights, scores and the what-if calculator live on the course and exam notes.
 
 Never put passwords, API keys or account numbers in this note.
 `;

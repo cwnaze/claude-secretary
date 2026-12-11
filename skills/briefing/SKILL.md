@@ -59,7 +59,9 @@ neither, pick by local time: before 15:00 morning, otherwise evening.
      countdown and whether they have a plan, assignments due, and one question per
      exam in `needs_units` ("Which units does CS101 Midterm cover?"). In the
      evening recap, list sessions that were missed and offer `sec study
-     reschedule` (see the study skill); don't run it unasked.
+     reschedule` (see the study skill); don't run it unasked. For each
+     `grade_alerts` entry, one line: current grade and what the goal needs on the
+     remaining work (or that it's out of reach).
 2. **Analyse** — don't just list:
    - Conflicts and double-bookings; back-to-backs with no buffer; events past
      `hard_stop`; meetings that need prep (see the meetings skill).

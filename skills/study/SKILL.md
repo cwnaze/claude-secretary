@@ -39,6 +39,9 @@ Notes (schemas in `${CLAUDE_SKILL_DIR}/../secretary/references/vault.md`):
 | `sec study done <id>` / `sec study missed <id>` | Marks a session (id from `sessions`, or its calendar UID) |
 | `sec study sync` | Copies study events moved or deleted in the calendar back into the plan (by UID) |
 | `sec study reschedule [--dry-run]` | Moves missed sessions into free time before their exam (gated) |
+| `sec study grade "<exam>" 41/50` | Records a score on the assessment note (in place). `sec study grade <course> "<item>" 18/20` creates a note for work that has none (homework, labs). `--category`, `--weight`, `--extra-credit` |
+| `sec study grades [<course>]` | Current %, letter, counted vs remaining weight, and what the next letter needs |
+| `sec study whatif <course> [--target B+\|85]` | Score needed on every remaining item for a target (every letter without `--target`) |
 
 ## Detecting exams
 
@@ -113,6 +116,30 @@ When it is:
 the feeds (all-day or zero-length), due within two weeks or overdue. They are
 read-only; no notes are created unless the user asks to track one (then a
 follow-up with `due`).
+
+## Grades
+
+When the user mentions a score ("got 41/50 on the midterm"), record it with
+`sec study grade`; no permission needed (it only edits the vault). A bare number
+keeps the note's `max`. Then give the new standing in one line.
+
+Weights come from the course note's `grading` (category → %). If it's missing,
+ask for the syllabus breakdown and write it with `sec note set "<course note>"`
+once the user confirms; never invent weights. Also ask how many items a category
+has when future work isn't on record yet (`grading_counts`). Schema and math:
+`${CLAUDE_SKILL_DIR}/../secretary/references/vault.md` (Study notes).
+
+For "what do I need on the final?" run `sec study whatif <course> --target <letter>`
+and say plainly: the score needed on each remaining item, whether it's reachable
+(`needed` over 100 means only with extra credit), and every entry in
+`unknown_weight` and `assumptions` (scores it couldn't weigh, categories assumed
+complete). Don't round in the user's favour. Letter cutoffs are `grade_scale`
+(setting, or the course note's own); `letter: null` with `below_scale: true`
+means under the scale's lowest letter. When an `unknown_weight` reason says
+"could be X or Y", ask which and set the note's `category`.
+
+The briefing's `study.grade_alerts` lists courses whose `grade_goal` is out of
+reach or needs better than the current average; mention them once, kindly.
 
 ## Dashboard
 
