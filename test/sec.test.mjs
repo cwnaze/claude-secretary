@@ -372,6 +372,8 @@ test('guard: classifies gated sec commands inside Bash command lines', () => {
     ['sec study reschedule', [[C, false]]],
     ['sec study reschedule --confirmed', [[C, true]]],
     ['node skills/secretary/scripts/sec.mjs study reschedule --confirmed', [[C, true]]],
+    ['sec study engram link "CS101 Midterm"', [[C, false]]],
+    ['sec study engram link "CS101 Midterm" --engram-plan p1 --confirmed --publish', [[C, true]]],
     // negatives: reads, previews, help, mentions in text, other programs
     ['sec study plan "CS101 Midterm" --units "U1, U2"', []],
     ['sec study reschedule --dry-run', []],
@@ -382,6 +384,9 @@ test('guard: classifies gated sec commands inside Bash command lines', () => {
     ['sec study sessions --from today', []],
     ['sec study done cs101-s1', []],
     ['sec study booked "CS101 Midterm study plan" cs101-s1 --uid abc', []],
+    ['sec study engram link "CS101 Midterm" --dry-run', []],
+    ['sec study engram status', []],
+    ['sec study engram link X --help', []],
     ['git commit -m "sec study plan X --book"', []],
     ['sec email list', []],
     ['sec email read abc --html', []],
