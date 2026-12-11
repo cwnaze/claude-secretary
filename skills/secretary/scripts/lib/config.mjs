@@ -291,6 +291,7 @@ At most \`study_max_sessions_per_day\` blocks a day across all courses, inside
 \`study_preferred_times\` (e.g. \`19:00-22:00\`; otherwise work_start to hard_stop) on
 \`study_days\` (blank means work_days). \`exam_patterns\` are the words that mark an event as an
 exam or quiz; \`course_pattern\` is the regular expression for course codes in event titles.
+\`engram_home\` (optional): the engram study app, auto-detected when blank, \`off\` to ignore it.
 \`grade_scale\` maps letters to minimum percentages (\`A=93\`, \`B+=87\`…); a course note can set its
 own. Category weights, scores and the what-if calculator live on the course and exam notes.
 

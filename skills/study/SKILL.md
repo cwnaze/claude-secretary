@@ -92,6 +92,24 @@ Changing settings needs the user's yes.
   It never moves a session past the exam; what doesn't fit is reported and
   marked missed.
 
+## engram (optional)
+
+Only if the user has the separate engram app installed (`sec study engram
+status` says `detected: true`); most won't, so never mention it otherwise.
+When it is:
+
+- `sec study plan "<exam>" … --book` finds the engram plan for the exam (same
+  course, exam title or date; or `--engram-plan <id>`) and puts each session's
+  deep link in the event description ("Open in engram: …") and the plan note.
+- A plan booked before engram had one: `sec study engram link "<exam>"`
+  (`--dry-run` first; calendar edits follow the `manage_calendar` protocol; with
+  the connector backend only the note gets the links).
+- `sec study status` then carries `engram` (reviews due), and each exam's
+  `engram` has review accuracy and practice-exam scores (fractions 0–1). Mention
+  reviews due in the brief and point the user at the session link to start.
+- Content hand-off is optional: if the user has a `/study-plan` skill, offer it
+  for lessons and practice exams; never install or run engram yourself.
+
 ## Assignments
 
 `sec study status` lists `assignments`: deadlines on course-coded events from

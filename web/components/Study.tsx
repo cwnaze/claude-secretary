@@ -6,7 +6,7 @@ import { Message } from './Message';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { addDays, clockAmPm, minutesOf, relativeDay, shortDate } from '@/lib/time';
-import type { Assignment, Course, Exam, Grade, Meeting, Needed, Plan, Session, StudyData, WeekItem, Workload } from '@/lib/study';
+import type { Assignment, Course, EngramExam, Exam, Grade, Meeting, Needed, Plan, Practice, Session, StudyData, WeekItem, Workload } from '@/lib/study';
 import s from './Study.module.css';
 
 type On = Extract<StudyData, { enabled: true }>;
@@ -20,6 +20,22 @@ const hours = (min: number) => (min >= 60 ? `${Math.round((min / 60) * 10) / 10}
 const when = (local: string, today: string) => (local.length > 10 ? `${relativeDay(local.slice(0, 10), today)} ${clockAmPm(minutesOf(local))}` : relativeDay(local, today));
 // "CS101 Midterm" → "Midterm". Plain string ops: course codes come from the vault and may hold regex characters.
 const stripCode = (title: string, code: string) => (title.startsWith(code) ? title.slice(code.length).trimStart() || title : title);
+// engram links come from the local engram app (the server only passes loopback http URLs); check anyway.
+const safe = (u?: string) => (u && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(u) ? u : undefined);
+const percent = (f: number) => `${Math.round(f * 100)}%`;
+// "Practice exam best 85% (last 75%) · review accuracy 80%"
+function engramLine(e: EngramExam) {
+  const tried = e.practice.filter((p: Practice) => p.attempts > 0);
+  const parts: string[] = [];
+  if (tried.length) {
+    const best = Math.max(...tried.map((p) => p.best ?? 0));
+    const last = tried.find((p) => typeof p.last === 'number')?.last;
+    parts.push(`Practice exam best ${percent(best)}${typeof last === 'number' && last !== best ? ` (last ${percent(last)})` : ''}`);
+  } else if (e.practice.length) parts.push('Practice exam not taken yet');
+  if (typeof e.accuracy === 'number') parts.push(`review accuracy ${percent(e.accuracy)}`);
+  if (typeof e.reviews_due === 'number' && e.reviews_due > 0) parts.push(`${e.reviews_due} reviews due`);
+  return parts.join(' · ');
+}
 const inDays =(n: number) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
 
 // Each course keeps one of six palette slots, by the order the courses first appear.
@@ -60,6 +76,7 @@ function NextUp({ d }: { d: On }) {
       <p className={s.nextTitle}>{PHASE[n.phase] ?? n.phase}{n.title.includes(' · ') ? ` · ${n.title.split(' · ').slice(1).join(' · ')}` : ''}</p>
       <p className={s.sub}>{n.plan.replace(/ study plan$/, '')}</p>
       <div className={s.actions}>
+        {safe(n.url) && <a className={s.button} href={safe(n.url)} target="_blank" rel="noreferrer">Start in engram</a>}
         <a className={s.button} href={obsidian(d.vault, n.plan_path)}>Open plan</a>
         <Cmd label="Mark done" cmd={`sec study done ${n.id}`} />
       </div>
@@ -87,6 +104,13 @@ function ExamCard({ e, d, color }: { e: Exam; d: On; color: number }) {
       ) : (
         <p className={s.sub}>{e.kind === 'quiz' ? 'Quiz' : e.days > d.lead_days ? `Plan starts ${d.lead_days} days before` : 'No plan yet'}</p>
       )}
+      {e.engram && engramLine(e.engram) && (
+        <p className={s.sub}>
+          {engramLine(e.engram)}
+          {safe(e.engram.practice.find((x) => x.url)?.url) && <> · <a href={safe(e.engram.practice.find((x) => x.url)?.url)} target="_blank" rel="noreferrer">{e.engram.practice.some((x) => x.attempts) ? 'Results' : 'Take it'}</a></>}
+        </p>
+      )}
+      {e.engram && safe(e.engram.url) && !engramLine(e.engram) && <p className={s.sub}><a href={safe(e.engram.url)} target="_blank" rel="noreferrer">Lessons in engram</a></p>}
       {e.units.length > 0 && <p className={s.sub}>Units: {e.units.join(', ')}</p>}
       {(e.format || e.materials) && <p className={s.sub}>{[e.format, e.materials].filter(Boolean).join(' · ')}</p>}
     </li>
@@ -133,7 +157,7 @@ function PlanRow({ p, d }: { p: Plan; d: On }) {
           <li key={x.id} data-status={x.status} title={`${STATUS[x.status] ?? x.status}: ${x.title}`}>
             <span className={s.dot} aria-hidden="true" />
             <span className={s.tlWhen}>{x.start ? when(x.start, d.today) : ''}</span>
-            <span className={s.tlWhat}>{x.title || PHASE[x.phase]}</span>
+            <span className={s.tlWhat}>{safe(x.url) ? <a href={safe(x.url)} target="_blank" rel="noreferrer">{x.title || PHASE[x.phase]}</a> : (x.title || PHASE[x.phase])}</span>
             <span className={s.tlStatus}>{STATUS[x.status] ?? x.status}</span>
           </li>
         ))}
@@ -156,6 +180,7 @@ function Courses({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
             {c.meetings.length > 0 && <span className={s.sub}>Class: {c.meetings.map(meet).join('; ')}</span>}
             {c.office_hours.length > 0 && <span className={s.sub}>Office hours: {c.office_hours.map(meet).join('; ')}</span>}
             {c.vault_hub && <span className={s.sub}><a href={obsidian(d.vault, unlink(c.vault_hub))}>Course notes</a></span>}
+            {c.engram && typeof c.engram.reviews_due === 'number' && c.engram.reviews_due > 0 && <span className={s.sub}>{c.engram.reviews_due} reviews due in engram</span>}
           </div>
           <span className={s.sub}>{c.next_assessment ? `${stripCode(c.next_assessment.title, c.code)} ${inDays(c.next_assessment.days)}` : ''}</span>
         </li>
@@ -304,8 +329,11 @@ function StudyPage({ d }: { d: On }) {
 
           {d.engram && typeof d.engram.reviews_due === 'number' && (
             <section aria-labelledby="reviews-h">
-              <h2 id="reviews-h" className={s.h2}>Reviews</h2>
-              <p>{d.engram.reviews_due} due today</p>
+              <h2 id="reviews-h" className={s.h2}>Reviews <small>engram</small></h2>
+              {d.engram.reviews_due === 0
+                ? <p className={s.empty}>No cards due. Nice.</p>
+                : <p>{d.engram.reviews_due} {d.engram.reviews_due === 1 ? 'card' : 'cards'} due{d.engram.live === 'db' ? ' (engram is closed; open it to review)' : ''}</p>}
+              {safe(d.engram.review_url) && d.engram.reviews_due > 0 && <div className={s.actions}><a className={s.button} href={safe(d.engram.review_url)} target="_blank" rel="noreferrer">Review now</a></div>}
             </section>
           )}
           {d.warnings.length > 0 && <p className={s.sub}>Calendar: {d.warnings.join(' · ')}</p>}

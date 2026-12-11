@@ -14,6 +14,7 @@ import { parseWhen, todayIn, addDays, daysBetween, formatLocal, partsInTz, zoned
 import { fmtEvents } from './views.mjs';
 import { deadlineOf } from './dashboard.mjs';
 import { gradesSummary, gradeAlerts } from './grades.mjs';
+import { attachEngram } from './engram.mjs';
 
 export const PHASES = ['learn', 'reps', 'exam', 'debrief'];
 export const PHASE_LABEL = { learn: 'Learn', reps: 'Review', exam: 'Practice exam', debrief: 'Debrief' };
@@ -691,7 +692,7 @@ export async function studyData(cfg, { now = Date.now() } = {}) {
     return { ...c, next_assessment: nextA ? { title: nextA.title, date: nextA.date, days: nextA.days } : undefined };
   });
 
-  return {
+  const res = {
     enabled: true, today, now: nowLocal, timezone: tz, vault: path.basename(cfg.vault), root: cfg.root,
     school: s.school || '', term_name: s.term_name || '', term_start: s.term_start || '', term_end: s.term_end || '',
     lead_days: lead, max_per_day: Number(s.study_max_sessions_per_day) || 2,
@@ -707,16 +708,19 @@ export async function studyData(cfg, { now = Date.now() } = {}) {
     courses: courseRows,
     workload: [...workload.values()].sort((a, b) => a.course.localeCompare(b.course)),
     grades: gradesSummary(cfg),
-    engram: null, // optional integration, not built yet; the UI hides reviews and scores when null
     warnings: cal.warnings,
   };
+  // Optional engram links and numbers (lib/engram.mjs); absent when engram isn't installed.
+  try { await attachEngram(cfg, res, { now }); } catch { /* never break the overview */ }
+  return res;
 }
 
 // The compact `study` block for `sec briefing-data`.
 export function briefingBlock(d) {
   if (!d.enabled) return undefined;
   return {
-    sessions_today: d.sessions_today.map((x) => ({ title: `${x.plan.replace(/ study plan$/, '')} · ${x.title}`, start: x.start.slice(11), minutes: x.minutes, status: x.status })),
+    sessions_today: d.sessions_today.map((x) => ({ title: `${x.plan.replace(/ study plan$/, '')} · ${x.title}`, start: x.start.slice(11), minutes: x.minutes, status: x.status, url: x.url })),
+    reviews_due: d.engram && typeof d.engram.reviews_due === 'number' ? d.engram.reviews_due : undefined,
     exams_soon: d.exams.filter((e) => e.days <= 7).map((e) => ({ course: e.course, title: e.title, date: e.date, days: e.days, plan: e.plan ? e.plan.status : null })),
     needs_units: d.needs_units,
     assignments_due: d.assignments.filter((a) => a.due.slice(0, 10) <= addDays(d.today, 7)).map(({ course, title, due, overdue }) => ({ course, title, due, overdue })),
