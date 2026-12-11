@@ -261,5 +261,10 @@ test('briefing data and GET /api/study: study block, assignments, empty states',
     assert.equal(d.enabled, true);
     assert.equal(d.exams[0].needs_units, true);
     assert.ok(d.week.some((w) => w.kind === 'class') && d.week.some((w) => w.kind === 'exam') && d.week.some((w) => w.kind === 'deadline'));
+    assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/api/study?probe=1`)).json(), { enabled: true });
+    run('init', '--non-interactive', '--set', 'study_support=off');
+    assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/api/study?probe=1`)).json(), { enabled: false });
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/study`)).json()).enabled, false);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/study`, { method: 'POST' })).status, 405, 'read-only');
   } finally { server.close(); }
 });

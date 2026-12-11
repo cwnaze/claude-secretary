@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './config.mjs';
+import { loadConfig, studyOn } from './config.mjs';
 import { homeData, contactsData } from './dashboard.mjs';
 import { studyData } from './study.mjs';
 
@@ -73,6 +73,8 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
         if (url.pathname === '/api/study') {
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          // ?probe=1: just whether study support is on (the nav asks on every page)
+          if (url.searchParams.get('probe')) return json(res, 200, { enabled: studyOn(cfg.settings) });
           return json(res, 200, await studyData(cfg));
         }
         return json(res, 404, { error: 'not_found' });
