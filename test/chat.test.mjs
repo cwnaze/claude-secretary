@@ -99,6 +99,8 @@ async function setup(t, { set = [], limits = {}, claude = 'fake' } = {}) {
 
 const reply = (lines) => lines.filter((l) => l.type === 'delta').map((l) => l.text).join('');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Poll instead of fixed sleeps: under a loaded full-suite run, spawns and kills can land late.
+async function until(fn, ms = 3000) { const end = Date.now() + ms; for (;;) { const v = fn(); if (v) return v; if (Date.now() > end) return v; await wait(25); } }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 test('chat: claude command line keeps the session to sec and read/draft tools', () => {
@@ -287,20 +289,17 @@ test('chat: turn time cap, disconnect and reset stop the claude process', async 
   const err = r.lines.find((l) => l.type === 'error');
   assert.equal(err.error, 'timeout');
   const first = fakeLog().find((l) => l.spawn);
-  await wait(150);
-  assert.ok(!alive(first.pid), 'timed-out process killed');
+  assert.ok(await until(() => !alive(first.pid)), 'timed-out process killed');
 
   // the page goes away mid-reply
   const ctrl = new AbortController();
   const res = await fetch(`http://127.0.0.1:${port}/api/chat/message`, { method: 'POST', signal: ctrl.signal, headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify({ text: 'HANG again', session: r.lines[0].session }) });
   const reader = res.body.getReader();
   await reader.read(); // the session line
-  await wait(100);
-  const second = fakeLog().filter((l) => l.spawn).at(-1);
-  assert.ok(alive(second.pid));
+  const second = await until(() => fakeLog().filter((l) => l.spawn && l.pid !== first.pid).at(-1));
+  assert.ok(second && alive(second.pid), 'a new process serves the next message');
   ctrl.abort();
-  await wait(300);
-  assert.ok(!alive(second.pid), 'process killed on disconnect');
+  assert.ok(await until(() => !alive(second.pid)), 'process killed on disconnect');
 
   // one message at a time per conversation
   const busy = fetch(`http://127.0.0.1:${port}/api/chat/message`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify({ text: 'HANG three', session: r.lines[0].session }) });

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { Field } from '@/lib/particles';
-import { constellation, toMarks } from '@/lib/sky';
+import { handOff } from '@/lib/materialize';
 import s from './Message.module.css';
 
 // "Can't reach your vault" → "Can't reach your" + italic "vault". The serif word is the world's
@@ -28,16 +28,14 @@ export function Message({ title, children }: { title: string; children: React.Re
 
 // While a view loads: the page's panels as dim shells, and in them a dot field that drifts in and
 // assembles into the panels' lines (a label, then rows), twinkling until the data lands. The
-// shells only show after 140 ms, so a fast load never flashes. When the page arrives its stars fly
-// on to the new panels' sparkle marks. The first load of a session also forms the sparkle itself.
+// shells only show after 140 ms, so a fast load never flashes. When the page arrives these stars
+// are handed to the overlay sky, which spreads them out and streams them onto the real page's
+// elements as they materialize (lib/materialize.ts).
 export function Loading({ label, columns = '1fr 1fr' }: { label: string; columns?: string }) {
   const grid = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const g = grid.current; const c = canvas.current; if (!g || !c) return;
-    let first = false;
-    try { first = !sessionStorage.getItem('sky-seen'); sessionStorage.setItem('sky-seen', '1'); } catch { /* storage blocked */ }
-    const star = first ? constellation() : null;
     const f = new Field(c, { idleFps: 12, capacity: 700 });
     const gb = g.getBoundingClientRect();
     let at = { left: gb.left, top: gb.top };
@@ -58,10 +56,9 @@ export function Loading({ label, columns = '1fr 1fr' }: { label: string; columns
     window.addEventListener('scroll', keep, { passive: true });
     return () => {
       window.removeEventListener('scroll', keep);
-      const pts = f.snapshot(140).map(([x, y]) => [x + at.left, y + at.top] as [number, number]);
+      // Hand the stars on: the page that replaces this one is made from them.
+      handOff(f.snapshot(240).map(([x, y]) => [x + at.left, y + at.top] as [number, number]));
       f.destroy();
-      // After the page has rendered its panels: hand the stars on to their sparkle marks.
-      requestAnimationFrame(() => requestAnimationFrame(() => { toMarks(pts); star?.release(); }));
     };
   }, []);
   return (
