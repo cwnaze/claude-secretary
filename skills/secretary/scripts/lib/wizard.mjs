@@ -127,6 +127,8 @@ export function validateSettings(s) {
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
   if (!['summary', 'prefix', 'code', 'tag'].includes(String(s.time_group_by))) errs.push('time_group_by must be summary, prefix, code or tag');
   { const n = Number(s.time_min_samples); if (!Number.isInteger(n) || n < 1 || n > 20) errs.push('time_min_samples must be a whole number from 1 to 20 (estimates use the last 20 sessions of a kind)'); }
+  if (!UI_THEMES.includes(String(s.ui_theme ?? 'bronze'))) errs.push(`ui_theme must be ${UI_THEMES.join(', ')}`);
+  if (!UI_MODES.includes(String(s.ui_mode ?? 'system'))) errs.push(`ui_mode must be ${UI_MODES.join(', ')}`);
   for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) errs.push(e); }
   errs.push(...validateStudySettings(s));
   errs.push(...validatePlaidSettings(s));
@@ -151,6 +153,9 @@ export function validatePlaidCreds(sec) {
   if (sec[CRED_FIELDS.env] && !PLAID_ENVS.includes(sec[CRED_FIELDS.env])) errs.push(`plaid_env must be ${PLAID_ENVS.join(' or ')}`);
   return errs;
 }
+
+export const UI_THEMES = ['bronze', 'midnight', 'aubergine', 'deepsea'];
+export const UI_MODES = ['system', 'dark', 'light'];
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const WINDOW = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-4]):[0-5]\d$/;

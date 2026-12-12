@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
-import { Message } from './Message';
+import { Loading, Message } from './Message';
+import { FeaturesPanel, InboxKey, ScheduleRow } from './Features';
+import { BankPanel } from './Bank';
+import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
 import s from './SettingsForm.module.css';
 
-type Option = { value: string; label: string; hint?: string };
+type Option = { value: string; label: string; hint?: string; swatch?: readonly [string, string] };
 type Field =
   | { key: string; label: string; hint?: string; kind: 'text' | 'time' | 'tz' | 'list' | 'days' | 'bool'; placeholder?: string; clearable?: boolean }
   | { key: string; label: string; hint?: string; kind: 'number'; unit: string }
@@ -111,7 +114,12 @@ const VAULT: Field[] = [
   { key: 'keep_in_touch_days', label: 'Keep in touch every', hint: 'Suggested cadence when adding a person.', kind: 'number', unit: 'days' },
 ];
 
-const ALL_FIELDS = [...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...TIME, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const LOOK: Field[] = [
+  { key: 'ui_theme', label: 'Palette', hint: 'Also on the dots in the top bar.', kind: 'choice', options: THEMES.map((t) => ({ value: t.id, label: t.label.split(' and ')[0], swatch: t.swatch })) },
+  { key: 'ui_mode', label: 'Light or dark', kind: 'choice', options: MODES.map((m) => ({ value: m.id, label: m.id === 'system' ? 'System' : m.label, hint: m.id === 'system' ? 'Follows your computer’s light or dark setting.' : undefined })) },
+];
+
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...TIME, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 LABEL.calendar_feeds = 'Other calendars';
 LABEL.email_inboxes = 'Email inboxes';
@@ -209,6 +217,25 @@ export function SettingsForm() {
     return out;
   }, [notice]);
 
+  // Preview the look while choosing it; leaving without saving puts the saved one back.
+  const savedLook = view ? `${view.values.ui_theme}|${view.values.ui_mode}` : '';
+  useEffect(() => {
+    if (!view) return;
+    applyLook(lookFrom(draft), false);
+  }, [view, draft.ui_theme, draft.ui_mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { if (savedLook) { const [t, m] = savedLook.split('|'); applyLook(lookFrom({ ui_theme: t, ui_mode: m }), false); } }, [savedLook]);
+
+  // The top bar's switcher saved Settings.md: take its new version and look, keep other edits.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const next = (e as CustomEvent<SettingsView>).detail;
+      setLoad((l) => (l.status === 'ready' ? { status: 'ready', view: next } : l));
+      setDraft((d) => ({ ...d, ui_theme: next.values.ui_theme, ui_mode: next.values.ui_mode }));
+    };
+    window.addEventListener(SAVED_EVENT, on);
+    return () => window.removeEventListener(SAVED_EVENT, on);
+  }, []);
+
   async function save() {
     if (!view || !dirty.length) return;
     setSaving(true); setNotice(null);
@@ -221,8 +248,10 @@ export function SettingsForm() {
       if (res.ok && body) {
         const r = body as SaveResult;
         reset(r.settings); setLoad({ status: 'ready', view: r.settings });
+        applyLook(lookFrom(r.settings.values));
+        window.dispatchEvent(new CustomEvent(SAVED_EVENT, { detail: r.settings }));
         const what = r.changed.map((k) => LABEL[k] ?? k).join(', ');
-        setNotice({ tone: 'ok', text: r.changed.length ? `Saved: ${what}.${r.schedule_changed ? ' Run sec schedule install to apply the new briefing times.' : ''}` : 'Nothing to save.' });
+        setNotice({ tone: 'ok', text: r.changed.length ? `Saved: ${what}.${r.schedule_changed ? ' Apply the new times under Automatic briefings, On this computer.' : ''}` : 'Nothing to save.' });
       } else {
         const e = (body ?? {}) as Partial<SaveError>;
         setNotice({
@@ -243,7 +272,7 @@ export function SettingsForm() {
     return (<><TopBar current="/settings" /><Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>);
   }
   if (!view) {
-    return (<><TopBar current="/settings" /><main className={s.main} aria-busy="true"><h1 className={s.h1}>Settings</h1></main></>);
+    return (<><TopBar current="/settings" /><Loading label="Loading your settings" columns="1fr" /></>);
   }
 
   const set = (k: string, v: SettingValue) => setDraft((d) => ({ ...d, [k]: v }));
@@ -254,19 +283,23 @@ export function SettingsForm() {
   return (
     <>
       <TopBar current="/settings" vault={`${view.vault} / ${view.root}`} />
-      <main className={s.main}>
-        <h1 className={s.h1}>Settings</h1>
+      <main className={`frame ${s.main}`}>
+        <header className="page-head">
+          <h1 className="page-title">Your <em>settings</em></h1>
+        </header>
         <p className={s.lede}>
           Saved to <code>{view.settings_path}</code> in your vault. Changes you make there in Obsidian show up here when you reload.
           {!view.settings_found && ' That note doesn’t exist yet; saving creates it.'}
         </p>
 
+        <FeaturesPanel />
+
         <form onSubmit={(e) => { e.preventDefault(); save(); }} noValidate>
-          <Section title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
+          <Section id="permissions" title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
           <Section title="About you">{rows(PROFILE)}</Section>
           <Section title="Your day" aside="Used when finding time">{rows(DAY)}</Section>
 
-          <Section title="Calendar">
+          <Section id="calendar" title="Calendar">
             {rows([CAL_BACKEND])}
             {backend === 'remote-ics' && (
               <>
@@ -298,7 +331,7 @@ export function SettingsForm() {
                   <input className={s.input} type="url" inputMode="url" placeholder="webcal:// or https:// link" value={newFeed} aria-label="Add a calendar link"
                     onChange={(e) => setNewFeed(e.target.value)}
                     onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (newFeed.trim()) { setAddFeeds((a) => [...a, newFeed.trim()]); setNewFeed(''); } } }} />
-                  <button type="button" className={s.button} disabled={!newFeed.trim()} onClick={() => { setAddFeeds((a) => [...a, newFeed.trim()]); setNewFeed(''); }}>Add</button>
+                  <button type="button" className="btn" data-small disabled={!newFeed.trim()} onClick={() => { setAddFeeds((a) => [...a, newFeed.trim()]); setNewFeed(''); }}>Add</button>
                 </div>
                 <FieldErrors errors={fieldErrors.calendar_feeds} />
               </div>
@@ -308,31 +341,39 @@ export function SettingsForm() {
             {apple && rows([APPLE_NAMES])}
           </Section>
 
-          <Section title="Automatic briefings" aside="Apply with sec schedule install">
+          <Section id="briefings" title="Automatic briefings" aside="Save, then install them on this computer">
             {rows(BRIEFINGS)}
+            <ScheduleRow dirty={dirty.length > 0} />
             <ReadOnly label="Tools a scheduled run may use" hint="Edit in Settings.md. Kept off this page because it decides what an unattended run can do.">
               <ul className={s.tools}>{view.read_only.briefing_allowed_tools.map((t) => <li key={t}><code className={s.code}>{t}</code></li>)}</ul>
             </ReadOnly>
           </Section>
 
-          <Section title="Time tracking" aside="Used to size new blocks">{rows(TIME)}</Section>
+          <Section id="time" title="Time tracking" aside="Used to size new blocks">
+            {rows(TIME)}
+            <div className={s.row}>
+              <div className={s.label}><span>What it has learned</span><small>How long each kind of block really takes against what was planned.</small></div>
+              <div className={s.control}><a className="btn" data-small href="/time">How long things take</a></div>
+            </div>
+          </Section>
 
-          <Section title="Connections" aside="Connectors are set up inside Claude, not here">
+          <Section id="connections" title="Connections" aside="Connectors are set up inside Claude, not here">
             {inboxes.length === 0 ? (
               <>
                 {rows([EMAIL_BACKEND])}
                 {draft.email_backend === 'resend' && (
                   <>
                     {rows([RESEND_FROM])}
-                    <ReadOnly label="API key" hint="Never shown or set on this page. It stays on this computer, outside the vault.">
-                      <code className={s.code}>sec email key set</code>
-                    </ReadOnly>
+                    <div className={s.row}>
+                      <div className={s.label}><span>API key</span><small>Typed here once and kept on this computer, outside the vault. Never shown again.</small></div>
+                      <div className={s.control}><InboxKey inbox="" /></div>
+                    </div>
                   </>
                 )}
                 <div className={s.row}>
                   <div className={s.label}><span>More inboxes</span><small>Triage several inboxes at once, such as Gmail through the connector and a work domain through Resend.</small></div>
                   <div className={s.control}>
-                    <button type="button" className={s.button} onClick={() => {
+                    <button type="button" className="btn" data-small onClick={() => {
                       const b = String(draft.email_backend);
                       const first: InboxDraft = { name: 'main', provider: b === 'resend' ? 'resend' : 'connector', from: b === 'resend' ? String(draft.resend_from ?? '') : '', addresses: '', server: '' };
                       setInboxes([first, { name: '', provider: 'connector', from: '', addresses: '', server: '' }]);
@@ -345,18 +386,18 @@ export function SettingsForm() {
                 <div className={s.row} data-changed={'email_inboxes' in changes || undefined}>
                   <div className={s.label}>
                     <span id="inboxes-l">Email inboxes</span>
-                    <small>Each inbox is triaged and briefed on, and replies go out from the inbox the email came to. API keys are never shown or set here: run the command shown under a Resend inbox on this computer.</small>
+                    <small>Each inbox is triaged and briefed on, and replies go out from the inbox the email came to. A Resend inbox&rsquo;s API key is set under it once the inbox is saved, and is never shown again.</small>
                   </div>
                   <div className={s.control}>
                     <ul className={s.inboxes} aria-labelledby="inboxes-l">
                       {inboxes.map((ib, i) => (
-                        <InboxEditor key={i} ib={ib} n={i}
+                        <InboxEditor key={i} ib={ib} n={i} saved={(view.inboxes ?? []).some((x) => x.name === ib.name.trim().toLowerCase() && x.provider === ib.provider)}
                           onChange={(next) => setInboxes((all) => all.map((x, j) => (j === i ? next : x)))}
                           onRemove={() => setInboxes((all) => all.filter((_, j) => j !== i))} />
                       ))}
                     </ul>
                     <div className={s.inline}>
-                      <button type="button" className={s.button} onClick={() => setInboxes((all) => [...all, { name: '', provider: 'connector', from: '', addresses: '', server: '' }])}>Add inbox</button>
+                      <button type="button" className="btn" data-small onClick={() => setInboxes((all) => [...all, { name: '', provider: 'connector', from: '', addresses: '', server: '' }])}>Add inbox</button>
                     </div>
                     <FieldErrors errors={fieldErrors.email_inboxes} />
                   </div>
@@ -369,7 +410,9 @@ export function SettingsForm() {
             )}
             {rows(CONNECTIONS)}
           </Section>
+          <div className={s.bankWrap}><BankPanel compact /></div>
           <Section title="Vault and money">{rows(VAULT)}</Section>
+          <Section title="Dashboard look">{rows(LOOK)}</Section>
 
           <div className={s.bar} data-dirty={dirty.length > 0 || undefined}>
             <div className={s.status} role="status" aria-live="polite">
@@ -386,8 +429,8 @@ export function SettingsForm() {
               )}
             </div>
             <div className={s.actions}>
-              <button type="button" className={s.button} disabled={!dirty.length || saving} onClick={() => { reset(view); setNotice(null); }}>Discard</button>
-              <button type="submit" className={s.primary} disabled={!dirty.length || saving}>{saving ? 'Saving…' : 'Save changes'}</button>
+              <button type="button" className="btn" data-small disabled={!dirty.length || saving} onClick={() => { reset(view); setNotice(null); }}>Discard</button>
+              <button type="submit" className="btn" data-primary disabled={!dirty.length || saving}>{saving ? 'Saving…' : 'Save changes'}</button>
             </div>
           </div>
         </form>
@@ -396,7 +439,7 @@ export function SettingsForm() {
   );
 }
 
-function InboxEditor({ ib, n, onChange, onRemove }: { ib: InboxDraft; n: number; onChange: (i: InboxDraft) => void; onRemove: () => void }) {
+function InboxEditor({ ib, n, saved, onChange, onRemove }: { ib: InboxDraft; n: number; saved: boolean; onChange: (i: InboxDraft) => void; onRemove: () => void }) {
   const id = `inbox-${n}`;
   const set = (k: keyof InboxDraft, v: string) => onChange({ ...ib, [k]: v });
   const name = ib.name.trim().toLowerCase();
@@ -427,19 +470,16 @@ function InboxEditor({ ib, n, onChange, onRemove }: { ib: InboxDraft; n: number;
         <>
           <label className={s.sub} htmlFor={`${id}-from`}>Send from: an address on a domain verified in Resend</label>
           <input id={`${id}-from`} className={s.input} type="text" spellCheck={false} placeholder="Your Name <you@your-domain.com>" value={ib.from} onChange={(e) => set('from', e.target.value)} />
-          <p className={s.sub}>
-            {ib.key === 'own' ? 'Uses its own API key on this computer.' : ib.key === 'shared' ? 'Uses the shared Resend API key on this computer.' : ib.key === 'missing' ? 'No API key on this computer yet.' : 'Save, then set its API key.'}
-            {' '}Set one with <code className={s.code}>sec email key set --inbox {name || '<name>'}</code>
-          </p>
+          {saved ? <InboxKey inbox={name} state={ib.key} /> : <p className={s.sub}>Save your changes, then set this inbox&rsquo;s API key here.</p>}
         </>
       )}
     </li>
   );
 }
 
-function Section({ title, aside, children }: { title: string; aside?: string; children: React.ReactNode }) {
+function Section({ id, title, aside, children }: { id?: string; title: string; aside?: string; children: React.ReactNode }) {
   return (
-    <section className={s.section} aria-label={title}>
+    <section className={s.section} aria-label={title} id={id}>
       <h2 className={s.h2}>{title}{aside && <small>{aside}</small>}</h2>
       {children}
     </section>
@@ -479,7 +519,7 @@ function Row({ f, value, text, errors, changed, onValue, onText }: {
             {f.options.map((o) => (
               <label key={o.value} className={s.seg} data-level={f.key.startsWith('permission_') ? o.value : undefined}>
                 <input type="radio" name={f.key} value={o.value} checked={cur === o.value} onChange={() => onValue(f.key, o.value)} />
-                <span>{o.label}</span>
+                <span>{o.swatch && <i className={s.swatch} style={{ background: `radial-gradient(circle, ${o.swatch[1]} 0 3px, ${o.swatch[0]} 3.5px)` }} aria-hidden="true" />}{o.label}</span>
               </label>
             ))}
           </div>

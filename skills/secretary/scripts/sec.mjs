@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadConfig, permission, ACTIONS, pointerPath, writePointer } from './lib/config.mjs';
+import { loadConfig, permission, ACTIONS, pointerPath, writePointer, checkGate, GateError } from './lib/config.mjs';
+import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
 import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides } from './lib/vault.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
@@ -16,13 +17,13 @@ import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
-import { API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList } from './lib/email.mjs';
+import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList } from './lib/email.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
-import { plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
+import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
@@ -152,11 +153,14 @@ class Exit extends Error { constructor(code, msg) { super(msg); this.exitCode = 
 
 function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } }
 
+// Claude-facing wording for the shared gate (lib/config.mjs checkGate), same exit codes.
+const GATE_TEXT = {
+  permission_off: (a) => `permission_${a} is "off". Do not perform this action. Propose it to the user (or save a draft) instead.`,
+  needs_confirmation: (a) => `permission_${a} is "ask". Show the user exactly what will change, get an explicit yes, then re-run with --confirmed.`,
+};
+const gateExit = (e) => (e instanceof GateError ? new Exit(e.exitCode, GATE_TEXT[e.code](e.action)) : e);
 function gate(cfg, action, flags) {
-  const lvl = permission(cfg.settings, action);
-  if (lvl === 'off') throw new Exit(3, `permission_${action} is "off". Do not perform this action. Propose it to the user (or save a draft) instead.`);
-  if (lvl === 'ask' && !flags.confirmed) throw new Exit(4, `permission_${action} is "ask". Show the user exactly what will change, get an explicit yes, then re-run with --confirmed.`);
-  return lvl;
+  try { return checkGate(cfg.settings, action, !!flags.confirmed); } catch (e) { throw gateExit(e); }
 }
 
 function requireRemoteIcs(cfg) {
@@ -183,12 +187,7 @@ function eventTimes(flags, tz) {
 }
 
 function afterWrite(cfg, flags, summary) {
-  let pub = null;
-  if (flags.publish) {
-    pub = publish(cfg.settings);
-    logAction(cfg, { action: 'calendar_publish', target: cfg.settings.calendar_bucket ? `${cfg.settings.calendar_bucket}/${cfg.settings.calendar_key}` : 'publish command', summary, status: pub.status === 0 ? 'done' : `failed (${pub.status})` });
-  }
-  return pub;
+  return flags.publish ? publishLogged(cfg, summary) : null;
 }
 
 // ---------- commands ----------
@@ -426,23 +425,14 @@ async function emailCommand(cfg, sub, rest, flags) {
   const scrubAll = (text) => allKeys(cfg.pointer).reduce((t, k) => scrub(t, k), scrub(text));
   const clean = (e) => { if (e && e.message) e.message = scrubAll(e.message); return e; };
   if (sub === 'key') {
-    let field = KEY_FIELD;
-    if (flags.inbox !== undefined) {
-      const i = pickInbox(s, flags.inbox, { api: false });
-      if (i.provider !== 'resend') throw new Error(`inbox "${i.name}" uses ${i.provider}, which has no API key`);
-      field = inboxSecretField(i.legacy ? '' : i.name);
-    }
-    if (rest[0] === 'clear') {
-      const { [field]: _gone, ...ptr } = cfg.pointer;
-      writePointer(ptr);
-      out({ key: 'removed', field, pointer: pointerPath() }); return;
-    }
+    const name = flags.inbox === undefined || flags.inbox === true ? '' : String(flags.inbox);
+    if (rest[0] === 'clear') { out({ ...storeInboxKey(cfg, name, null), pointer: cfg.pointerPath }); return; }
     if (rest[0] !== 'set') throw new Error('Usage: email key set|clear [--inbox N]  (set reads the key from stdin, e.g. `pbpaste | sec email key set`)');
     const key = readStdin().trim();
     if (!validKey(key)) throw new Error('Pipe a Resend API key (re_...) into `sec email key set`. Nothing was saved.');
-    writePointer({ ...cfg.pointer, [field]: key });
+    const { field } = storeInboxKey(cfg, name, key);
     const env = field === KEY_FIELD ? 'RESEND_API_KEY' : `RESEND_API_KEY_${field.slice(KEY_FIELD.length + 1).toUpperCase()}`;
-    out({ key: redactKey(key), field, stored_in: pointerPath(), note: `Kept on this computer only (mode 600), never in the vault. ${env} overrides it.` }); return;
+    out({ key: redactKey(key), field, stored_in: cfg.pointerPath, note: `Kept on this computer only (mode 600), never in the vault. ${env} overrides it.` }); return;
   }
   try {
     switch (sub) {
@@ -555,18 +545,15 @@ async function plaidCommand(cfg, sub, rest, flags) {
       }
       case 'key': {
         if (rest[0] === 'clear') {
-          const ptr = { ...cfg.pointer };
-          for (const k of Object.values(CRED_FIELDS)) delete ptr[k];
-          writePointer(ptr);
-          out({ plaid_keys: 'removed', pointer: pointerPath(), note: 'Linked banks stay in the store until `sec plaid unlink`; they need the keys to sync.' }); return;
+          out({ ...clearPlaidKeys(cfg), pointer: cfg.pointerPath, note: 'Linked banks stay in the store until `sec plaid unlink`; they need the keys to sync.' }); return;
         }
         if (rest[0] !== 'set') throw new Error('Usage: plaid key set|clear  (set reads "<client_id> <secret>" from stdin)');
         const [id, secret, extra] = readStdin().trim().split(/\s+/);
         const env = flags.env && flags.env !== true ? String(flags.env) : (cfg.pointer[CRED_FIELDS.env] || 'sandbox');
         if (extra !== undefined || !validClientId(id) || !validSecret(secret)) throw new Error('Pipe "<client_id> <secret>" (from dashboard.plaid.com → Developers → Keys) into `sec plaid key set`. Nothing was saved.');
         if (!validEnv(env)) throw new Error(`--env must be ${PLAID_ENVS.join(' or ')}`);
-        writePointer({ ...cfg.pointer, [CRED_FIELDS.client_id]: id, [CRED_FIELDS.secret]: secret, [CRED_FIELDS.env]: env });
-        out({ client_id: redactId(id), secret: `set (${redactId(secret)})`, env, stored_in: pointerPath(), note: 'Kept on this computer only (mode 600), never in the vault. PLAID_CLIENT_ID / PLAID_SECRET / PLAID_ENV override it.' }); return;
+        storePlaidKeys(cfg, { clientId: id, secret, env });
+        out({ client_id: redactId(id), secret: `set (${redactId(secret)})`, env, stored_in: cfg.pointerPath, note: 'Kept on this computer only (mode 600), never in the vault. PLAID_CLIENT_ID / PLAID_SECRET / PLAID_ENV override it.' }); return;
       }
       case 'link': {
         const client = clientFor(cfg);
@@ -617,31 +604,7 @@ async function plaidCommand(cfg, sub, rest, flags) {
       case 'unlink': {
         const ref = rest.join(' ');
         if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
-        const hits = findItems(readStore(), ref);
-        if (!hits.length) throw new Error(`No linked institution matches "${ref}". See \`sec plaid status\`.`);
-        if (hits.length > 1) throw new Error(`"${ref}" matches ${hits.length} links (${hits.map((h) => h.institution).join(', ')}). Use the exact name.`);
-        const it = hits[0];
-        const forget = !!flags.forget;
-        if (!flags.confirmed) {
-          throw new Exit(4, forget
-            ? `--forget deletes this computer's only access token for ${it.institution} even if Plaid can't revoke it (it then stays connected at Plaid until removed at dashboard.plaid.com). Get the user's yes, then re-run with --confirmed.`
-            : `This revokes the secretary's access to ${it.institution} at Plaid and forgets it on this computer (expense notes stay). Get the user's yes, then re-run with --confirmed.`);
-        }
-        let revoked = false; let problem = null;
-        if ((it.env || 'sandbox') !== creds.env) problem = `${it.institution} was linked in plaid_env "${it.env}", but this computer is set to "${creds.env}"; switch plaid_env (and its keys) to revoke it`;
-        else if (!creds.clientId || !creds.secret) problem = 'no Plaid keys are set here (`sec plaid key set`)';
-        else {
-          try { await clientFor(cfg).remove(it.access_token); revoked = true; } catch (e) { problem = `Plaid did not confirm the removal (${hide(e).message})`; }
-        }
-        // The access token is the only way to revoke the link, so it is kept unless revoking worked
-        // or the user explicitly chose to forget it anyway.
-        if (!revoked && !forget) throw new Error(`Not unlinked: ${problem}. The bank stays linked and its token is kept. Fix that and retry, or re-run with --forget --confirmed to drop it from this computer only (then remove it at dashboard.plaid.com).`);
-        const warning = revoked ? undefined : `Forgotten on this computer only: ${problem}. Remove the connection at dashboard.plaid.com.`;
-        const fresh = readStore();
-        fresh.items = fresh.items.filter((i) => i.item_id !== it.item_id);
-        writeStore(fresh);
-        logAction(cfg, { action: 'plaid_unlink', target: it.institution, summary: revoked ? 'access revoked' : 'forgotten locally' });
-        out({ unlinked: it.institution, revoked_at_plaid: revoked, warning, note: 'Expense notes from this bank were kept.' }); return;
+        out(await unlinkItem(cfg, ref, { confirmed: !!flags.confirmed, forget: !!flags.forget })); return;
       }
       default: throw new Error('Usage: plaid status|key|link|accounts|sync|unlink');
     }
@@ -808,14 +771,7 @@ async function studyCommand(cfg, sub, rest, flags) {
       out(rows.sort((a, b) => String(a.start).localeCompare(String(b.start)))); return;
     }
     case 'done':
-    case 'missed': {
-      const hit = findSession(cfg, rest[0]);
-      if (!hit) throw new Error(`No study session with id or calendar UID "${rest[0]}". See \`sec study sessions\`.`);
-      // set by hand: drop status_from so the time log never overrides it
-      const sessions = hit.sessions.map((x, i) => { if (i !== hit.index) return x; const { status_from, ...rest } = x; return { ...rest, status: sub }; });
-      setFields(cfg, hit.plan.path, { sessions });
-      out({ updated: hit.plan.path, id: sessions[hit.index].id, status: sub }); return;
-    }
+    case 'missed': out(markSession(cfg, rest[0], sub)); return;
     case 'booked': {
       // The event a calendar connector created for a session (plan --book on the connector backend).
       const id = rest[rest.length - 1]; const planRef = rest.slice(0, -1).join(' ');
@@ -846,45 +802,19 @@ async function studyCommand(cfg, sub, rest, flags) {
     case 'plan': {
       const ref = rest.join(' ');
       if (!ref) throw new Error('Usage: study plan <assessment> [--units "Unit 1, Unit 2"] [--book [--confirmed] [--publish]]');
-      const a = findAssessment(cfg, ref);
-      if (a && a.plan) throw new Error(`${a.title} already has a plan (${a.plan}). Use \`sec study reschedule\` to move missed sessions.`);
-      const p = await proposePlan(cfg, ref, { units: listArg(flags.units) });
-      // Optional engram: each block links to its engram session (matched by phase and order).
-      const en = resolveEngramPlan(cfg, p.assessment, { id: typeof flags['engram-plan'] === 'string' ? flags['engram-plan'] : '' });
-      const links = en ? mapSessions(p.sessions, en.plan.sessions).map((m) => (m ? sessionLink(en.eg, en.plan.id, m.id) : undefined)) : [];
-      p.sessions.forEach((x, i) => { if (links[i]) x.description = withLink(x.description, links[i]); });
-      const sessions = p.sessions.map((x, i) => ({ ...x, start: formatLocal(x.startMs, tz), end: formatLocal(x.endMs, tz), startMs: undefined, endMs: undefined, url: links[i] }));
-      const base = { assessment: p.assessment.title, date: String(p.assessment.date), units: p.units, first_day: p.first_day, sessions, dropped: p.dropped, shortened: p.shortened, engram_plan: en ? en.plan.id : undefined, warnings: p.warnings };
-      if (!flags.book) { out({ dry_run: true, ...base, next: 'Show the user these sessions, then re-run with --book (plus --confirmed once they say yes, if permission_manage_calendar is ask).' }); return; }
-      const connector = s.calendar_backend === 'connector';
-      if (!connector) requireRemoteIcs(cfg);
-      if (!p.sessions.length) throw new Error('No free time before the exam for any session; nothing booked.');
-      gate(cfg, 'manage_calendar', flags);
-      const booked = p.sessions.map((x, i) => ({ id: x.id, phase: x.phase, title: x.title, summary: x.summary, calendar_uid: '', start: formatLocal(x.startMs, tz), minutes: x.minutes, status: 'planned', ...(links[i] ? { url: links[i] } : {}) }));
-      let file = null; let bak = null;
-      if (!connector) {
-        const main = readMain(s, { create: true }); file = main.file;
-        let next = main.text;
-        p.sessions.forEach((x, i) => {
-          booked[i].calendar_uid = newUid();
-          next = addEvent(next, { uid: booked[i].calendar_uid, startMs: x.startMs, endMs: x.endMs, summary: x.summary, description: x.description });
-        });
-        bak = backup(file);
-        writeMain(file, next);
-        for (const b of booked) logAction(cfg, { action: 'calendar_add', target: `${p.assessment.title} · ${b.title}`, summary: `${b.start} (${b.minutes} min, study plan)` });
-      } else logAction(cfg, { action: 'study_plan', target: p.assessment.title, summary: `${booked.length} sessions to create through the calendar connector` });
-      const title = `${p.assessment.title} study plan`;
-      const how = connector ? 'created through the calendar connector; `sec study booked` records each event ID' : 'booked by the secretary. The calendar holds the times; `sec study sync` copies moves back here';
-      const body = `# ${title}\n\nStudy blocks for [[${p.assessment.title}]] (${String(p.assessment.date).replace('T', ' ')}), ${how}.\n\n${booked.map((b) => `- ${b.start.replace('T', ' ')} · ${b.title} (${b.minutes} min)`).join('\n')}\n${p.dropped.length ? `\nDidn't fit: ${p.dropped.join('; ')}.\n` : ''}`;
-      const planFile = createNote(cfg, { type: 'study-plan', title, fields: { course: p.assessment.course, assessment: `[[${p.assessment.title}]]`, status: 'active', ...(en ? { engram_plan: en.plan.id } : {}), sessions: booked, dropped: p.dropped }, body });
-      const planName = path.basename(planFile, '.md');
-      setFields(cfg, p.assessment.path, { plan: `[[${planName}]]`, units: p.units });
-      if (connector) {
-        const events = p.sessions.map((x) => ({ session_id: x.id, title: x.summary, start: formatLocal(x.startMs, tz), end: formatLocal(x.endMs, tz), start_utc: new Date(x.startMs).toISOString(), end_utc: new Date(x.endMs).toISOString(), timezone: tz, description: x.description }));
-        out({ booked: 0, plan: path.relative(cfg.vault, planFile), ...base, sessions: booked, events, next: 'Create each event with the calendar connector, then record its ID: sec study booked "<plan>" <session_id> --uid <event id>.' }); return;
+      const opts = { units: listArg(flags.units), engramPlan: typeof flags['engram-plan'] === 'string' ? flags['engram-plan'] : '' };
+      if (!flags.book) {
+        const { view } = await planPreview(cfg, ref, opts);
+        out({ dry_run: true, ...view, next: 'Show the user these sessions, then re-run with --book (plus --confirmed once they say yes, if permission_manage_calendar is ask).' }); return;
       }
-      const pub = afterWrite(cfg, flags, `study plan ${p.assessment.title}`);
-      out({ booked: booked.length, plan: path.relative(cfg.vault, planFile), ...base, sessions: booked, file, backup: bak, published: pub ? pub.status === 0 : false }); return;
+      if (s.calendar_backend !== 'connector') requireRemoteIcs(cfg);
+      let r;
+      try { r = await bookPlan(cfg, ref, { ...opts, confirmed: !!flags.confirmed, publish: !!flags.publish }); } catch (e) { throw gateExit(e); }
+      if (r.connector) {
+        const { connector, ...rest2 } = r;
+        out({ ...rest2, next: 'Create each event with the calendar connector, then record its ID: sec study booked "<plan>" <session_id> --uid <event id>.' }); return;
+      }
+      out(r); return;
     }
     case 'reschedule': {
       const r = await planReschedule(cfg);

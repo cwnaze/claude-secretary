@@ -33,6 +33,7 @@ the user's Obsidian vault. The Web UI (issue #1) adds a browser view over that s
 - contacts directory
 - inbox summary
 - settings
+- feature setup and actions: study, bank sync, inbox keys, scheduled briefings, time stats
 
 ## Positioning
 
@@ -55,14 +56,21 @@ Obsidian without the plugin.
 
 ## Capabilities and Constraints
 
-- **Web UI is read-only except Settings.** Views display vault data; only the Settings page writes,
-  and only to `Settings.md`. Other changes still happen through Claude or Obsidian.
+- **Every feature is usable from the dashboard, through narrow writes.** Views display vault data
+  freely. The dashboard may also act, but only through narrow localhost POST endpoints that reuse the
+  Settings protections (localhost Host and Origin, `Sec-Fetch-Site`, JSON body, size cap, strict body)
+  and call the same lib functions as the matching `sec` command, with the same permission gates:
+  `off` refuses, `ask` shows an explicit confirm step in the page and only then sends the
+  confirmation. What it can do: edit `Settings.md`; log Start/Finish; turn on student support, sync
+  courses, scan for exams, preview and book study plans (calendar permission), mark sessions, record
+  grades and check what-ifs; store Plaid and Resend keys on this computer (never shown again), link,
+  sync and unlink banks; test an inbox's key with a read; install or remove scheduled briefings.
+  It never sends email, sends invites or messages anyone.
 - **Chat with Claude from the dashboard.** A small circular launcher in the bottom-right corner
   (chatbot-style) opens a panel for sending messages to Claude acting as the secretary. It has a
   **new session** button; it does not list, switch between, or navigate other sessions. Any
   action Claude takes from chat goes through the normal secretary permission model and guard
-  hook, so the dashboard's own read-only rule is unchanged: the UI itself still writes only
-  Settings.
+  hook, the same model the dashboard's own actions follow.
 - **Chat backend is the user's locally running Claude Code**, with the secretary plugin loaded,
   using the user's own Claude Code install, account and permission settings. No separate API key
   or hosted model service.
@@ -102,6 +110,6 @@ Obsidian without the plugin.
 1. The user stays in control: no outbound action without explicit permission, and the UI never
    weakens that.
 2. The vault is the source of truth; the UI reflects it and never becomes a second store.
-3. Read freely, write narrowly: viewing is open, writing is limited to Settings.
+3. Read freely, write narrowly: viewing is open; each write is one named action behind the same-site checks, the CLI's lib function and its permission gate, with an explicit confirm wherever `ask` applies. Nothing outbound to other people.
 4. Zero install friction: ships prebuilt, runs from the plugin cache with no extra dependencies.
 5. Privacy by default: redact tokens and feed URLs everywhere they could surface.

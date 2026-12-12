@@ -1,9 +1,11 @@
-// Local web dashboard: serves the prebuilt static UI and a JSON API that only reads, with two writes:
+// Local web dashboard: serves the prebuilt static UI and a JSON API. Reads are open; writes are narrow:
 // POST /api/settings patches Settings.md (and the feeds in ~/.claude-secretary.json) and nothing else;
-// POST /api/timelog appends one start/finish row for a block on today's calendar to that day's Time log note.
+// POST /api/timelog appends one start/finish row for a block on today's calendar to that day's Time log note;
+// POST /api/<action> (lib/dashboard-actions.mjs) runs one `sec` action through the same lib function and
+// the same permission gate as the CLI. None of them sends email, invites or messages.
 // Binds to 127.0.0.1 only and rejects requests whose Host is not localhost,
 // so other machines (and DNS-rebinding pages) can't read the vault through it.
-// Both writes also need a localhost Origin and a JSON body, so other sites can't post to them.
+// Every write also needs a localhost Origin and a JSON body, so other sites can't post to them.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -14,6 +16,7 @@ import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 import { dashboardTime, TimeError } from './timelog.mjs';
 import { studyData } from './study.mjs';
+import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
 
 export const DEFAULT_PORT = 7410;
 export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../ui');
@@ -21,7 +24,7 @@ export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webp': 'image/webp',
+  '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webp': 'image/webp',
 };
 
 const SECURITY_HEADERS = {
@@ -87,10 +90,13 @@ export function resolveStatic(uiDir, urlPath) {
   return null;
 }
 
-const WRITES = ['/api/settings', '/api/timelog'];
+const ACTION_ROUTES = new Map(ACTION_NAMES.map((n) => [`/api/${n}`, n]));
+const WRITES = ['/api/settings', '/api/timelog', ...ACTION_ROUTES.keys()];
+const POST_ONLY = ['/api/timelog', ...ACTION_ROUTES.keys()];
 
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now() } = {}) {
-  return http.createServer(async (req, res) => {
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs } = {}) {
+  const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
+  const server = http.createServer(async (req, res) => {
     try {
       if (!isLocalHost(req.headers.host)) return send(res, 403, 'Forbidden');
       const url = new URL(req.url, 'http://localhost');
@@ -107,6 +113,19 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           throw e;
         }
       }
+      if (req.method === 'POST' && ACTION_ROUTES.has(url.pathname)) {
+        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'This can only be done from the dashboard page.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        try {
+          const body = await readJson(req, MAX_ACTION_BODY);
+          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock() }));
+        } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          if (e instanceof ActionError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
+          throw e;
+        }
+      }
       if (req.method === 'POST' && url.pathname === '/api/settings') {
         if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });
         let cfg;
@@ -120,7 +139,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           throw e;
         }
       }
-      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', undefined, { Allow: url.pathname === '/api/timelog' ? 'POST' : writable ? 'GET, HEAD, POST' : 'GET, HEAD' });
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', undefined, { Allow: POST_ONLY.includes(url.pathname) ? 'POST' : writable ? 'GET, HEAD, POST' : 'GET, HEAD' });
 
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname === '/api/home') {
@@ -154,6 +173,16 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           return json(res, 200, inboxData(cfg));
         }
+        if (ACTION_ROUTES.has(url.pathname)) return send(res, 405, 'Method not allowed', undefined, { Allow: 'POST' });
+        if (url.pathname === '/api/features' || url.pathname === '/api/bank' || url.pathname === '/api/time') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          if (url.pathname === '/api/features') return json(res, 200, featuresView(cfg, links));
+          if (url.pathname === '/api/bank') return json(res, 200, bankView(cfg, links));
+          const days = url.searchParams.get('days');
+          if (days && !/^(7|30|90|365)$/.test(days)) return json(res, 400, { error: 'bad_days', message: 'days must be 7, 30, 90 or 365' });
+          return json(res, 200, timeView(cfg, { days: Number(days || 0), now: clock() }));
+        }
         if (url.pathname === '/api/settings') {
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
@@ -175,6 +204,8 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
       else res.end();
     }
   });
+  server.on('close', () => links.close());
+  return server;
 }
 
 export function listen(server, port = DEFAULT_PORT) {

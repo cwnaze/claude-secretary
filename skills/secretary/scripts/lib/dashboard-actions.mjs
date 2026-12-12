@@ -1,0 +1,369 @@
+// What the dashboard may do, beyond reading: narrow POST actions behind the same protections as
+// POST /api/settings (server.mjs: localhost Host and Origin, Sec-Fetch-Site, a JSON body, a size
+// cap) and a strict body per action. Each one calls the very lib function the matching `sec`
+// command calls, with the same permission gate: `off` refuses (403), `ask` refuses (428) until
+// the page sends confirmed: true, which it only does after the user pressed its confirm button.
+// Nothing here sends email, sends invites or messages anyone. Secrets go in, never come out:
+// responses say "set" or show the last four characters at most.
+
+import { permission, GateError, ConfirmError, studyOn, DEFAULT_COURSE_PATTERN } from './config.mjs';
+import { requireStudy, syncCourses, scan, parseCourse, classifyAssessment, deadlineShaped } from './study.mjs';
+import { planPreview, bookPlan, markSession } from './study-book.mjs';
+import { recordGrade, standingFor, whatIf, parseScore } from './grades.mjs';
+import { detectEngram } from './engram.mjs';
+import { collectEvents, calendarFile } from './calendar.mjs';
+import { timeStats, timeRecords } from './timelog.mjs';
+import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
+import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
+import { scrub as scrubResend } from './resend.mjs';
+import {
+  plaidCreds, plaidStatus, readStore, writeStore, userId, publicItem, clientFor, syncAll, completeLink,
+  storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS,
+} from './plaid.mjs';
+import { createLinkServer } from './plaid-link.mjs';
+import { logAction } from './vault.mjs';
+import { formatLocal } from './tz.mjs';
+import fs from 'node:fs';
+
+export class ActionError extends Error {
+  constructor(status, code, message, extra = {}) { super(message); this.status = status; this.code = code; this.extra = extra; }
+}
+
+export const MAX_ACTION_BODY = 4 * 1024;
+
+// ---------- strict bodies ----------
+
+function fields(body, allowed) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ActionError(400, 'bad_request', 'Expected a JSON object');
+  for (const k of Object.keys(body)) if (!allowed.includes(k)) throw new ActionError(400, 'unknown', `Unknown field "${k}"`);
+  return body;
+}
+function text(body, k, { max = 200, required = false, re = null } = {}) {
+  const v = body[k];
+  if (v === undefined || v === null || v === '') {
+    if (required) throw new ActionError(400, 'missing', `${k} is required`);
+    return '';
+  }
+  if (typeof v !== 'string' || v.length > max || /[\r\n\0]/.test(v)) throw new ActionError(400, 'bad_value', `${k} must be one line of text, at most ${max} characters`);
+  if (re && !re.test(v.trim())) throw new ActionError(400, 'bad_value', `${k} is not valid`);
+  return v.trim();
+}
+function flag(body, k) {
+  const v = body[k];
+  if (v === undefined) return false;
+  if (typeof v !== 'boolean') throw new ActionError(400, 'bad_type', `${k} must be true or false`);
+  return v;
+}
+function list(body, k, { max = 20, itemMax = 120 } = {}) {
+  const v = body[k];
+  if (v === undefined || v === null) return null;
+  if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string' && x.length <= itemMax && !/[\r\n\0]/.test(x))) {
+    throw new ActionError(400, 'bad_type', `${k} must be a list of at most ${max} short lines`);
+  }
+  const out = v.map((x) => x.trim()).filter(Boolean);
+  return out.length ? out : null;
+}
+
+const studyRequired = (cfg) => {
+  try { requireStudy(cfg.settings); } catch { throw new ActionError(409, 'study_off', 'Student support is off. Turn it on from the Study tab first.'); }
+};
+// Publish after booking only when the upload command can run: set, and its {bucket}/{key} filled.
+const hasPublish = (s) => {
+  const cmd = String(s.calendar_publish_command || '').trim();
+  return s.calendar_backend === 'remote-ics' && !!cmd && (!cmd.includes('{bucket}') || !!String(s.calendar_bucket || '').trim()) && (!cmd.includes('{key}') || !!String(s.calendar_key || '').trim());
+};
+
+// ---------- study ----------
+
+// Which course codes and exams the course pattern finds in the calendar, for the setup form.
+// The pattern is the user's own; it only ever runs here, behind the same-site write checks.
+export async function coursePreview(cfg, pattern, { now = Date.now() } = {}) {
+  const pat = pattern || DEFAULT_COURSE_PATTERN;
+  try { new RegExp(pat, 'g'); } catch (e) { throw new ActionError(422, 'bad_pattern', `That pattern is not a valid regular expression: ${e.message}`); }
+  const s = { ...cfg.settings, course_pattern: pat };
+  let cal = { events: [], warnings: [] };
+  try { cal = await collectEvents(s, now - 30 * 86400000, now + 120 * 86400000); } catch (e) { cal.warnings.push(e.message); }
+  const courses = new Map(); let exams = 0;
+  for (const e of cal.events.slice(0, 5000)) {
+    const title = String(e.summary || '').slice(0, 200);
+    const c = parseCourse(title, s);
+    if (!c) continue;
+    const row = courses.get(c.key) || { code: c.code, events: 0, examples: [] };
+    row.events++;
+    if (row.examples.length < 2 && !row.examples.includes(title)) row.examples.push(title);
+    courses.set(c.key, row);
+    if (!deadlineShaped(e) && classifyAssessment(title, s)) exams++;
+  }
+  return {
+    pattern: pat, default: pat === DEFAULT_COURSE_PATTERN, events: cal.events.length, exams,
+    courses: [...courses.values()].sort((a, b) => b.events - a.events).slice(0, 24), warnings: cal.warnings.slice(0, 5),
+  };
+}
+
+function gateFor(cfg) { return permission(cfg.settings, 'manage_calendar'); }
+
+async function studyPlan(cfg, body, { now }) {
+  fields(body, ['assessment', 'units', 'book', 'confirmed']);
+  studyRequired(cfg);
+  const ref = text(body, 'assessment', { required: true, max: 200 });
+  const units = list(body, 'units');
+  const opts = { units, ...(now ? { now } : {}) };
+  if (!flag(body, 'book')) {
+    const { view } = await planPreview(cfg, ref, opts);
+    return { preview: true, ...view, permission: gateFor(cfg), backend: cfg.settings.calendar_backend, publishes: hasPublish(cfg.settings) };
+  }
+  if (cfg.settings.calendar_backend !== 'remote-ics') {
+    throw new ActionError(409, 'connector', 'Your calendar is connected through Claude, so the dashboard can’t add these events. Ask Claude to book this study plan.');
+  }
+  return bookPlan(cfg, ref, { ...opts, confirmed: flag(body, 'confirmed'), publish: hasPublish(cfg.settings) });
+}
+
+function studySession(cfg, body) {
+  fields(body, ['plan', 'id', 'status']);
+  studyRequired(cfg);
+  const plan = text(body, 'plan', { required: true, max: 500 });
+  const id = text(body, 'id', { required: true, max: 100 });
+  const status = text(body, 'status', { required: true, re: /^(done|missed)$/ });
+  return markSession(cfg, id, status, { plan });
+}
+
+function studyGrade(cfg, body) {
+  fields(body, ['assessment', 'course', 'item', 'score', 'max', 'weight', 'category']);
+  studyRequired(cfg);
+  const assessment = text(body, 'assessment', { max: 200 });
+  const course = text(body, 'course', { max: 40 });
+  const item = text(body, 'item', { max: 120 });
+  const spec = text(body, 'score', { required: true, max: 24, re: /^-?\d+(\.\d+)?\s*(%|\/\s*\d+(\.\d+)?)?$/ });
+  const max = text(body, 'max', { max: 12, re: /^\d+(\.\d+)?$/ });
+  const weightRaw = text(body, 'weight', { max: 8, re: /^\d+(\.\d+)?%?$/ });
+  const category = text(body, 'category', { max: 60 });
+  if (!assessment && !(course && item)) throw new ActionError(400, 'missing', 'Pick an assessment, or give a course and an item');
+  const weight = weightRaw ? Number(weightRaw.replace(/%$/, '')) : undefined;
+  if (weight !== undefined && !(weight >= 0 && weight <= 100)) throw new ActionError(400, 'bad_value', 'weight must be a percentage from 0 to 100');
+  try { parseScore(spec, max ? Number(max) : null); } catch (e) { throw new ActionError(400, 'bad_value', e.message); }
+  return recordGrade(cfg, {
+    ref: assessment || `${course} ${item}`, course: assessment ? null : course, name: assessment ? null : item,
+    spec, max: max ? Number(max) : null, category: category || undefined, weight,
+  });
+}
+
+function studyWhatIf(cfg, body) {
+  fields(body, ['course', 'target']);
+  studyRequired(cfg);
+  const course = text(body, 'course', { required: true, max: 40 });
+  const target = text(body, 'target', { max: 8, re: /^([A-Za-z][+-]?|\d{1,3}(\.\d+)?%?)$/ });
+  return whatIf(standingFor(cfg, course), target ? target.replace(/%$/, '') : null);
+}
+
+// ---------- bank (Plaid) ----------
+
+// One Plaid Link page at a time, per dashboard server: started by POST /api/bank/link, it serves a
+// one-time random path on its own random port with Plaid's strict CSP (lib/plaid-link.mjs) and
+// stops after one bank is linked, on failure, or after 15 minutes.
+export function createLinkManager({ timeoutMs = 15 * 60000, listen } = {}) {
+  let cur = null;
+  const close = () => {
+    if (!cur) return;
+    clearTimeout(cur.timer);
+    try { cur.link.server.close(); cur.link.server.closeAllConnections?.(); } catch { /* already closed */ }
+  };
+  return {
+    state() {
+      if (!cur) return { status: 'idle' };
+      return { status: cur.status, url: cur.status === 'waiting' ? cur.url : undefined, expires_at: cur.status === 'waiting' ? cur.expires : undefined, linked: cur.linked, message: cur.message };
+    },
+    async start(cfg) {
+      const client = clientFor(cfg);
+      const creds = plaidCreds(cfg.pointer);
+      const s = cfg.settings;
+      const countries = (Array.isArray(s.plaid_country_codes) ? s.plaid_country_codes : String(s.plaid_country_codes || 'US').split(','))
+        .map((c) => String(c).trim().toUpperCase()).filter(Boolean);
+      const store = readStore(); const uid = userId(store); writeStore(store);
+      const lt = await client.linkToken({ userId: uid, countryCodes: countries, daysRequested: daysRequested(s) });
+      close();
+      const link = createLinkServer({
+        linkToken: lt.link_token, envName: creds.env,
+        onSuccess: (publicToken, { institutionName }) => completeLink(cfg, client, publicToken, { countryCodes: countries, hintName: institutionName }),
+      });
+      const port = await listen(link.server, 0);
+      const me = { link, status: 'waiting', url: `http://127.0.0.1:${port}/${link.pathToken}`, expires: new Date(Date.now() + timeoutMs).toISOString() };
+      me.timer = setTimeout(() => link.fail(new Error('No bank was connected within 15 minutes. Press Link a bank again.')), timeoutMs);
+      me.timer.unref?.();
+      cur = me;
+      link.done.then((r) => { me.status = 'linked'; me.linked = { institution: r.linked, accounts: r.accounts, warning: r.warning }; },
+        (e) => { me.status = 'failed'; me.message = scrubPlaid(e.message, [creds.clientId, creds.secret]); })
+        .finally(() => { if (cur === me) close(); else { clearTimeout(me.timer); try { link.server.close(); } catch { /* closed */ } } });
+      return { url: me.url, expires_at: me.expires, env: creds.env };
+    },
+    close,
+  };
+}
+
+export function bankView(cfg, links) {
+  const st = plaidStatus(cfg.pointer);
+  let items = [];
+  try { items = readStore().items.map(publicItem); } catch { /* unreadable store: show none */ }
+  return {
+    configured: st.configured, env: st.env,
+    // Never the keys: the client id's last four, and whether the secret is set.
+    client_id: st.configured ? st.client_id : '', secret: plaidCreds(cfg.pointer).secret ? 'set' : '',
+    from_env: Object.values(st.source).some((v) => String(v).startsWith('env')),
+    envs: PLAID_ENVS, items, link: links.state(),
+    sync_on_briefing: cfg.settings.plaid_sync_on_briefing !== false,
+  };
+}
+
+function bankKeys(cfg, body) {
+  fields(body, ['client_id', 'secret', 'env', 'clear']);
+  if (flag(body, 'clear')) { clearPlaidKeys(cfg); return { plaid_keys: 'removed' }; }
+  const id = text(body, 'client_id', { required: true, max: 64 });
+  const secret = text(body, 'secret', { required: true, max: 128 });
+  const env = text(body, 'env', { required: true, max: 16 });
+  try { return storePlaidKeys(cfg, { clientId: id, secret, env }); } catch (e) { throw new ActionError(422, 'invalid', e.message); }
+}
+
+async function bankSync(cfg, body) {
+  fields(body, ['institution']);
+  const ref = text(body, 'institution', { max: 80 });
+  const creds = plaidCreds(cfg.pointer);
+  try { return await syncAll(cfg, { client: clientFor(cfg), ref: ref || null }); } catch (e) { throw new ActionError(422, 'failed', scrubPlaid(e.message, [creds.clientId, creds.secret])); }
+}
+
+async function bankUnlink(cfg, body) {
+  fields(body, ['institution', 'forget', 'confirmed']);
+  const ref = text(body, 'institution', { required: true, max: 80 });
+  return unlinkItem(cfg, ref, { confirmed: flag(body, 'confirmed'), forget: flag(body, 'forget') });
+}
+
+// ---------- email (Resend keys; never sends) ----------
+
+function emailKey(cfg, body) {
+  fields(body, ['inbox', 'key', 'clear']);
+  const name = text(body, 'inbox', { max: 32, re: /^[a-z][a-z0-9_]{0,31}$/ });
+  if (flag(body, 'clear')) { const r = storeInboxKey(cfg, name, null); return { inbox: name || null, key: r.key }; }
+  const key = text(body, 'key', { required: true, max: 220 });
+  try { storeInboxKey(cfg, name, key); } catch (e) { throw new ActionError(422, 'invalid', scrubResend(e.message, key)); }
+  return { inbox: name || null, key: 'set' };
+}
+
+// Lists one received email (a read) to prove the key works. Never sends anything.
+async function emailTest(cfg, body) {
+  fields(body, ['inbox']);
+  const name = text(body, 'inbox', { max: 32, re: /^[a-z][a-z0-9_]{0,31}$/ });
+  const all = inboxes(cfg.settings);
+  const inbox = name ? all.find((i) => i.name === name) : all.find(isApiInbox);
+  if (!inbox) throw new ActionError(404, 'no_inbox', name ? `No inbox "${name}"` : 'No Resend inbox to test');
+  if (!isApiInbox(inbox)) throw new ActionError(409, 'connector', `${inbox.name} uses a connector set up inside Claude; there is nothing to test from here.`);
+  const { key, source } = inboxKeyFor(cfg.pointer, inbox);
+  if (!key) return { inbox: inbox.name, ok: false, message: 'No API key on this computer yet.' };
+  const hide = (t) => allKeys(cfg.pointer).reduce((x, k) => scrubResend(x, k), scrubResend(t, key));
+  try {
+    await API_BACKENDS[inbox.provider].client(cfg, inbox).listReceived({ limit: 1 });
+    return { inbox: inbox.name, ok: true, key_source: /env/.test(source) ? 'environment' : 'this computer', message: 'Resend accepted the key.' };
+  } catch (e) {
+    return { inbox: inbox.name, ok: false, message: hide(e.message) };
+  }
+}
+
+// ---------- scheduled jobs ----------
+
+export function scheduleView(cfg) {
+  const kind = scheduler();
+  const wanted = scheduledJobs(cfg.settings).map((j) => ({ kind: j.kind, time: j.time, days: j.weekdays.length }));
+  let installed = [];
+  try { installed = installedJobs().map((j) => ({ kind: j.kind })); } catch { /* can't read: none */ }
+  const same = wanted.length === installed.length && wanted.every((w) => installed.some((i) => i.kind === w.kind));
+  return { scheduler: kind, supported: kind === 'launchd' || kind === 'cron', wanted, installed, in_sync: same, command: 'sec schedule install', remove_command: 'claude-secretary uninstall' };
+}
+
+// The same install/remove as `sec schedule install`: launchd agents or crontab lines that run
+// `claude -p` with the tools in briefing_allowed_tools (which the dashboard can't change).
+// Always behind the confirm step.
+function scheduleAction(cfg, body) {
+  fields(body, ['action', 'confirmed']);
+  const action = text(body, 'action', { required: true, re: /^(install|remove)$/ });
+  if (!flag(body, 'confirmed')) throw new ConfirmError(action === 'install' ? 'This replaces your scheduled briefing jobs with the ones in Settings.' : 'This removes every scheduled briefing job.');
+  const view = scheduleView(cfg);
+  if (!view.supported) throw new ActionError(409, 'unsupported', `Scheduled jobs aren't supported on ${process.platform} yet. Use your system's task scheduler.`);
+  if (action === 'remove') { const r = removeSchedule(); logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: 'removed from the dashboard' }); return { ...r, schedule: scheduleView(cfg) }; }
+  if (!cfg.settingsFound) throw new ActionError(409, 'not_set_up', 'Save your settings first: no Settings.md yet.');
+  const claude = findClaude();
+  if (!claude) throw new ActionError(422, 'no_claude', 'Could not find the claude command. Run `sec schedule install --claude /path/to/claude` in a terminal.');
+  const r = installSchedule({ settings: cfg.settings, cwd: cfg.rootDir, claude, sec: findSec() });
+  logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.time}`).join(', ') || 'none' });
+  return { scheduler: r.scheduler, jobs: r.jobs.map((j) => ({ kind: j.kind, time: j.time })), schedule: scheduleView(cfg) };
+}
+
+// ---------- features: every capability, its state and where it is set up ----------
+
+export function featuresView(cfg, links) {
+  const s = cfg.settings;
+  const cal = { backend: s.calendar_backend, feeds: (s.calendar_feeds || []).length, apple: String(s.calendar_apple) === 'macos', permission: permission(s, 'manage_calendar') };
+  if (s.calendar_backend === 'remote-ics') { try { cal.file = !!s.calendar_file && fs.existsSync(calendarFile(s)); } catch { cal.file = false; } }
+  const ib = inboxes(s).map((i) => {
+    const row = { name: i.name, provider: i.provider };
+    if (isApiInbox(i)) { const src = inboxKeyFor(cfg.pointer, i).source; row.key = src === 'none' ? 'missing' : /RESEND_API_KEY_|resend_api_key_/.test(src) ? 'own' : 'shared'; }
+    return row;
+  });
+  const bank = bankView(cfg, links);
+  const eg = detectEngram(s);
+  let finished = 0;
+  try { finished = timeRecords(cfg).filter((r) => r.action === 'finish').length; } catch { /* none */ }
+  return {
+    calendar: { status: s.calendar_backend === 'connector' ? 'connected' : cal.file === false ? 'not_set_up' : 'on', ...cal },
+    email: { status: ib.length ? 'on' : 'off', inboxes: ib, list: usesInboxList(s), permission: permission(s, 'send_email') },
+    bank: { status: bank.items.length ? 'linked' : bank.configured ? 'keys_set' : 'not_connected', env: bank.env, linked: bank.items.length, last_sync: bank.items.map((i) => i.last_sync).filter(Boolean).sort().at(-1) || null },
+    study: { status: studyOn(s) ? 'on' : 'off', school: s.school || '', term_name: s.term_name || '' },
+    engram: { status: String(s.engram_home || '').trim().toLowerCase() === 'off' ? 'off' : eg ? 'detected' : 'not_detected', url: eg?.url || undefined },
+    time: { status: s.time_tracking ? 'on' : 'off', finished },
+    schedule: scheduleView(cfg),
+  };
+}
+
+export function timeView(cfg, { days = 0, now = Date.now() } = {}) {
+  const st = timeStats(cfg, { days, now });
+  return { enabled: !!cfg.settings.time_tracking, ...st, now: formatLocal(now, cfg.settings.timezone) };
+}
+
+// ---------- dispatch ----------
+
+export const ACTION_NAMES = [
+  'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'schedule',
+];
+
+export async function runAction(cfg, name, body, { links, now } = {}) {
+  try {
+    switch (name) {
+      case 'study/preview': fields(body, ['pattern']); return await coursePreview(cfg, text(body, 'pattern', { max: 160 }));
+      case 'study/sync-courses': fields(body, []); studyRequired(cfg); return await syncCourses(cfg);
+      case 'study/scan': fields(body, []); studyRequired(cfg); return await scan(cfg);
+      case 'study/plan': return await studyPlan(cfg, body, { now });
+      case 'study/session': return studySession(cfg, body);
+      case 'study/grade': return studyGrade(cfg, body);
+      case 'study/whatif': return studyWhatIf(cfg, body);
+      case 'bank/keys': return bankKeys(cfg, body);
+      case 'bank/link': fields(body, []); return await links.start(cfg);
+      case 'bank/sync': return await bankSync(cfg, body);
+      case 'bank/unlink': return await bankUnlink(cfg, body);
+      case 'email/key': return emailKey(cfg, body);
+      case 'email/test': return await emailTest(cfg, body);
+      case 'schedule': return scheduleAction(cfg, body);
+      default: throw new ActionError(404, 'not_found', 'No such action');
+    }
+  } catch (e) {
+    if (e instanceof ActionError) throw e;
+    if (e instanceof GateError) {
+      throw e.code === 'permission_off'
+        ? new ActionError(403, 'permission_off', `Changing your calendar is off (permission_manage_calendar). Set it to Ask or Auto in Settings to book from here.`)
+        : new ActionError(428, 'needs_confirmation', 'Confirm first: changing your calendar is set to Ask.');
+    }
+    if (e instanceof ConfirmError) throw new ActionError(428, 'needs_confirmation', e.message.replace(/ Get the user's yes, then re-run with --confirmed\.$/, ''));
+    // Errors from the lib functions are the user's to fix ("no assessment matches…"). Scrub any
+    // key this computer knows before the text leaves.
+    const c = plaidCreds(cfg.pointer);
+    const msg = allKeys(cfg.pointer).reduce((t, k) => scrubResend(t, k), scrubPlaid(String(e.message || 'Failed'), [c.clientId, c.secret]));
+    throw new ActionError(422, e.code === 'NEEDS_UNITS' ? 'needs_units' : 'failed', msg);
+  }
+}
+

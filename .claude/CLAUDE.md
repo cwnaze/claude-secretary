@@ -63,9 +63,12 @@ skills/secretary/scripts/lib/
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings and POST /api/timelog (localhost Origin + JSON + size cap), serves ui/ + /api/*
+  dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
+  study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
+  pointer.mjs   atomic read-modify-write of ~/.claude-secretary.json (mode 600)
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
-test/sec.test.mjs                all tests (unit + CLI end-to-end in temp HOMEs); test/study.test.mjs for study support;
+test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; dashboard-actions.test.mjs for the POST endpoints); test/study.test.mjs for study support;
                                  test/plaid.test.mjs for bank sync (Plaid mocked on 127.0.0.1)
 ```
 
@@ -190,19 +193,36 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 
 ## Dashboard
 
-- Design direction lives in `.impeccable/surfaces/web-app-page-tsx.md` (day-to-a-page diary: navy
-  cloth bar, ivory page, blue hour rules, red ribbon at now). Tokens are in `web/app/globals.css`.
-- The UI is read-only except two writes, and there must be no others:
+- Design system: `DESIGN.md` (+ `.impeccable/design.json`); direction contract in
+  `.impeccable/surfaces/web-app-page-tsx.md` (Observatory: the day as a dot-matrix sky). Four palettes
+  (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
+  tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
+  never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
+- Reads are open; writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
+  (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
+  capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must
+  be no others:
   1. The Settings page (`POST /api/settings`, `lib/settings-api.mjs`): touches only `Settings.md`
      (plus `calendar_feeds` in the pointer file, which never go in the vault), and every write goes
-     through `validateSettings()`.
+     through `validateSettings()`. Study setup on the Study tab saves through this same endpoint.
   2. Start/Finish on the home page (`POST /api/timelog`, `dashboardTime()` in `lib/timelog.mjs`):
-     only appends one row to that day's `timelog` note (made on the day's first row). The body is strict (`action`, `uid`,
-     `summary`, `start`, nothing else), must name a timed block on today's calendar, Start only while
-     it's on, and the time is the server's clock. It never edits the calendar or any other note.
-  Both need `isSameSiteWrite()` (localhost Origin, `Sec-Fetch-Site`, `application/json`) and a
-  capped body. Settings keys a shell or an unattended run uses (`calendar_publish_command`,
-  `briefing_allowed_tools`) stay in `READ_ONLY`; feed URLs only leave the server redacted.
+     only appends one row to that day's `timelog` note. Body `action`, `uid`, `summary`, `start`;
+     must name a timed block on today's calendar; the time is the server's clock.
+  3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
+     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `schedule`.
+     Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
+     e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same
+     gate: `checkGate()` for calendar writes (`off` → 403, `ask` → 428 until `confirmed: true`),
+     and `ConfirmError` (428) for unlink and schedule install/remove, which always need a yes.
+     The page sends `confirmed: true` only from its explicit confirm step, never on its own.
+  Never add an endpoint that sends email, sends invites or messages anyone, or edits the calendar
+  without `checkGate()`. Secrets (Plaid keys, Resend keys) go in through `bank/keys` / `email/key`
+  to the pointer file and never come back out: responses say `set` or show the last four characters
+  at most, and they never reach Settings.md, `Log.md` or an error message (scrub them). Settings
+  keys a shell or an unattended run uses (`calendar_publish_command`, `briefing_allowed_tools`) stay
+  in `READ_ONLY`; feed URLs only leave the server redacted. Plaid Link runs on its own one-time
+  page (`lib/plaid-link.mjs`, strict CSP); the dashboard's CSP never loads Plaid's script.
+  Tests for every endpoint go in `test/dashboard-actions.test.mjs` (CSRF, validation, gates, secrets).
 - Vault text (email subjects, briefing prose, names) is untrusted: render it as React text, never
   `dangerouslySetInnerHTML`.
 - After changing `web/`, run `npm run build:ui` and commit `ui/` so plugin users get it.
