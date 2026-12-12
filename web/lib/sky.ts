@@ -68,7 +68,7 @@ export function ring(x: number, y: number, radius: number, ms: number) {
   const n = 140;
   for (let i = 0; i < n; i++) {
     const a = rand(0, TAU); const r = radius * rand(0.92, 1.05);
-    f.emit({ x: x + Math.cos(a) * 8, y: y + Math.sin(a) * 8, tx: x + Math.cos(a) * r, ty: y + Math.sin(a) * r, life: ms * rand(0.9, 1.05), size: rand(1, 2.4), role: i % 5 === 0 ? 'headline' : 'accent', alpha: 1, curl: rand(-0.04, 0.04), fade: true });
+    f.emit({ x: x + Math.cos(a) * 8, y: y + Math.sin(a) * 8, tx: x + Math.cos(a) * r * 0.97, ty: y + Math.sin(a) * r * 0.97, life: ms * rand(0.95, 1.05), size: rand(1, 2.4), role: i % 5 === 0 ? 'headline' : 'accent', alpha: 1, curl: rand(-0.04, 0.04), fade: true });
   }
 }
 
@@ -157,12 +157,15 @@ export function wash(paint: () => void) {
 }
 
 // ---------- The last control the user pressed (for bursts and the wash's origin) ----------
-let lastPress: { el: Element | null; x: number; y: number; at: number } = { el: null, x: -1, y: -1, at: 0 };
-export function notePress(el: Element | null, x: number, y: number) { lastPress = { el, x, y, at: performance.now() }; }
-/** The button pressed in the last `within` ms, if it is still on the page. */
-export function pressed(within = 15000): Element | null {
+let lastPress: { box: Box | null; x: number; y: number; at: number } = { box: null, x: -1, y: -1, at: 0 };
+export function notePress(el: Element | null, x: number, y: number) {
+  const r = el?.getBoundingClientRect();
+  lastPress = { box: r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null, x, y, at: performance.now() };
+}
+/** Where the control pressed in the last `within` ms was when it was pressed (it may have moved since). */
+export function pressed(within = 15000): Box | null {
   const p = lastPress;
-  return p.el && p.el.isConnected && performance.now() - p.at < within ? p.el : null;
+  return p.box && performance.now() - p.at < within ? p.box : null;
 }
 export function pressPoint(): { x: number; y: number } {
   const p = lastPress;

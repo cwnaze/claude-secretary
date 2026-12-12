@@ -374,11 +374,8 @@ canvas[data-drift] { position: absolute; inset: -18px -12px; width: calc(100% + 
 
   /* The palette wash: the new look spreads from the pressed swatch; stars ride its edge. */
   :root[data-wash] header { view-transition-name: none; }
-  :root[data-wash] canvas[data-sky] { view-transition-name: sky; }
   :root[data-wash]::view-transition-old(root) { animation: none; }
   :root[data-wash]::view-transition-new(root) { animation: wash 900ms var(--ease) both; }
-  :root[data-wash]::view-transition-group(sky), :root[data-wash]::view-transition-new(sky) { animation: none; }
-  :root[data-wash]::view-transition-old(sky) { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

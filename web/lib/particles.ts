@@ -195,7 +195,7 @@ export class Field {
   wake() { this.wokeAt = performance.now(); this.kick(); }
 
   destroy() {
-    cancelAnimationFrame(this.raf); this.running = false;
+    cancelAnimationFrame(this.raf); clearTimeout(this.timer); this.running = false;
     this.ro?.disconnect(); this.io?.disconnect();
     for (const f of this.off) f();
     this.off = []; this.n = 0; this.onFrame = null;
@@ -204,7 +204,7 @@ export class Field {
   // Start the loop if it can run, or draw one frame if it cannot (reduced motion / redraw).
   private kick(redraw = false) {
     if (this.still || !this.page || !this.visible) {
-      cancelAnimationFrame(this.raf); this.running = false;
+      cancelAnimationFrame(this.raf); clearTimeout(this.timer); this.running = false;
       if (redraw || this.still) this.draw(performance.now());
       return;
     }
@@ -219,15 +219,19 @@ export class Field {
     if (!this.running) return;
     const resting = this.n > 0 && this.ambientOnly(t);
     const cap = resting ? this.idleFps : this.fps;
-    if (this.last && t - this.last < 1000 / cap - 2) { this.raf = requestAnimationFrame(this.loop); return; }
+    if (this.last && t - this.last < 1000 / cap - 2) { this.later(1000 / cap - (t - this.last)); return; }
     const dt = this.last ? Math.min(0.1, (t - this.last) / 1000) : 1 / cap;
     this.last = t;
     this.onFrame?.(t, dt);
     const asleep = this.step(t, dt);
     this.draw(t);
     if ((this.n === 0 && !this.onFrame) || asleep) { this.running = false; return; }
-    this.raf = requestAnimationFrame(this.loop);
+    const next = this.n > 0 && this.ambientOnly(t) ? this.idleFps : this.fps;
+    if (next < 50) this.later(1000 / next - 4); else this.raf = requestAnimationFrame(this.loop);
   };
+  // Low frame rates wait on a timer rather than polling every display frame.
+  private timer = 0;
+  private later(ms: number) { clearTimeout(this.timer); this.timer = window.setTimeout(() => { this.raf = requestAnimationFrame(this.loop); }, Math.max(0, ms)); }
 
   // True when only drifting / holding stars remain (they can run at the idle frame rate).
   private ambientOnly(t: number): boolean {
