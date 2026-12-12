@@ -66,15 +66,20 @@ Obsidian without the plugin.
   grades and check what-ifs; store Plaid and Resend keys on this computer (never shown again), link,
   sync and unlink banks; test an inbox's key with a read; install or remove scheduled briefings.
   It never sends email, sends invites or messages anyone.
-- **Chat with Claude from the dashboard.** A small circular launcher in the bottom-right corner
-  (chatbot-style) opens a panel for sending messages to Claude acting as the secretary. It has a
-  **new session** button; it does not list, switch between, or navigate other sessions. Any
+- **Chat with Claude from the dashboard, typed or by voice** (#52). A small circular launcher in the
+  bottom-right corner (chatbot-style, holding a small particle orb) opens a panel for talking to
+  Claude acting as the secretary. It has a **new session** button; it does not list, switch
+  between, or navigate other sessions. Voice (`voice: on`) uses the browser's Web Speech API in and
+  out: push-to-talk, hands-free, barge-in, and a particle orb driven by mic level and speech. Any
   action Claude takes from chat goes through the normal secretary permission model and guard
-  hook, the same model the dashboard's own actions follow.
+  hook: calendar changes come back as proposals that the server checks against
+  `permission_manage_calendar` (ask: a confirm card, or a spoken yes; auto: done at once; off:
+  refused) and runs through `sec ics`; sending email, invites or messages is never possible.
 - **Chat backend is the user's locally running Claude Code**, with the secretary plugin loaded,
   using the user's own Claude Code install, account and permission settings. No separate API key
-  or hosted model service.
-- Undecided: whether replies stream.
+  or hosted model service. `POST /api/chat/message` runs `claude -p` (stream-json in and out,
+  resumed by session id) with only `sec` and the connector read/draft tools allowed.
+- Replies stream: the page shows and speaks them sentence by sentence as they arrive.
 - Settings writes must respect the same validation as the wizard (`validateSettings()`), and must
   not loosen permission defaults on the user's behalf.
 - Permissions: `permission_send_email`, `permission_send_invites`, `permission_contact_people`,
