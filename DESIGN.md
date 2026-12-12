@@ -424,6 +424,13 @@ A canvas sky inside a circle (max 720px): six rings of 48 half-hour points. Even
 ### Motion
 One easing, `cubic-bezier(0.16, 1, 0.3, 1)`: 160ms for colour and border, 120ms for the press, 200ms for the fold chevron, 240ms for the tab underline, 260ms for the dialog rise. The dial twinkles each star on its own 7–12s sine at 12fps, settles its intro and every newly arrived event over 1600ms as particles drifting into place, and pauses when the page or dial is hidden. Loading panels breathe (1.6s).
 
+Around the dial, motion is one-shot and calm (#47): panels rise 10px and fade in over 520ms in a 50ms stagger when a page's data arrives; tab changes cross-fade through the View Transitions API (the top bar holds still); figures (spend, counts) count to a new value over 600ms; the now-dot eases to its new minute and a hovered constellation blooms over about 200ms; ghost buttons scale to 0.97 on press; rows arriving in action lists (`[data-rows]`) slide up 6px; running actions show three slow dots. A hidden tab pauses every CSS animation.
+
+### Action states
+- **Confirm step:** an inline strip on ground with a 1px accent border (alert for destructive), the exact consequence in body text, Cancel (ghost) and the yes (small primary). It replaces the action's button in place; nothing confirms on its own.
+- **Outcome line:** 13.5px 600 text under the action, ok or alert tone, muted for "can't from here".
+- **Field:** a tracked mono 11px label above a standard input (`.field`), in an auto-fit grid (`.fields`).
+
 **The Still Sky Rule.** Under `prefers-reduced-motion: reduce` every CSS animation and transition collapses to 0.01ms and the dial draws a single static frame (no twinkle, no pulse, no settle) and stops its loop.
 
 ## Do's and Don'ts

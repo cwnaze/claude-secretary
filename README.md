@@ -278,25 +278,32 @@ Secretary through Claude.
 
 `sec ui` serves a dashboard at `http://localhost:7410/` (`--port` to change it,
 `--open` to open your browser). Outside Claude Code, run `npx claude-secretary ui`; it reads the
-same vault and doesn't need Claude Code running. The home page is today's briefing: your day ruled by the hour
-with the current time marked, drafts held for your OK, blocked send attempts, follow-ups due,
-people to reach this week, and this month's spend. Expenses shows a month against your budget,
-the ledger (bank-synced charges marked pending until they post) and when each linked bank last
-synced. Contacts is your address book: search,
-who's due a catch-up or has a birthday coming, and for each person their details, open
-follow-ups, meetings and notes. Rows open the note in Obsidian. During a block on today's
-calendar, the home page shows **Start**, then **Finish**: the times go in a Time log note in
-your vault, and Claude uses them to learn how long each kind of task really takes (see
-[Time tracking](#time-tracking)). The Settings
-page edits `Settings.md`: permissions, profile, working hours, calendar, briefing times and vault
-options, checked by the same validation as setup. The other sections aren't built yet.
+same vault and doesn't need Claude Code running. The home page is today's day dial and briefing: the current block with **Start** and **Finish**
+(the times go in a Time log note, and Claude learns how long each kind of task takes; **Time**
+shows it per kind against plan), drafts held for your OK, blocked send attempts, follow-ups due,
+people to reach this week, and this month's spend. Every feature has a home you can find, set up
+and use from the page:
 
-The server only listens on 127.0.0.1 and refuses requests for any other host name. It writes
-in two places only. The Settings page changes only the keys you edited in `Settings.md` (your own
-notes and extra keys stay). Start and Finish add one row to that day's Time log note, for a block
-that is on today's calendar, at the server's clock. Both only accept JSON from a localhost page. The upload command and the tools a
-scheduled briefing may use can't be changed from the page; edit those in Obsidian. Calendar feed
-links are shown shortened, because they often contain private keys. It follows your system's light or dark setting.
+- **Settings** opens with **Features**: calendar, email inboxes, bank sync, student support,
+  engram, time tracking and scheduled briefings, each with its state and a link to where it's set
+  up. It edits `Settings.md` (checked by the same validation as setup), takes a Resend API key per
+  inbox with **Test connection**, and installs or removes the scheduled briefings on this computer.
+- **Study** is always there. Off, it offers **Turn on student support** (school, term dates and the
+  course-code pattern, with a preview of what it finds on your calendar). On: **Sync courses**,
+  **Scan for exams**, **Plan study** for an exam (preview the blocks, then book them, after your
+  yes when calendar changes are set to Ask), done/missed on sessions, score entry with
+  "what do I need?" per course, and engram's reviews, practice scores and links when it's installed.
+- **Expenses** has **Bank sync**: paste your Plaid keys (kept on this computer, never shown again),
+  **Link a bank**, **Sync now**, and unlink (with a confirmation).
+- **Inbox** and **Contacts** show triage and your address book; rows open the note in Obsidian.
+
+The server only listens on 127.0.0.1 and refuses requests for any other host name. Its writes are
+narrow: each is one named action that only a page served by it can send (localhost Origin, JSON
+body), running the same code and permission check as the matching `sec` command. `ask` means the
+page shows what will happen and waits for your yes. Nothing on the dashboard sends email, sends
+invites or messages anyone. The upload command and the tools a scheduled briefing may use can't be
+changed from the page; edit those in Obsidian. Calendar feed links are shown shortened, because they
+often contain private keys. Four palettes, light or dark, from the dots in the top bar.
 
 ## Development
 

@@ -73,7 +73,8 @@ otherwise. Keep it to as few rounds as possible:
    `mcp__claude_ai_Gmail__get_thread`). For `resend` ask for:
    - the **from address** (`resend_from`, e.g. `Name <you@their-domain.com>`) on a
      domain they verified in Resend;
-   - the **API key**. Best: they run `pbpaste | sec email key set` (or set
+   - the **API key**. Best: they paste it into the dashboard (`sec ui` → Settings →
+     the inbox's API key), or run `pbpaste | sec email key set` (or set
      `RESEND_API_KEY`) themselves so the key never enters the chat. If they paste
      it to you, pass it as `--set resend_api_key=...`: it is written only to
      `~/.claude-secretary.json`, never the vault. Never repeat the key back.
@@ -97,7 +98,8 @@ otherwise. Keep it to as few rounds as possible:
    imported as expenses automatically. It needs their own Plaid account
    (dashboard.plaid.com; Sandbox is free for trying it, Production needs Plaid's
    approval). Ask for the environment (`plaid_env`: `sandbox` or `production`).
-   Best: they run `printf '%s %s' "<client_id>" "<secret>" | sec plaid key set --env <env>`
+   Best: they paste them into the dashboard (`sec ui` → Expenses → Bank sync, which can also
+   link the bank), or run `printf '%s %s' "<client_id>" "<secret>" | sec plaid key set --env <env>`
    themselves so the secret never enters the chat; if they paste them to you, pass
    `--set plaid_client_id=... --set plaid_secret=... --set plaid_env=...`: written only to
    `~/.claude-secretary.json`, never the vault. Never repeat the secret back. After
