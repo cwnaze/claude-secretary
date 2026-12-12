@@ -84,6 +84,12 @@ messages are one slash command ending in `duet`, e.g.
 nobody is watching the session:
 - **Never ask questions** (no AskUserQuestion, no "want me to…?"). Make the
   safe choice and list anything that needs the user under Heads-up.
+- **No permission prompts either**: a prompt waits for an answer nobody gives.
+  Use only `sec` (pass note bodies as a heredoc on the `sec` command itself,
+  `sec note new ... --stdin <<'EOF'`, never the Write tool or a pipe into
+  `sec`) and the connector read / create-draft tools the session is allowed
+  (`sec duet setup` lists them). If a step needs any other tool, skip it and
+  say under Heads-up what wasn't checked.
 - **Draft only.** Keep the permission model (`sec can`, the guard), but in
   duet mode every outbound action is left as a draft whatever its level:
   `ask` means "leave a draft", and so does `auto`. Never pass `--confirmed`,

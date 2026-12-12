@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
-import { duetRoutines, triageTimes, bankTimes, describeDays, standingRule, validateDuetSettings, allLogRows } from '../skills/secretary/scripts/lib/duet.mjs';
+import { duetRoutines, triageTimes, bankTimes, describeDays, standingRule, validateDuetSettings, allLogRows, sessionName, sessionTools, remoteControl, KNOWN_CONNECTOR_TOOLS } from '../skills/secretary/scripts/lib/duet.mjs';
+import { classify } from '../skills/secretary/scripts/lib/guard.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
@@ -133,7 +134,7 @@ test('CLI duet setup: checks, Remote Control steps, standing rule, routines per 
   assert.equal(r.ready, true, JSON.stringify(r.problems));
   assert.deepEqual(r.plugin, { installed: true, id: 'secretary@cwnaze', scope: 'user', version: '1.0.0', enabled: true });
   assert.equal(r.session_name, 'Front Desk');
-  assert.equal(r.remote_control.command, 'claude remote-control --name "Front Desk"');
+  assert.equal(r.remote_control.command, "claude remote-control --name 'Front Desk'");
   assert.equal(r.remote_control.dir, path.join(sb.home, 'V'));
   assert.ok(r.remote_control.start.startsWith(`cd '${path.join(sb.home, 'V')}' && claude remote-control`));
   assert.match(r.remote_control.resume, /claude remote-control --continue$/);
@@ -142,7 +143,8 @@ test('CLI duet setup: checks, Remote Control steps, standing rule, routines per 
   assert.equal(r.features.bank_sync, 'off (no bank linked)');
   assert.equal(r.features.study_support, 'off');
   assert.ok(r.session_tools.includes('Bash(sec *)'));
-  assert.ok(r.text.includes('claude remote-control --name "Front Desk"'));
+  assert.ok(r.text.includes("claude remote-control --name 'Front Desk'"));
+  assert.match(r.text, /about 4 hours after the server stops/);
   assert.ok(r.text.includes('/secretary:briefing morning duet'));
   assert.ok(!r.text.includes('/secretary:briefing evening duet'));
 
@@ -212,4 +214,78 @@ test('skills: duet mode in the core, briefing, inbox, expenses and study skills'
   const help = spawnSync(process.execPath, [SEC, 'help'], { encoding: 'utf8' }).stdout;
   assert.match(help, /duet setup/);
   assert.match(help, /Legacy local scheduler/);
+});
+
+test('duet review: a hand-edited session name never reaches a printed command', () => {
+  const evil = { ...defaultSettings(), duet: 'on', duet_session_name: '"$(touch /tmp/pwned)"' };
+  assert.equal(sessionName(evil), 'Secretary');
+  const rc = remoteControl(evil, { dir: "/tmp/it's here" });
+  assert.equal(rc.command, "claude remote-control --name 'Secretary'");
+  assert.equal(rc.start, "cd '/tmp/it'\\''s here' && claude remote-control --name 'Secretary'");
+  assert.ok(duetRoutines(evil).every((x) => !x.duet_text.includes('$(')));
+
+  const sb = sandbox();
+  sb.init('duet=on');
+  const sp = path.join(sb.home, 'V', 'Secretary', 'Settings.md');
+  fs.writeFileSync(sp, fs.readFileSync(sp, 'utf8').replace(/^duet_session_name:.*$/m, 'duet_session_name: "$(touch /tmp/pwned)"'));
+  const r = sb.run('duet', 'setup');
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!r.out.includes('$(touch'), 'the bad name is never printed');
+  assert.ok(r.json.problems.some((p) => /duet_session_name in Settings.md is not a valid name/.test(p)));
+  assert.equal(r.json.session_name, 'Secretary');
+  const txt = sb.run('duet', 'setup', '--text').out;
+  assert.ok(!txt.includes('$(touch'));
+});
+
+test('duet review: session tools follow the backends; never a gated tool', () => {
+  const base = { ...defaultSettings(), duet: 'on' };
+  // Single connector inbox with no server: a hint with Gmail names, nothing guessed into the list.
+  let t = sessionTools(base);
+  assert.deepEqual(t.tools, ['Bash(sec *)']);
+  assert.equal(t.hints.length, 1);
+  assert.match(t.hints[0], /create-draft tools, never send/);
+  // Resend only, remote-ics: just sec.
+  t = sessionTools({ ...base, email_backend: 'resend', resend_from: 'a@b.co' });
+  assert.deepEqual(t, { tools: ['Bash(sec *)'], hints: [] });
+  // Named Gmail inbox: its read + draft tools; unknown server: a hint; connector calendar: a hint.
+  t = sessionTools({ ...base, calendar_backend: 'connector', email_inboxes: ['p', 'w', 'x'],
+    inbox_p_provider: 'connector', inbox_p_server: 'claude_ai_Gmail', inbox_w_provider: 'connector', inbox_w_server: 'outlook', inbox_x_provider: 'resend' });
+  assert.ok(t.tools.includes('mcp__claude_ai_Gmail__search_threads'));
+  assert.ok(t.tools.includes('mcp__claude_ai_Gmail__create_draft'));
+  assert.ok(!t.tools.some((x) => /send|reply|forward/.test(x)));
+  assert.ok(t.hints.some((h) => /mcp__outlook__/.test(h)));
+  assert.ok(t.hints.some((h) => /calendar connector: its read tools only/.test(h)));
+  // A gated tool in briefing_allowed_tools is not passed on.
+  t = sessionTools({ ...base, briefing_allowed_tools: ['Bash(sec *)', 'mcp__claude_ai_Gmail__send_message'] });
+  assert.deepEqual(t.tools, ['Bash(sec *)']);
+  for (const [server, names] of Object.entries(KNOWN_CONNECTOR_TOOLS)) {
+    for (const n of names) assert.equal(classify(`mcp__${server}__${n}`, {}), null, n);
+  }
+  // Shown in setup.
+  const sb = sandbox();
+  sb.init('duet=on', 'email_inboxes=p', 'inbox_p_provider=connector', 'inbox_p_server=claude_ai_Gmail');
+  const r = sb.run('duet', 'setup').json;
+  assert.ok(r.session_tools.includes('mcp__claude_ai_Gmail__get_thread'));
+  assert.match(r.text, /mcp__claude_ai_Gmail__create_draft/);
+  assert.match(r.text, /permission prompt nobody answers/);
+});
+
+test('duet review: triage skips slots near a brief only on days that have it', () => {
+  const s = { ...defaultSettings(), work_days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'], briefing_days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+    work_start: '09:00', work_end: '18:00', briefing_morning: '09:30', briefing_evening: '18:00', duet_triage_every_hours: 3 };
+  const tri = duetRoutines(s).filter((x) => x.id === 'triage');
+  assert.deepEqual(tri.map((x) => [x.days, x.times]), [
+    [['mon', 'tue', 'wed', 'thu', 'fri'], ['12:00', '15:00']],
+    [['sat'], ['09:00', '12:00', '15:00', '18:00']],
+  ]);
+  assert.deepEqual(triageTimes(s, { withBriefs: false }), ['09:00', '12:00', '15:00', '18:00']);
+});
+
+test('duet review: duet mode allows only sec and connector read/draft tools', () => {
+  const skill = (n) => fs.readFileSync(path.join(here, '..', 'skills', n, 'SKILL.md'), 'utf8');
+  assert.match(skill('secretary'), /No permission prompts either/);
+  assert.match(skill('secretary'), /never the Write tool/);
+  for (const n of ['briefing', 'inbox', 'expenses', 'study']) {
+    assert.match(skill(n), /Only `sec` \(note bodies as a heredoc on the `sec` command\) and the allowed connector read\/draft tools/, n);
+  }
 });

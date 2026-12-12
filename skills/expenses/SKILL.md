@@ -47,7 +47,7 @@ hours while a bank is linked. Follow the core skill's **Duet mode**: run
 `sec duet log bank --summary "<n new, n updated>"` (`--status "failed: <why>"`
 on an error; a bank that needs signing in again is reported, not relinked) and
 reply in at most 5 plain lines: new expenses, budget warnings, banks that need
-attention. No banks linked: log that and say so in one line.
+attention. No banks linked: log that and say so in one line. Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 
 Optional: card and bank transactions become expense notes on their own. Check
 with `sec plaid status` (`configured`, linked `items` with `last_sync`).

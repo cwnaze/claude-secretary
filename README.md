@@ -133,8 +133,13 @@ See [safety.md](skills/secretary/references/safety.md#claude-duet).
 - Duet checks your apps every few hours, so it may not see something urgent right away.
 - Duet's background work counts toward your plan's usage limits (the weekly limit).
 - Duet asks before messaging a session unless you give it the standing rule above.
-- Let the session run `Bash(sec *)` (and the connector read tools in `briefing_allowed_tools`)
-  without asking: a permission prompt waits until someone answers it.
+- The session must be allowed to run, without asking, `Bash(sec *)` and the read and
+  create-draft tools of your email and calendar connectors (e.g. Gmail `search_threads`,
+  `get_thread`, `create_draft`; never send tools). `sec duet setup` lists them for your inboxes
+  and backends. Otherwise the first unattended run stops at a permission prompt that waits until
+  someone answers it. Duet runs use only those tools and skip (and report) anything else.
+- `claude remote-control --continue` brings a stopped session back for about 4 hours; after that,
+  start a new one.
 
 ### Legacy local scheduler
 

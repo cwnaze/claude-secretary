@@ -25,6 +25,7 @@ mode**: `sec study scan`, then `sec duet log study --summary "<n new, n moved,
 n due for a plan, n missed>"` (not `sec log`), and reply in at most 5 plain
 lines: new or moved exams, exams due for a plan, units still unknown. Never
 book or reschedule from a Duet run; the user does that in a normal session.
+Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 
 Start with `sec config`. If `study_support` is not `on`, every `sec study`
 command exits 1: ask whether the user is a student and offer to turn it on

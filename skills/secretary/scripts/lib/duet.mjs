@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { studyOn } from './config.mjs';
 import { inboxes } from './email.mjs';
+import { classify } from './guard.mjs';
 
 export const DUET_ACTION = 'duet_run';
 export const DEFAULT_SESSION = 'Secretary';
@@ -24,7 +25,11 @@ const DAY_NAMES = { sun: 'Sun', mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', 
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export const duetOn = (s) => ['on', 'true', 'yes'].includes(String(s.duet ?? 'off').toLowerCase());
-export const sessionName = (s) => String(s.duet_session_name ?? '').trim() || DEFAULT_SESSION;
+// Validated at use too: Settings.md can be edited by hand, and the name is printed inside shell
+// commands and Duet routines. Anything outside SESSION_NAME falls back to the default.
+const rawName = (s) => String(s.duet_session_name ?? '').trim();
+export const sessionNameValid = (s) => !rawName(s) || SESSION_NAME.test(rawName(s));
+export const sessionName = (s) => (rawName(s) && SESSION_NAME.test(rawName(s)) ? rawName(s) : DEFAULT_SESSION);
 
 export function validateDuetSettings(s) {
   const errs = [];
@@ -54,13 +59,14 @@ export function describeDays(days) {
 
 const joinTimes = (ts) => (ts.length > 1 ? `${ts.slice(0, -1).join(', ')} and ${ts.at(-1)}` : ts[0]);
 
-// Inbox triage times: every N hours from work_start to work_end on work days, leaving out any
-// slot within an hour of a brief (the morning and evening briefs triage too). N = 0: none.
-export function triageTimes(s) {
+// Inbox triage times: every N hours from work_start to work_end, leaving out any slot within an
+// hour of a brief (the morning and evening briefs triage too). `withBriefs` = false for a day
+// without briefs (not in briefing_days), where no slot is skipped. N = 0: none.
+export function triageTimes(s, { withBriefs = true } = {}) {
   const every = Number(s.duet_triage_every_hours ?? 3);
   const start = mins(s.work_start); const end = mins(s.work_end);
   if (!Number.isInteger(every) || every <= 0 || start === null || end === null || end <= start) return [];
-  const briefs = ['briefing_morning', 'briefing_evening'].map((k) => mins(s[k])).filter((m) => m !== null);
+  const briefs = withBriefs ? ['briefing_morning', 'briefing_evening'].map((k) => mins(s[k])).filter((m) => m !== null) : [];
   const out = [];
   for (let t = start; t <= end; t += every * 60) if (!briefs.some((b) => Math.abs(b - t) < 60)) out.push(hhmm(t));
   return out;
@@ -93,10 +99,15 @@ export function duetRoutines(s, { plaidLinked = 0 } = {}) {
   };
   brief('morning', 'Morning brief', `What to do today${hasInbox ? ', with inbox triage' : ''}; written to Briefings/`);
   brief('evening', 'Evening wrap', `Done today, left over, tomorrow${hasInbox ? ', with inbox triage' : ''}; written to Briefings/`);
-  const tt = hasInbox ? triageTimes(s) : [];
-  if (tt.length && workDays.length) {
-    add({ id: 'triage', name: 'Inbox triage', message: '/secretary:inbox triage duet', times: tt, days: workDays,
-      does: `Sorts new mail into buckets, drafts replies (never sends), refreshes follow-ups; every ${Number(s.duet_triage_every_hours)} h in work hours` });
+  if (hasInbox) {
+    // Work days with briefs skip slots next to a brief; work days without briefs don't.
+    const groups = [[workDays.filter((d) => briefDays.includes(d)), true], [workDays.filter((d) => !briefDays.includes(d)), false]];
+    for (const [days, withBriefs] of groups) {
+      const tt = triageTimes(s, { withBriefs });
+      if (!tt.length || !days.length) continue;
+      add({ id: 'triage', name: 'Inbox triage', message: '/secretary:inbox triage duet', times: tt, days,
+        does: `Sorts new mail into buckets, drafts replies (never sends), refreshes follow-ups; every ${Number(s.duet_triage_every_hours)} h in work hours` });
+    }
   }
   if (plaidLinked > 0) {
     add({ id: 'bank', name: 'Bank sync', message: '/secretary:expenses sync duet', times: bankTimes(s), days: [...DAYS],
@@ -119,15 +130,16 @@ export function standingRule(s) {
 export const shQuote = (p) => `'${String(p).replace(/'/g, `'\\''`)}'`;
 
 export function remoteControl(s, { dir }) {
-  const name = sessionName(s);
-  const command = `claude remote-control --name "${name}"`;
+  const name = sessionName(s); // validated, and quoted anyway
+  const command = `claude remote-control --name ${shQuote(name)}`;
   return {
     dir,
     command,
     start: `cd ${shQuote(dir)} && ${command}`,
     resume: `cd ${shQuote(dir)} && claude remote-control --continue`,
+    resume_note: 'works for about 4 hours after the server stops; after that, start it again with the first command',
     alternatives: [
-      `claude --remote-control "${name}"   (an interactive session you can also type in)`,
+      `claude --remote-control ${shQuote(name)}   (an interactive session you can also type in)`,
       `/remote-control ${name}   (inside a Claude Code session that is already open)`,
     ],
   };
@@ -154,10 +166,33 @@ export function pluginState() {
   return installed;
 }
 
+// Read and draft tools of the connectors Secretary knows by name. Never send/reply/forward or
+// calendar writes: every entry is also checked against the guard (classify() must not gate it).
+export const KNOWN_CONNECTOR_TOOLS = {
+  claude_ai_Gmail: ['search_threads', 'get_thread', 'list_labels', 'list_drafts', 'get_draft', 'create_draft', 'update_draft'],
+  claude_ai_Google_Calendar: ['list_calendars', 'list_events', 'get_event'],
+};
+const toolsOf = (server) => (KNOWN_CONNECTOR_TOOLS[server] || []).map((t) => `mcp__${server}__${t}`);
+
 // Tools the session needs to run without stopping for a permission prompt (a forwarded
-// prompt waits until someone answers it, so an unattended run would stall).
+// prompt waits until someone answers it, so an unattended run would stall), from the
+// configured backends. `hints` covers connectors whose tool names Secretary can't know.
 export function sessionTools(s) {
-  return [...new Set(['Bash(sec *)', ...(Array.isArray(s.briefing_allowed_tools) ? s.briefing_allowed_tools : []).map(String).filter(Boolean)])];
+  const tools = ['Bash(sec *)', ...(Array.isArray(s.briefing_allowed_tools) ? s.briefing_allowed_tools : []).map(String).filter(Boolean)];
+  const hints = [];
+  const conn = inboxes(s).filter((i) => i.provider === 'connector');
+  for (const i of conn) {
+    const label = i.legacy ? 'your email connector' : `inbox ${i.name}'s connector`;
+    if (i.server && KNOWN_CONNECTOR_TOOLS[i.server]) tools.push(...toolsOf(i.server));
+    else if (i.server) hints.push(`${label} (${i.server}): its search/read and create-draft tools (mcp__${i.server}__…), never send, reply or forward`);
+    else hints.push(`${label}: its search/read and create-draft tools, never send, reply or forward (Gmail: ${toolsOf('claude_ai_Gmail').join(', ')})`);
+  }
+  if (s.calendar_backend === 'connector') {
+    hints.push(`your calendar connector: its read tools only, never create, update or delete (Google Calendar: ${toolsOf('claude_ai_Google_Calendar').join(', ')})`);
+  }
+  // Belt and braces: nothing the guard would gate ever goes on the allow list.
+  const safe = [...new Set(tools)].filter((t) => !t.startsWith('mcp__') || classify(t, {}) === null);
+  return { tools: safe, hints };
 }
 
 export function duetSetup(cfg, { plugin = pluginState(), plaid = null, timeTracking = true } = {}) {
@@ -180,6 +215,7 @@ export function duetSetup(cfg, { plugin = pluginState(), plaid = null, timeTrack
     time_tracking: timeTracking ? 'on (Start/Finish in the dashboard; nothing for Duet to run)' : 'off',
   };
   const tools = sessionTools(s);
+  if (!sessionNameValid(s)) problems.push(`duet_session_name in Settings.md is not a valid name (letters, numbers, spaces and . _ - only), so "${DEFAULT_SESSION}" is used. Fix it with \`sec init --non-interactive --set duet_session_name=<name>\`.`);
   const res = {
     duet: duetOn(s) ? 'on' : 'off',
     session_name: sessionName(s),
@@ -188,7 +224,8 @@ export function duetSetup(cfg, { plugin = pluginState(), plaid = null, timeTrack
     plugin,
     features,
     remote_control: rc,
-    session_tools: tools,
+    session_tools: tools.tools,
+    session_tool_hints: tools.hints,
     standing_rule: standingRule(s),
     routines,
     vault_folder: cfg.rootDir,
@@ -209,11 +246,14 @@ export function setupText(r) {
     '   The first time it asks to trust the folder and "Enable Remote Control? (y/n)": answer y.',
     '   Leave that terminal open and the computer awake. If it stops, bring the session back with:',
     `     ${r.remote_control.resume}`,
+    `   (${r.remote_control.resume_note}.)`,
     `   (Or: ${r.remote_control.alternatives[0]}, or ${r.remote_control.alternatives[1]}.)`,
     '   Needs a claude.ai login on a Pro, Max, Ultra, Team or Enterprise plan (not an API key).',
     '   Let the session use these tools without asking (choose "don\'t ask again" the first time,',
     '   or add them to permissions.allow in ~/.claude/settings.json):',
-    `     ${r.session_tools.join(', ')}`,
+    ...r.session_tools.map((x) => `     ${x}`),
+    ...(r.session_tool_hints.length ? ['   and allow:', ...r.session_tool_hints.map((x) => `     - ${x}`)] : []),
+    '   Otherwise the first unattended run stops at a permission prompt nobody answers.',
     '');
   L.push('2. In Duet, add this standing rule (say it to Duet once):', '', `     ${r.standing_rule}`, '');
   if (r.routines.length) {

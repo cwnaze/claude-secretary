@@ -136,6 +136,12 @@ In duet mode nobody is watching, so the skills never confirm anything:
 - nothing is sent, invited or posted whatever the permission level, and no
   calendar, settings, label or archive changes: replies are drafts, and the
   summary Duet relays lists what waits for the user's approval;
+- only `sec` and the connector read / create-draft tools `sec duet setup` lists
+  are used (they are allowed in advance, so no prompt waits unanswered); a step
+  needing any other tool is skipped and reported, and `sec duet setup` never
+  lists a tool the guard would gate;
+- the session name is validated when used (a hand-edited bad name falls back to
+  `Secretary`) and shell-quoted in every printed command;
 - the run is logged (`sec duet log`, action `duet_run`) and `sec duet status`
   shows recent runs.
 

@@ -21,7 +21,7 @@ mode**: run *Triage* steps 1–5 below for every inbox (since the last triage
 note), draft replies for Urgent and Reply threads (drafts only, never send,
 archive or label), then `sec duet log triage --summary "<counts, urgent>"` and
 reply in at most 5 plain lines: urgent threads first, drafts waiting, inboxes
-that couldn't be reached, the triage note path. Don't ask anything.
+that couldn't be reached, the triage note path. Don't ask anything. Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 
 ## Inboxes
 

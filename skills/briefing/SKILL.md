@@ -170,6 +170,7 @@ rocks, Deadlines, Open loops (promises / waiting), People, Money, Suggestions
 Claude Duet sends `/secretary:briefing morning duet` (or `evening duet`) at
 `briefing_morning` / `briefing_evening` on `briefing_days`. Follow the core
 skill's **Duet mode** (no questions, drafts only, never `--confirmed`) and:
+- Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 - First `sec find --type briefing --where date=<today> --where kind=<kind>`.
   If one exists, write nothing, `sec duet log <kind> --summary "already written"`
   and reply with one line.
