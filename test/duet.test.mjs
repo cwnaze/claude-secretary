@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
-import { duetRoutines, triageTimes, bankTimes, describeDays, standingRule, validateDuetSettings, allLogRows, sessionName, sessionTools, remoteControl, KNOWN_CONNECTOR_TOOLS } from '../skills/secretary/scripts/lib/duet.mjs';
+import { duetRoutines, triageTimes, bankTimes, describeDays, standingRule, validateDuetSettings, allLogRows, sessionName, sessionTools, remoteControl, KNOWN_CONNECTOR_TOOLS, routineHealth, lastExpected, duetHealth, PING_MESSAGE } from '../skills/secretary/scripts/lib/duet.mjs';
 import { classify } from '../skills/secretary/scripts/lib/guard.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -288,4 +288,54 @@ test('duet review: duet mode allows only sec and connector read/draft tools', ()
   for (const n of ['briefing', 'inbox', 'expenses', 'study']) {
     assert.match(skill(n), /Only `sec` \(note bodies as a heredoc on the `sec` command\) and the allowed connector read\/draft tools/, n);
   }
+});
+
+test('CLI duet test: the one-off ping, and duet log ping marks it received', () => {
+  const sb = sandbox();
+  sb.init('duet=on', 'duet_session_name=Desk Mac');
+  let r = sb.run('duet', 'test');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.message, PING_MESSAGE);
+  assert.equal(r.json.message, '/secretary:secretary ping duet');
+  assert.match(r.json.duet_text, /send my Claude Code session "Desk Mac" this exact message.*\/secretary:secretary ping duet$/);
+  assert.equal(r.json.expect, 'Secretary is connected');
+  assert.equal(r.json.received, false);
+  const txt = sb.run('duet', 'test', '--text');
+  assert.match(txt.out, /Say this to Duet/);
+  assert.match(txt.out, /No ping received yet/);
+  assert.equal(sb.run('duet', 'status').json.ping.received, false);
+
+  assert.equal(sb.run('duet', 'log', 'ping', '--summary', 'Secretary is connected').code, 0);
+  const st = sb.run('duet', 'status').json;
+  assert.equal(st.ping.received, true);
+  assert.ok(st.ping.last);
+  assert.equal(st.recent_runs[0].job, 'ping');
+  r = sb.run('duet', 'test');
+  assert.equal(r.json.received, true);
+  assert.match(sb.run('duet', 'test', '--text').out, /Last ping received: \d{4}-/);
+  assert.match(sb.run('help').out, /duet test/);
+  const core = fs.readFileSync(path.join(here, '..', 'skills', 'secretary', 'SKILL.md'), 'utf8');
+  assert.match(core, /sec duet log ping --summary "Secretary is connected"/);
+});
+
+test('duet health: ok, missed past the grace period, failed, never', () => {
+  const wk = { id: 'morning', times: ['07:30'], days: ['mon', 'tue', 'wed', 'thu', 'fri'] };
+  // 2026-12-11 is a Friday, 2026-12-12 a Saturday.
+  assert.equal(lastExpected(wk, '2026-12-12T12:00'), '2026-12-11T07:30');
+  assert.equal(lastExpected(wk, '2026-12-11T07:29'), '2026-12-10T07:30');
+  const at = (iso) => Date.parse(`${iso}:00Z`);
+  const run = (when, status = 'done') => ({ when, job: 'morning', summary: '', status });
+  assert.equal(routineHealth(wk, [], { now: at('2026-12-11T12:00') }).state, 'never');
+  assert.equal(routineHealth(wk, [run('2026-12-11T07:31')], { now: at('2026-12-11T12:00') }).state, 'ok');
+  // Friday's brief is not missed until three hours after it was due.
+  assert.equal(routineHealth(wk, [run('2026-12-10T07:31')], { now: at('2026-12-11T10:00') }).state, 'ok');
+  assert.equal(routineHealth(wk, [run('2026-12-10T07:31')], { now: at('2026-12-11T10:31') }).state, 'missed');
+  assert.equal(routineHealth(wk, [run('2026-12-11T07:31', 'failed: no inbox')], { now: at('2026-12-11T12:00') }).state, 'failed');
+  // Over the weekend Friday's run still counts.
+  assert.equal(routineHealth(wk, [run('2026-12-11T07:31')], { now: at('2026-12-13T20:00') }).state, 'ok');
+  const s = { duet: 'on' };
+  assert.equal(duetHealth({ duet: 'off' }, []), 'off');
+  assert.equal(duetHealth(s, [{ state: 'never', last_run: null }]), 'set_up');
+  assert.equal(duetHealth(s, [{ state: 'ok', last_run: 'x' }, { state: 'never', last_run: null }]), 'running');
+  assert.equal(duetHealth(s, [{ state: 'ok', last_run: 'x' }, { state: 'missed', last_run: 'y' }]), 'stale');
 });

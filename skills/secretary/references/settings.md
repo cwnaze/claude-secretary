@@ -148,7 +148,7 @@ allowed to use without asking.
 ## Claude Duet (always-on)
 | Key | Default | Meaning |
 |---|---|---|
-| `duet` | off | `on` if you use Claude Duet to run secretary jobs on a schedule. `sec duet setup` then prints the Remote Control session to start, Duet's standing rule and the routines to paste into Duet |
+| `duet` | off | `on` if you use Claude Duet to run secretary jobs on a schedule. `sec duet setup` then prints the Remote Control session to start, Duet's standing rule and the routines to paste into Duet; `sec duet test` prints the one-off connection check. Also on the dashboard (Settings → Claude Duet) |
 | `duet_session_name` | Secretary | Name of the Claude Code Remote Control session Duet messages (`claude remote-control --name "<name>"`). Letters, numbers, spaces and `. _ -`, up to 60 characters |
 | `duet_triage_every_hours` | 3 | Inbox triage every N hours from `work_start` to `work_end` on `work_days`, skipping slots within an hour of a brief on days that have that brief. `0`: triage only with the morning and evening briefs (0–12) |
 

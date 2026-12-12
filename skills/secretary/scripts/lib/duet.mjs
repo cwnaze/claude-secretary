@@ -12,13 +12,21 @@ import path from 'node:path';
 import { studyOn } from './config.mjs';
 import { inboxes } from './email.mjs';
 import { classify } from './guard.mjs';
+import { formatLocal, addDays } from './tz.mjs';
 
 export const DUET_ACTION = 'duet_run';
 export const DEFAULT_SESSION = 'Secretary';
 export const BANK_EVERY_HOURS = 4;
 // Letters, digits, spaces and . _ - only: the name goes into a shell command and Duet's chat.
 export const SESSION_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$/;
-export const JOBS = ['morning', 'evening', 'triage', 'bank', 'study'];
+export const JOBS = ['morning', 'evening', 'triage', 'bank', 'study', 'ping'];
+// The one-off check after setup (`sec duet test`): Duet sends this once, the session logs a
+// `ping` run and answers "Secretary is connected".
+export const PING_MESSAGE = '/secretary:secretary ping duet';
+export const PING_REPLY = 'Secretary is connected';
+// How late a routine's run may be logged before it counts as missed: Duet only checks every
+// few hours, and a brief takes a while.
+export const GRACE_MIN = 180;
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { sun: 'Sun', mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat' };
@@ -169,7 +177,7 @@ export function pluginState() {
 // Read and draft tools of the connectors Secretary knows by name. Never send/reply/forward or
 // calendar writes: every entry is also checked against the guard (classify() must not gate it).
 export const KNOWN_CONNECTOR_TOOLS = {
-  claude_ai_Gmail: ['search_threads', 'get_thread', 'list_labels', 'list_drafts', 'get_draft', 'create_draft', 'update_draft'],
+  claude_ai_Gmail: ['search_threads', 'get_thread', 'get_message', 'list_labels', 'list_drafts', 'get_draft', 'create_draft', 'update_draft'],
   claude_ai_Google_Calendar: ['list_calendars', 'list_events', 'get_event'],
 };
 const toolsOf = (server) => (KNOWN_CONNECTOR_TOOLS[server] || []).map((t) => `mcp__${server}__${t}`);
@@ -302,7 +310,104 @@ export function duetStatus(cfg, { plaid = null } = {}) {
     routines: routines.map((r) => ({ id: r.id, name: r.name, message: r.message, days: r.days, times: r.times,
       last_run: all.find((x) => x.job === r.id)?.when || null })),
     recent_runs: all.slice(0, 20),
+    ping: { received: all.some((x) => x.job === 'ping'), last: all.find((x) => x.job === 'ping')?.when || null, check: '`sec duet test` prints the one-off check' },
     note: duetOn(s) ? 'Runs are logged by the session when Duet triggers them. `sec duet setup` prints the routines to paste into Duet.'
       : 'duet is off. Turn it on with `sec init --non-interactive --set duet=on`, then `sec duet setup`.',
   };
+}
+
+// ---------- the one-off connection check (`sec duet test`) ----------
+
+export function duetTest(cfg) {
+  const s = cfg.settings;
+  const name = sessionName(s);
+  const pings = duetRuns(cfg, 1000).filter((r) => r.job === 'ping');
+  const last = pings[0] || null;
+  const res = {
+    duet: duetOn(s) ? 'on' : 'off',
+    session_name: name,
+    message: PING_MESSAGE,
+    duet_text: `Right now, once: send my Claude Code session "${name}" this exact message, then tell me what it replies: ${PING_MESSAGE}`,
+    expect: PING_REPLY,
+    received: !!last,
+    last_ping: last ? last.when : null,
+  };
+  const L = [`Check the Duet connection to session "${name}" (do this once, right after setup)`, ''];
+  if (res.duet === 'off') L.push('Note: duet is off. Turn it on with `sec init --non-interactive --set duet=on` first.', '');
+  L.push('1. Start the session (see `sec duet setup --text`, step 1) and leave it running.',
+    '2. Say this to Duet:', '', `     ${res.duet_text}`, '',
+    `3. Duet should relay: "${PING_REPLY}".`,
+    '4. Check that the session logged it:  sec duet status   (ping.received: true)', '',
+    last ? `Last ping received: ${last.when}.` : 'No ping received yet.');
+  res.text = L.join('\n');
+  return res;
+}
+
+// ---------- run health (status, the dashboard) ----------
+
+const DOW = (date) => new Date(`${date}T00:00:00Z`).getUTCDay();
+
+// The latest local "YYYY-MM-DDTHH:MM" on or before `cutoff` when the routine should have run.
+export function lastExpected(routine, cutoff) {
+  const date0 = cutoff.slice(0, 10);
+  const times = [...routine.times].sort().reverse();
+  for (let d = 0; d <= 8; d++) {
+    const date = addDays(date0, -d);
+    if (!routine.days.includes(DAYS[DOW(date)])) continue;
+    for (const t of times) { const at = `${date}T${t}`; if (at <= cutoff) return at; }
+  }
+  return null;
+}
+
+// ok: ran since it was last due · failed: its last run reported a failure · missed: due (past
+// the grace period) and no run logged since · never: no run logged at all yet.
+export function routineHealth(routine, runs, { now = Date.now(), tz = 'UTC' } = {}) {
+  const mine = runs.filter((r) => r.job === routine.id);
+  const last = mine[0] || null;
+  const expected = lastExpected(routine, formatLocal(now - GRACE_MIN * 60000, tz));
+  let state = 'ok';
+  if (!last) state = 'never';
+  else if (/^failed/i.test(last.status)) state = 'failed';
+  else if (expected && last.when < expected) state = 'missed';
+  return { last_run: last?.when || null, last_status: last?.status || null, last_summary: last?.summary || null, expected, state };
+}
+
+// off · set_up (on, nothing has run yet) · running (runs logged, none missed) · stale (a routine
+// is past its time with no run, or its last run failed).
+export function duetHealth(s, routines) {
+  if (!duetOn(s)) return 'off';
+  if (routines.some((r) => r.state === 'missed' || r.state === 'failed')) return 'stale';
+  return routines.some((r) => r.last_run) ? 'running' : 'set_up';
+}
+
+// GET /api/duet: `sec duet setup` + `sec duet status` + `sec duet test`, for the dashboard.
+// Nothing secret is in any of it (no keys, tokens or feed URLs; setup never reads them).
+export function duetView(cfg, { plugin = pluginState(), plaid = null, timeTracking = true, now = Date.now() } = {}) {
+  const setup = duetSetup(cfg, { plugin, plaid, timeTracking });
+  const runs = duetRuns(cfg, 1000);
+  const tz = cfg.settings.timezone || 'UTC';
+  const routines = setup.routines.map((r) => ({ ...r, ...routineHealth(r, runs, { now, tz }) }));
+  const test = duetTest(cfg);
+  delete test.text;
+  const { text, ...rest } = setup; // eslint-disable-line no-unused-vars
+  return {
+    ...rest,
+    health: duetHealth(cfg.settings, routines),
+    routines,
+    triage_every_hours: Number(cfg.settings.duet_triage_every_hours ?? 3),
+    recent_runs: runs.slice(0, 20),
+    test,
+    now: formatLocal(now, tz),
+  };
+}
+
+// The quiet line on Today: on/off, health, and the latest brief run.
+export function duetIndicator(cfg, { now = Date.now(), plaid = null } = {}) {
+  const s = cfg.settings;
+  if (!duetOn(s)) return { on: false };
+  const runs = duetRuns(cfg, 1000);
+  const brief = runs.find((r) => r.job === 'morning' || r.job === 'evening') || null;
+  const tz = s.timezone || 'UTC';
+  const routines = duetRoutines(s, { plaidLinked: plaid?.linked || 0 }).map((r) => ({ ...r, ...routineHealth(r, runs, { now, tz }) }));
+  return { on: true, health: duetHealth(s, routines), last_brief: brief ? { job: brief.job, when: brief.when } : null, last_run: runs[0] ? { job: runs[0].job, when: runs[0].when } : null };
 }

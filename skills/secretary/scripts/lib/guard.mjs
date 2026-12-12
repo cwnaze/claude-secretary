@@ -9,7 +9,13 @@ const MSG_SERVER = /slack|discord|teams|telegram|whatsapp|signal|sms|twilio|imes
 
 const READ_ONLY = /(^|_)(get|list|search|find|read|fetch|query|lookup|view|show|describe|count|download|export)(_|$)/;
 const DRAFT = /draft/;
-const SEND = /(^|_)(send|reply|forward|respond|post|publish|dm|message|chat_?post|write_?message|broadcast)(_|$)|sendmessage|postmessage/;
+// "message" / "dm" count as a send only in the verb position ("message_user", "dm", "slack_message",
+// "write_message"); after another verb they are the object ("get_message", "trash_message",
+// "label_message", "update_message_labels"), which reads or files mail and contacts nobody.
+// "create_message" / "update_message" stay sends: on chat servers they post or edit a message.
+const SEND_VERB = /(^|_)(send|reply|forward|respond|post|publish|chat_?post|write_?message|broadcast)(_|$)|sendmessage|postmessage/;
+const OBJ_VERB = /(^|_)(get|list|search|find|read|fetch|query|lookup|view|show|describe|count|download|export|label|unlabel|trash|untrash|archive|unarchive|mark|unmark|star|unstar|move|delete|import|insert)_(\w+_)?(message|messages|dm|dms)(_|$)|(^|_)labels?(_|$)/;
+const SEND = { test: (t) => SEND_VERB.test(t) || (/(^|_)(message|dm)(_|$)/.test(t) && !OBJ_VERB.test(t)) };
 const CAL_WRITE = /(^|_)(create|update|delete|remove|move|patch|insert|modify|cancel|reschedule|respond|accept|decline|quick_?add|add|edit|set)(_|$)/;
 const CAL_NOUN = /event|calendar|meeting|invite|invitation|appointment|booking|schedule/;
 
