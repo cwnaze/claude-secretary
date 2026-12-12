@@ -111,6 +111,20 @@ export function createNote(cfg, { type, title, fields = {}, body = '', tags = []
   return file;
 }
 
+// Settings.md holds the permissions. Notes commands never write it (an agent allowed `sec *` could
+// otherwise turn its own permissions up); settings change only through `sec init --set`, the
+// wizard or the dashboard's Settings page, all of which validate.
+export class SettingsNoteError extends Error {}
+const fold = (f) => (process.platform === 'darwin' || process.platform === 'win32' ? f.toLowerCase() : f);
+const realish = (f) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+export function isSettingsNote(cfg, file) {
+  if (!cfg.settingsPath) return false;
+  return fold(realish(file)) === fold(realish(cfg.settingsPath));
+}
+export function refuseSettingsNote(cfg, file) {
+  if (isSettingsNote(cfg, file)) throw new SettingsNoteError('Settings.md is not edited with `sec note`. Change settings with `sec init --non-interactive --set key=value` (validated), the wizard, or the dashboard\'s Settings page.');
+}
+
 export function resolveNotePath(cfg, p) {
   const candidates = [p, path.join(cfg.vault, p), path.join(cfg.rootDir, p)];
   for (const c of candidates) {
@@ -118,6 +132,7 @@ export function resolveNotePath(cfg, p) {
       if (fs.existsSync(f) && fs.statSync(f).isFile()) {
         const real = path.resolve(f);
         if (!real.startsWith(path.resolve(cfg.vault) + path.sep)) throw new Error(`Refusing to edit a file outside the vault: ${real}`);
+        refuseSettingsNote(cfg, real);
         return real;
       }
     }
@@ -179,7 +194,10 @@ export function findNotes(cfg, { type = null, where = {} } = {}) {
   return out;
 }
 
-export function logAction(cfg, { action, target = '', summary = '', status = 'done' }) {
+// `source` (or $SECRETARY_SOURCE, set for the dashboard's voice/chat sessions) tags the summary,
+// e.g. "added (via voice)", so the log shows what was asked for by voice. Lowercase words only.
+export function logAction(cfg, { action, target = '', summary = '', status = 'done', source = process.env.SECRETARY_SOURCE }) {
+  if (source && /^[a-z][a-z-]{0,19}$/.test(String(source))) summary = `${summary ? `${summary} ` : ''}(via ${source})`;
   const f = path.join(cfg.rootDir, 'Log.md');
   if (!fs.existsSync(f)) {
     fs.mkdirSync(cfg.rootDir, { recursive: true });

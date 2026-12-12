@@ -64,6 +64,7 @@ skills/secretary/scripts/lib/
   study.mjs     study support (study_support: on): exam detection, scan, courses, plan placement, sync, reschedule, studyData() for `sec study status`, briefing-data and GET /api/study
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
+  chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
   server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings and POST /api/timelog (localhost Origin + JSON + size cap), serves ui/ + /api/*
   dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
   study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
@@ -214,7 +215,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
   tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
   never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
-- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|duet`, all
+- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|duet|chat`, all
   read-only; `/api/duet` is `duetView()` in `lib/duet.mjs` and carries no secrets); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
   (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
   capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must
@@ -232,6 +233,16 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      gate: `checkGate()` for calendar writes (`off` → 403, `ask` → 428 until `confirmed: true`),
      and `ConfirmError` (428) for unlink and schedule install/remove, which always need a yes.
      The page sends `confirmed: true` only from its explicit confirm step, never on its own.
+  4. Chat and voice (`POST /api/chat/message`, `POST /api/chat/reset`, `lib/chat.mjs`, 8 KB cap;
+     read view `GET /api/chat`): runs the user's own `claude -p` (stream-json in/out, one process
+     per tab, resumed by session id) with only `Bash(sec *)` + connector read/draft tools allowed and
+     the gated `sec` commands denied (`DENIED_SEC`), and streams NDJSON back. Calendar changes come
+     back as a `<proposal>` that `checkProposal()` validates strictly; the server applies
+     `permission_manage_calendar` (off refuses, ask holds it until the page sends
+     `confirm: {id, answer: "yes"}` from its Confirm button or a spoken yes, auto runs it) and runs
+     `sec ics … --confirmed --publish` itself, never `--force`. Caps: reply time, messages, session
+     age, sessions at once; the child dies on disconnect, timeout and reset. Tests in
+     `test/chat.test.mjs` (fake stream-json `claude`).
   Never add an endpoint that sends email, sends invites or messages anyone, or edits the calendar
   without `checkGate()`. Secrets (Plaid keys, Resend keys) go in through `bank/keys` / `email/key`
   to the pointer file and never come back out: responses say `set` or show the last four characters

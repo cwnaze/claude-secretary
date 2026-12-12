@@ -1,0 +1,392 @@
+// Dashboard chat and voice (#52): lib/chat.mjs and /api/chat/*. No network and no real Claude:
+// a fake `claude` speaks stream-json, records what it was started with and what it was sent.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
+import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
+import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
+import {
+  chatArgs, chatTools, voicePrompt, parseProposal, proposalArgs, ProposalFilter, checkBody, createChatManager, findChatClaude, userLine, DENIED_SEC,
+} from '../skills/secretary/scripts/lib/chat.mjs';
+
+process.env.ENGRAM_CONFIG = path.join(os.tmpdir(), `no-engram-${process.pid}.json`);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
+const NY = 'America/New_York';
+const todayNY = () => new Intl.DateTimeFormat('en-CA', { timeZone: NY }).format(new Date());
+const day = (n) => { const [y, m, d] = todayNY().split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+const UUID = '550e8400-e29b-41d4-a716-446655440000';
+
+// The fake Claude Code. Reads stream-json user messages; "book" proposes an event, "HANG" never
+// answers, "AUTHFAIL" answers like a logged-out Claude Code, "[Dashboard]" acknowledges.
+const FAKE = `#!/usr/bin/env node
+const fs = require('fs');
+const log = (o) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(o) + '\\n');
+const args = process.argv.slice(2);
+if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: process.env.FAKE_LOGGED_IN !== '0' })); process.exit(0); }
+log({ spawn: args, pid: process.pid, source: process.env.SECRETARY_SOURCE });
+const sid = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+out({ type: 'system', subtype: 'init', session_id: sid, tools: ['Bash'] });
+let buf = '';
+process.stdin.on('data', (c) => {
+  buf += c; let nl;
+  while ((nl = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+    const text = JSON.parse(line).message.content;
+    log({ got: text });
+    if (text.includes('HANG')) continue;
+    if (text.includes('AUTHFAIL')) { out({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', session_id: sid }); continue; }
+    let reply;
+    if (text.startsWith('[Dashboard]')) reply = 'Done.';
+    else if (text.includes('book')) reply = 'I will add Dentist tomorrow at three. <proposal>{"action":"add","summary":"Dentist","start":"' + process.env.FAKE_DAY + 'T15:00","end":"' + process.env.FAKE_DAY + 'T16:00"}</proposal>';
+    else reply = 'You said: ' + text;
+    out({ type: 'stream_event', event: { type: 'message_start' }, session_id: sid });
+    for (let i = 0; i < reply.length; i += 7) out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: reply.slice(i, i + 7) } }, session_id: sid });
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: reply }] }, parent_tool_use_id: null, session_id: sid });
+    out({ type: 'result', subtype: 'success', is_error: false, result: reply, session_id: sid });
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`;
+
+async function setup(t, { set = [], limits = {}, claude = 'fake' } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-chat-'));
+  const bin = path.join(home, 'bin'); fs.mkdirSync(bin);
+  const fake = path.join(bin, 'claude');
+  fs.writeFileSync(fake, FAKE, { mode: 0o755 });
+  const logFile = path.join(home, 'fake.log'); fs.writeFileSync(logFile, '');
+  const env = {
+    HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: path.join(home, '.claude-secretary.json'),
+    SECRETARY_SCHEDULER: 'none', FAKE_LOG: logFile, FAKE_DAY: day(1), FAKE_LOGGED_IN: '1',
+  };
+  const prev = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [SEC, ...args], { env: { ...process.env }, encoding: 'utf8' });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
+  const ics = path.join(home, 'cal.ics');
+  const r = run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${ics}`,
+    '--set', 'calendar_publish_command=echo {file}', ...set.flatMap((x) => ['--set', x]));
+  assert.equal(r.code, 0, r.err);
+  const chat = createChatManager({ getConfig: () => loadConfig(), claude: claude === 'fake' ? fake : claude, plugin: { installed: true, enabled: true }, limits });
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig(), chat });
+  const port = await listen(server, 0);
+  const origin = `http://localhost:${port}`;
+  const post = async (name, body, headers = {}) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', origin, ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text); } catch { /* ndjson */ }
+    const lines = text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } });
+    return { status: res.status, json, lines, type: res.headers.get('content-type') };
+  };
+  const say = (text, session) => post('chat/message', { text, ...(session ? { session } : {}) });
+  const fakeLog = () => fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const logMd = () => { try { return fs.readFileSync(path.join(home, 'V', 'Secretary', 'Log.md'), 'utf8'); } catch { return ''; } };
+  const icsText = () => { try { return fs.readFileSync(ics, 'utf8'); } catch { return ''; } };
+  t.after(() => {
+    server.close();
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  });
+  return { home, run, port, post, say, fakeLog, logMd, icsText, chat, fake };
+}
+
+const reply = (lines) => lines.filter((l) => l.type === 'delta').map((l) => l.text).join('');
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('chat: claude command line keeps the session to sec and read/draft tools', () => {
+  const s = { ...defaultSettings(), email_inboxes: ['gmail'], inbox_gmail_provider: 'connector', inbox_gmail_server: 'claude_ai_Gmail', briefing_allowed_tools: ['Bash(sec *)', 'mcp__claude_ai_Gmail__send_message'] };
+  const args = chatArgs(s, { sessionId: UUID });
+  const flag = (f) => args[args.indexOf(f) + 1];
+  assert.equal(args[0], '-p');
+  assert.equal(flag('--input-format'), 'stream-json');
+  assert.equal(flag('--output-format'), 'stream-json');
+  assert.ok(args.includes('--verbose') && args.includes('--include-partial-messages'));
+  assert.equal(flag('--permission-mode'), 'dontAsk');
+  assert.equal(flag('--permission-prompts'), 'none');
+  assert.equal(flag('--tools'), 'Bash,Skill');
+  assert.ok(!flag('--tools').split(',').includes('Read'), 'no file reads: the pointer file holds keys');
+  assert.equal(flag('--session-id'), UUID);
+  assert.ok(!args.includes('--resume'));
+  assert.equal(flag('--max-turns'), '12');
+  const resumed = chatArgs(s, { sessionId: UUID, resume: true, pluginDir: '/x/plugin' });
+  assert.equal(resumed[resumed.indexOf('--resume') + 1], UUID);
+  assert.equal(resumed[resumed.indexOf('--plugin-dir') + 1], '/x/plugin');
+  assert.throws(() => chatArgs(s, { sessionId: 'nope; rm -rf ~' }));
+
+  const { allowed, denied } = chatTools(s);
+  assert.ok(allowed.includes('Bash(sec *)'));
+  assert.ok(allowed.includes('mcp__claude_ai_Gmail__search_threads') && allowed.includes('mcp__claude_ai_Gmail__create_draft'));
+  assert.ok(!allowed.some((t) => /send|reply|forward|create_event|update_event|delete_event/.test(t)), allowed.join());
+  for (const d of ['Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec email send *)',
+    'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec duet *)', 'Bash(sec init *)', 'Bash(sec schedule *)', 'Bash(sec uninstall *)']) assert.ok(denied.includes(d), d);
+  assert.deepEqual(denied.slice(0, DENIED_SEC.length), DENIED_SEC);
+  assert.ok(denied.some((d) => d.startsWith('Read(/') && d.endsWith('.claude-secretary.json)')), 'pointer file unreadable');
+  assert.ok(denied.some((d) => d.endsWith('.claude-secretary.plaid.json)')));
+  // allowed and denied lists are each followed directly by their entries
+  const a = args.indexOf('--allowedTools'); const d = args.indexOf('--disallowedTools');
+  assert.deepEqual(args.slice(a + 1, d), allowed);
+
+  const prompt = flag('--append-system-prompt');
+  assert.match(prompt, /voice conversation/);
+  assert.match(prompt, /Never send email/);
+  assert.match(prompt, /<proposal>/);
+  assert.match(prompt, /need the user's yes/);
+  assert.match(voicePrompt({ ...s, permission_manage_calendar: 'off' }), /turned off/);
+  assert.match(voicePrompt({ ...s, permission_manage_calendar: 'auto' }), /without asking/);
+  assert.match(voicePrompt({ ...s, calendar_backend: 'connector' }), /not possible from voice with a connected calendar/);
+  assert.equal(JSON.parse(userLine('hi "there"')).message.content, 'hi "there"');
+});
+
+test('chat: proposals are parsed strictly and turned into sec arguments', () => {
+  const ok = parseProposal('Sure. <proposal>{"action":"add","summary":"Dentist","start":"2026-12-14T15:00","duration":30,"location":"Main St"}</proposal>');
+  assert.deepEqual(proposalArgs(ok.proposal), ['ics', 'add', '--summary', 'Dentist', '--start', '2026-12-14T15:00', '--duration', '30', '--location', 'Main St', '--confirmed', '--publish']);
+  assert.deepEqual(proposalArgs(parseProposal('<proposal>{"action":"delete","uid":"abc@claude-secretary"}</proposal>').proposal), ['ics', 'delete', 'abc@claude-secretary', '--confirmed', '--publish']);
+  assert.deepEqual(proposalArgs(parseProposal('<proposal>{"action":"add","summary":"Trip","all_day":true,"date":"2026-12-20","end_date":"2026-12-22"}</proposal>').proposal),
+    ['ics', 'add', '--summary', 'Trip', '--all-day', '--date', '2026-12-20', '--end-date', '2026-12-22', '--confirmed', '--publish']);
+  const up = parseProposal('<proposal>{"action":"update","uid":"u1","start":"2026-12-14T10:00","end":"2026-12-14T11:00"}</proposal>').proposal;
+  assert.deepEqual(proposalArgs(up), ['ics', 'update', 'u1', '--start', '2026-12-14T10:00', '--end', '2026-12-14T11:00', '--confirmed', '--publish']);
+  assert.deepEqual(parseProposal('no proposal here'), {});
+  for (const bad of [
+    '{"action":"add","summary":"--force","start":"2026-12-14T15:00","duration":30}', // flag injection
+    '{"action":"add","summary":"X","start":"2026-12-14T15:00","duration":30,"force":true}', // unknown field
+    '{"action":"add","summary":"X","start":"$(rm -rf ~)","duration":30}',
+    '{"action":"add","summary":"X","start":"2026-12-14T15:00"}', // no end
+    '{"action":"delete","uid":"-x"}',
+    '{"action":"send","to":"a@b.c"}',
+    '{"action":"update","uid":"u1"}', // nothing to change
+    '{"action":"update","uid":"u1","start":"2026-12-14T10:00"}', // start without end
+    'not json',
+  ]) assert.ok(parseProposal(`<proposal>${bad}</proposal>`).error, bad);
+  const f = new ProposalFilter();
+  const parts = ['I will add it. <pro', 'posal>{"action":"add"', '}</proposal>'].map((p) => f.push(p));
+  assert.equal(parts.join('') + f.flush(), 'I will add it. ');
+  const g = new ProposalFilter();
+  assert.equal(g.push('a < b <p') + g.flush(), 'a < b <p');
+  assert.throws(() => checkBody({ text: 'hi', extra: 1 }), /Unknown field/);
+  assert.throws(() => checkBody({ text: 'hi', confirm: { id: 'a', answer: 'yes' } }), /either/);
+  assert.throws(() => checkBody({ confirm: { id: 'a', answer: 'maybe' }, session: 's' }), /yes or no/);
+  assert.throws(() => checkBody({ text: 'x'.repeat(2001) }), /at most/);
+});
+
+test('chat: only same-site JSON POSTs reach it, with strict bodies and a size cap', async (t) => {
+  const { post, port, fakeLog } = await setup(t);
+  assert.equal((await post('chat/message', { text: 'hi' }, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post('chat/message', { text: 'hi' }, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await post('chat/message', 'text=hi', { 'content-type': 'text/plain' })).status, 403);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/chat/message`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"text":"hi"}' })).status, 403, 'no Origin');
+  assert.equal((await post('chat/reset', {}, { origin: 'http://evil.localhost.example' })).status, 403);
+  assert.equal((await post('chat/message', { text: 'hi', run: 'sec ics add' })).status, 400);
+  assert.equal((await post('chat/message', '{nope')).status, 400);
+  assert.equal((await post('chat/message', { text: 'x'.repeat(9000) })).status, 413);
+  assert.equal((await post('chat/message', { text: 'hi', session: 'not-a-real-session' })).status, 410);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/chat/message`)).status, 405);
+  assert.equal(fakeLog().filter((l) => l.spawn).length, 0, 'nothing reached Claude');
+});
+
+test('chat: a conversation streams, keeps one process, and resumes by session id after idling', async (t) => {
+  const { say, fakeLog, post, chat } = await setup(t, { limits: { idleMs: 300 } });
+  const r1 = await say('hello there');
+  assert.equal(r1.status, 200);
+  assert.match(r1.type, /ndjson/);
+  assert.equal(r1.lines[0].type, 'session');
+  const session = r1.lines[0].session;
+  assert.equal(reply(r1.lines), 'You said: hello there');
+  assert.equal(r1.lines.at(-1).type, 'done');
+  assert.ok(r1.lines.filter((l) => l.type === 'delta').length > 1, 'streamed in pieces');
+  const r2 = await say('and again', session);
+  assert.equal(reply(r2.lines), 'You said: and again');
+  let spawns = fakeLog().filter((l) => l.spawn);
+  assert.equal(spawns.length, 1, 'one process for both messages');
+  assert.ok(spawns[0].spawn.includes('--session-id'));
+  assert.equal(spawns[0].source, 'voice');
+  await wait(500); // idle: the process is stopped
+  assert.ok(!alive(spawns[0].pid), 'idle process stopped');
+  const r3 = await say('after a pause', session);
+  assert.equal(reply(r3.lines), 'You said: after a pause');
+  spawns = fakeLog().filter((l) => l.spawn);
+  assert.equal(spawns.length, 2);
+  const sid = spawns[0].spawn[spawns[0].spawn.indexOf('--session-id') + 1];
+  assert.equal(spawns[1].spawn[spawns[1].spawn.indexOf('--resume') + 1], sid, 'resumed the same conversation');
+  // a new session
+  assert.deepEqual((await post('chat/reset', { session })).json, { reset: true });
+  assert.equal((await say('hi', session)).status, 410);
+  assert.equal(chat.sessions.size, 0);
+});
+
+test('chat: calendar change on ask waits for the user\'s yes, then runs through sec', async (t) => {
+  const { say, post, fakeLog, logMd, icsText } = await setup(t, { set: ['permission_manage_calendar=ask'] });
+  const r = await say('book the dentist tomorrow at 3');
+  const shown = reply(r.lines);
+  assert.equal(shown.trim(), 'I will add Dentist tomorrow at three.');
+  assert.ok(!shown.includes('proposal'), 'the proposal is never shown or spoken');
+  const prop = r.lines.find((l) => l.type === 'proposal');
+  assert.ok(prop, JSON.stringify(r.lines));
+  assert.match(prop.title, /Add “Dentist”/);
+  assert.equal(r.lines.at(-1).pending, prop.id);
+  assert.ok(!icsText().includes('Dentist'), 'nothing changed before the yes');
+  const session = r.lines[0].session;
+  // a wrong id is refused
+  assert.equal((await post('chat/message', { session, confirm: { id: 'nope', answer: 'yes' } })).status, 409);
+  const yes = await post('chat/message', { session, confirm: { id: prop.id, answer: 'yes' } });
+  const act = yes.lines.find((l) => l.type === 'action');
+  assert.equal(act.ok, true, JSON.stringify(yes.lines));
+  assert.match(act.text, /Added “Dentist”/);
+  assert.equal(reply(yes.lines), 'Done.');
+  assert.match(icsText(), /SUMMARY:Dentist/);
+  assert.match(logMd(), /calendar_add \| Dentist \|.*\(via voice\)/);
+  assert.ok(fakeLog().some((l) => l.got && l.got.startsWith('[Dashboard] The user confirmed')));
+  // the same proposal can't be confirmed twice
+  assert.equal((await post('chat/message', { session, confirm: { id: prop.id, answer: 'yes' } })).status, 409);
+
+  // no: nothing changes, and it is logged as cancelled
+  const r2 = await say('book it again', session);
+  const p2 = r2.lines.find((l) => l.type === 'proposal');
+  const no = await post('chat/message', { session, confirm: { id: p2.id, answer: 'no' } });
+  assert.equal(no.lines.find((l) => l.type === 'action').cancelled, true);
+  assert.equal((icsText().match(/SUMMARY:Dentist/g) || []).length, 1);
+  assert.match(logMd(), /declined \(via voice\) \| cancelled/);
+  // talking past a proposal drops it
+  const r3 = await say('book once more', session);
+  assert.ok(r3.lines.find((l) => l.type === 'proposal'));
+  const other = await say('actually, never mind', session);
+  assert.ok(other.lines.find((l) => l.type === 'action' && l.cancelled));
+  assert.ok(fakeLog().some((l) => l.got && l.got.startsWith('[Dashboard] The user did not confirm')));
+  assert.equal((icsText().match(/SUMMARY:Dentist/g) || []).length, 1);
+});
+
+test('chat: calendar change on off is refused, on auto runs at once', async (t) => {
+  const off = await setup(t, { set: ['permission_manage_calendar=off'] });
+  const r = await off.say('book the dentist');
+  assert.ok(!r.lines.find((l) => l.type === 'proposal'));
+  const act = r.lines.find((l) => l.type === 'action');
+  assert.equal(act.ok, false);
+  assert.match(act.text, /off in Settings/);
+  assert.ok(!off.icsText().includes('Dentist'));
+  assert.match(off.logMd(), /proposed by voice, not made \(via voice\) \| blocked/);
+  assert.ok(off.fakeLog().some((l) => l.got && l.got.startsWith('[Dashboard] That change was not made')));
+
+  const auto = await setup(t, { set: ['permission_manage_calendar=auto'] });
+  const a = await auto.say('book the dentist');
+  assert.ok(!a.lines.find((l) => l.type === 'proposal'));
+  assert.equal(a.lines.find((l) => l.type === 'action').ok, true);
+  assert.match(auto.icsText(), /SUMMARY:Dentist/);
+  assert.match(reply(a.lines), /Done\.$/);
+});
+
+test('chat: turn time cap, disconnect and reset stop the claude process', async (t) => {
+  const { say, post, port, fakeLog } = await setup(t, { limits: { turnMs: 400 } });
+  const r = await say('HANG please');
+  const err = r.lines.find((l) => l.type === 'error');
+  assert.equal(err.error, 'timeout');
+  const first = fakeLog().find((l) => l.spawn);
+  await wait(150);
+  assert.ok(!alive(first.pid), 'timed-out process killed');
+
+  // the page goes away mid-reply
+  const ctrl = new AbortController();
+  const res = await fetch(`http://127.0.0.1:${port}/api/chat/message`, { method: 'POST', signal: ctrl.signal, headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify({ text: 'HANG again', session: r.lines[0].session }) });
+  const reader = res.body.getReader();
+  await reader.read(); // the session line
+  await wait(100);
+  const second = fakeLog().filter((l) => l.spawn).at(-1);
+  assert.ok(alive(second.pid));
+  ctrl.abort();
+  await wait(300);
+  assert.ok(!alive(second.pid), 'process killed on disconnect');
+
+  // one message at a time per conversation
+  const busy = fetch(`http://127.0.0.1:${port}/api/chat/message`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify({ text: 'HANG three', session: r.lines[0].session }) });
+  await wait(150);
+  assert.equal((await say('second', r.lines[0].session)).status, 409);
+  await post('chat/reset', { session: r.lines[0].session });
+  const done = await (await busy).text();
+  assert.match(done, /"type":"error"/);
+});
+
+test('chat: not available without claude or when logged out', async (t) => {
+  const none = await setup(t, { claude: null });
+  const v = await (await fetch(`http://127.0.0.1:${none.port}/api/chat`)).json();
+  assert.equal(v.available, false);
+  assert.equal(v.reason, 'not_installed');
+  assert.equal(v.voice, 'off');
+  assert.equal(v.calendar.permission, 'ask');
+  const r = await none.say('hi');
+  assert.equal(r.status, 503);
+  assert.equal(r.json.error, 'not_installed');
+
+  const out = await setup(t);
+  process.env.FAKE_LOGGED_IN = '0';
+  const v2 = await (await fetch(`http://127.0.0.1:${out.port}/api/chat`)).json();
+  assert.equal(v2.reason, 'not_logged_in');
+  assert.equal((await out.say('hi')).json.error, 'not_logged_in');
+  process.env.FAKE_LOGGED_IN = '1';
+
+  const auth = await setup(t);
+  const a = await auth.say('AUTHFAIL');
+  assert.equal(a.lines.find((l) => l.type === 'error').error, 'not_logged_in');
+
+  // finding the binary: PATH, then the usual places; SECRETARY_CLAUDE wins
+  assert.equal(findChatClaude({ env: { PATH: path.dirname(auth.fake) }, extra: [] }), auth.fake);
+  assert.equal(findChatClaude({ env: { PATH: '/nonexistent' }, extra: [] }), null);
+  assert.equal(findChatClaude({ env: { PATH: '', SECRETARY_CLAUDE: auth.fake } }), auth.fake);
+  assert.equal(findChatClaude({ env: { PATH: path.dirname(auth.fake), SECRETARY_CLAUDE: 'claude' } }), null);
+});
+
+test('chat: voice settings are validated and editable from the Settings page', async (t) => {
+  const d = defaultSettings();
+  assert.equal(d.voice, 'off');
+  assert.equal(d.voice_rate, 1);
+  assert.equal(d.voice_handsfree, false);
+  assert.equal(d.voice_name, '');
+  assert.deepEqual(validateSettings(d).filter((e) => e.startsWith('voice')), []);
+  const errs = validateSettings({ ...d, voice: 'maybe', voice_rate: 2, voice_name: 'x\ny', voice_handsfree: 'sometimes' }).filter((e) => e.startsWith('voice'));
+  assert.equal(errs.length, 4, errs.join('\n'));
+  const { run, port } = await setup(t);
+  assert.notEqual(run('init', '--non-interactive', '--set', 'voice_rate=1.9').code, 0);
+  const view = await (await fetch(`http://127.0.0.1:${port}/api/settings`)).json();
+  assert.equal(view.values.voice, 'off');
+  const res = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` },
+    body: JSON.stringify({ version: view.version, changes: { voice: 'on', voice_rate: 1.2, voice_handsfree: true, voice_name: 'Samantha' } }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  const v = await (await fetch(`http://127.0.0.1:${port}/api/chat`)).json();
+  assert.equal(v.voice, 'on');
+  assert.equal(v.voice_rate, 1.2);
+  assert.equal(v.voice_handsfree, true);
+  assert.equal(v.voice_name, 'Samantha');
+  const bad = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` },
+    body: JSON.stringify({ version: (await (await fetch(`http://127.0.0.1:${port}/api/settings`)).json()).version, changes: { voice_rate: 3 } }),
+  });
+  assert.equal(bad.status, 422);
+});
+
+test('sec note never writes Settings.md (no turning permissions up through Bash(sec *))', async (t) => {
+  const { run, home } = await setup(t);
+  const settings = path.join(home, 'V', 'Secretary', 'Settings.md');
+  const before = fs.readFileSync(settings, 'utf8');
+  for (const args of [
+    ['note', 'set', 'Secretary/Settings.md', 'permission_send_email=auto'],
+    ['note', 'set', 'Secretary/Settings', 'permission_send_email=auto'],
+    ['note', 'set', settings, 'permission_manage_calendar=auto'],
+    ['note', 'set', 'secretary/settings.md', 'permission_send_email=auto'],
+    ['note', 'append', 'Secretary/Settings.md', '--text', 'permission_send_email: auto'],
+    ['note', 'new', '--type', 'note', '--title', 'Settings', '--field', 'permission_send_email=auto'],
+  ]) {
+    const r = run(...args);
+    if (args[2] === 'secretary/settings.md' && process.platform !== 'darwin' && process.platform !== 'win32') { assert.notEqual(r.code, 0); continue; }
+    assert.equal(r.code, 1, `${args.join(' ')}: ${r.out}`);
+    assert.match(r.err, /sec init/);
+  }
+  assert.equal(fs.readFileSync(settings, 'utf8'), before);
+  assert.equal(loadConfig().settings.permission_send_email, 'off');
+});
