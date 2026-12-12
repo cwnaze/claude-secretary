@@ -1,7 +1,7 @@
 // Materialize: page elements are made by stars. When a page's data lands (or a tab or route
 // changes) its visible elements are collected (panels by their outline, headings and text by their
 // line boxes, controls, rows, the dial), each is sampled into target points, and the overlay sky's
-// stars spread out, then stream onto those points in reading order. Each element resolves where its
+// stars gather at each element's centre, then morph outward onto those points. Each element resolves where its
 // stars land (opacity and a little blur, never blocking input) while the stars fade into it. The
 // settled page is the ordinary UI. Skipped under reduced motion and in a hidden tab.
 
@@ -14,7 +14,7 @@ const TAU = Math.PI * 2;
 
 // Elements that resolve as one piece (not descended into). Panels are outlines and are descended.
 const UNIT = 'h1,h2,h3,h4,h5,p,li,tr,dt,dd,label,button,a,input,select,textarea,summary,canvas,svg,img,.btn,.chip,.plabel,[data-meter]';
-const MAX_UNITS = 180;
+const MAX_UNITS = 400; // elements past the star budget still grow in from their centre, so nothing shows early
 
 type Unit = { el: Element; box: DOMRect; panel: boolean; pts: [number, number, Role, number][]; want: number };
 
@@ -108,6 +108,14 @@ function sample(el: Element, box: DOMRect, panel: boolean): Unit {
   return { el, box, panel, pts, want: pts.length };
 }
 
+const CLEAR = /^(transparent|rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0\s*\))$/;
+function boxy(el: Element) {
+  const cs = getComputedStyle(el);
+  const filled = !CLEAR.test(cs.backgroundColor) || cs.backgroundImage !== 'none';
+  const bordered = ['Top', 'Right', 'Bottom', 'Left'].some((k) => parseFloat((cs as any)[`border${k}Width`]) > 0 && !CLEAR.test((cs as any)[`border${k}Color`]));
+  return filled || bordered || cs.boxShadow !== 'none';
+}
+
 // Visible units inside a root, in document order: panels first, then their contents.
 function collect(root: Element): Unit[] {
   const units: Unit[] = [];
@@ -117,7 +125,9 @@ function collect(root: Element): Unit[] {
       if ((c as HTMLElement).dataset?.ghost !== undefined || c.matches('canvas[data-drift],canvas[data-sky],.visually-hidden')) continue;
       const box = c.getBoundingClientRect();
       if (!inView(box)) continue;
-      if (c.matches('.panel')) { units.push(sample(c, box, true)); walk(c); continue; }
+      // Containers are built too: a panel, or any box with its own fill, border or shadow, is made by
+      // stars along its outline (and its contents walked), so no container shows before its stars.
+      if (c.matches('.panel') || boxy(c)) { units.push(sample(c, box, true)); walk(c); continue; }
       const text = Array.from(c.childNodes).some((n) => n.nodeType === 3 && n.nodeValue?.trim());
       if (c.matches(UNIT) || text) { units.push(sample(c, box, false)); continue; }
       walk(c);
@@ -158,8 +168,7 @@ function run(units: Unit[], { light = false, from = 'centre' }: MorphOptions) {
   const root = document.documentElement;
   root.setAttribute('data-mz', ''); active++;
 
-  // Reading order: top-to-bottom in 12px bands, then left-to-right; a panel leads its contents.
-  units.sort((a, b) => (Math.round(a.box.top / 12) - Math.round(b.box.top / 12)) || (a.box.left - b.box.left) || (a.panel ? -1 : 0));
+  // No reading order: every element forms at once, each from its own centre outward.
   const budget = light ? 450 : 1200;
   // Stars per unit within the budget: a minimum of up to 3 each (the smallest units go without
   // stars when even the minimums don't fit), the rest shared out by each unit's wanted count.
@@ -172,20 +181,24 @@ function run(units: Unit[], { light = false, from = 'centre' }: MorphOptions) {
   const extra = units.reduce((s, u, i) => s + (counts[i] ? u.pts.length - counts[i] : 0), 0);
   const k = extra > 0 ? Math.min(1, (budget - floor) / extra) : 0;
   units.forEach((u, i) => { if (counts[i]) counts[i] += Math.floor((u.pts.length - counts[i]) * k); });
-  const BASE = light ? 200 : 380; const SPAN = light ? 280 : 520; const REVEAL = light ? 260 : 360;
+  // Stars travel for BASE ms (half to the element's centre, half back out to its shape); the element
+  // grows out from its centre over REVEAL ms, starting as the stars reach that centre.
+  const BASE = light ? 700 : 1300; const JITTER = light ? 120 : 260; const REVEAL = light ? 600 : 1000;
 
   // The elements are hidden now, before the first paint; their stars leave on the next frame,
   // once the loader (if any) has handed its own over.
-  const T = units.map((_, i) => BASE + (units.length > 1 ? (i / (units.length - 1)) * SPAN : 0));
-  const end = T[T.length - 1] + REVEAL;
+  const T = units.map(() => BASE + rand(0, JITTER));
+  const end = Math.max(...T) + REVEAL;
   units.forEach((u, i) => {
     // The element itself resolves where its stars land. Table rows can't blur; they only fade.
     const el = u.el as HTMLElement;
     // No end opacity: each element returns to its own computed opacity (muted, disabled).
-    const kf: Keyframe[] = u.panel || el.tagName === 'TR'
+    // Grows out from its centre: a circular reveal (rows can't clip reliably, so they fade).
+    const kf: Keyframe[] = el.tagName === 'TR'
       ? [{ opacity: 0 }]
-      : [{ opacity: 0, filter: 'blur(6px)', transform: 'scale(0.985)' }, { filter: 'blur(0)', transform: 'none' }];
-    el.animate(kf, { duration: REVEAL, delay: Math.max(0, T[i] - (u.panel ? 220 : 160)), easing: EASE, fill: 'backwards' });
+      : [{ opacity: 0, clipPath: 'circle(0% at 50% 50%)', filter: 'blur(4px)' },
+         { clipPath: 'circle(75% at 50% 50%)', filter: 'blur(0)' }]; // opacity returns to the element's own
+    el.animate(kf, { duration: REVEAL, delay: Math.max(0, T[i] * 0.5 - 40), easing: EASE, fill: 'backwards' });
   });
   const timer = window.setTimeout(() => { timers.delete(timer); if (--active <= 0) { active = 0; root.removeAttribute('data-mz'); } }, end + 60);
   timers.add(timer);
@@ -207,10 +220,11 @@ function run(units: Unit[], { light = false, from = 'centre' }: MorphOptions) {
         if (src) { const p = src[(Math.random() * src.length) | 0]; x = p[0] + rand(-6, 6); y = p[1] + rand(-6, 6); }
         else if (from === 'local') { x = ucx + rand(-20, 20); y = ucy + rand(-8, 8); }
         else { const a = rand(0, TAU); const r = rand(0, 26); x = W / 2 + Math.cos(a) * r; y = H * 0.42 + Math.sin(a) * r; }
-        // The spread: each star swings out through a point flung from its start before streaming in.
-        const a = rand(0, TAU); const d = from === 'local' ? rand(30, 90) : rand(0.12, 0.42) * Math.min(W, H);
-        const delay = rand(0, light ? 70 : 140);
-        f.emit({ x, y, tx, ty, via: [x + Math.cos(a) * d, y + Math.sin(a) * d * 0.8], life: Math.max(160, T[i] - 16 - delay + rand(-50, 50)),
+        // Through the centre: the control point is set so the curve passes the element's centre at
+        // its midpoint (B(0.5) = c), so stars gather in the middle, then morph out to the shape.
+        const cx = ucx + rand(-3, 3); const cy = ucy + rand(-3, 3);
+        const delay = rand(0, light ? 60 : 120);
+        f.emit({ x, y, tx, ty, via: [2 * cx - (x + tx) / 2, 2 * cy - (y + ty) / 2], life: Math.max(240, T[i] - 16 - delay),
           delay, size, role, alpha: 0.95, fade: true });
       }
     });
