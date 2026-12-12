@@ -15,6 +15,7 @@ const RINGS = 6;
 const POINTS = 48;
 const FPS = 12; // ambient twinkle needs very few frames; arrivals run at full rate until settled
 const SETTLE_MS = 1600;
+const REST_MS = 45_000; // twinkle this long after the last pointer move or key, then hold still
 
 type RGB = [number, number, number];
 type Palette = Record<'headline' | 'body' | 'muted' | 'accent' | 'alert' | 'ok' | 'panel', RGB>;
@@ -53,13 +54,16 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
   const reduce = useRef(false);
   const draw = useRef<(t: number) => boolean>(() => false);
   const kick = useRef<() => void>(() => {});
+  const wakeRef = useRef<() => void>(() => {});
 
   // New events settle in once: remember when each was first seen.
   useEffect(() => {
     const now = performance.now();
     const born = state.current.born;
     if (!state.current.intro) state.current.intro = now;
-    for (const p of day.placed) if (!born.has(p.key)) born.set(p.key, now);
+    let fresh = false;
+    for (const p of day.placed) if (!born.has(p.key)) { born.set(p.key, now); fresh = true; }
+    if (fresh) wakeRef.current(); // only a real arrival wakes a resting sky, not the minute refresh
     kick.current();
   }, [day]);
   useEffect(() => { kick.current(); }, [hover, center.big, center.small]);
@@ -218,17 +222,25 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
       const settling = draw.current(t);
       last = t;
       if (reduce.current || !visible.page || !visible.view) return;
+      // At rest (no one has touched the page for a while) the sky holds still and the loop sleeps:
+      // an all-day tab costs nothing until the pointer, a key or new data wakes it.
+      if (!settling && t - woke > REST_MS) return;
       running = true;
       if (settling) raf = requestAnimationFrame(loop);
-      else raf = requestAnimationFrame(function wait(t2) { if (t2 - last >= 1000 / FPS) loop(t2); else raf = requestAnimationFrame(wait); });
+      else { timer = window.setTimeout(() => { raf = requestAnimationFrame(loop); }, 1000 / FPS - 4); }
     };
-    kick.current = () => { if (!running) { cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); } else if (reduce.current) draw.current(performance.now()); };
-    const onVis = () => { visible.page = !document.hidden; kick.current(); };
+    let timer = 0; let woke = performance.now();
+    wakeRef.current = () => { woke = performance.now(); };
+    const wake = () => { const was = performance.now() - woke > REST_MS; woke = performance.now(); if (was) kick.current(); };
+    kick.current = () => { if (!running) { cancelAnimationFrame(raf); clearTimeout(timer); raf = requestAnimationFrame(loop); } else if (reduce.current) draw.current(performance.now()); };
+    const onVis = () => { visible.page = !document.hidden; woke = performance.now(); kick.current(); };
     const onLook = () => { state.current.pal = readPalette(); kick.current(); };
     const onMotion = () => { reduce.current = mq.matches; kick.current(); };
     const scheme = window.matchMedia('(prefers-color-scheme: light)');
     const io = new IntersectionObserver(([e]) => { visible.view = e.isIntersecting; kick.current(); });
     io.observe(c);
+    window.addEventListener('pointermove', wake, { passive: true });
+    window.addEventListener('keydown', wake);
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('secretary:look', onLook);
     scheme.addEventListener('change', onLook);
@@ -236,7 +248,9 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
     document.fonts?.ready.then(() => kick.current());
     kick.current();
     return () => {
-      cancelAnimationFrame(raf); io.disconnect();
+      cancelAnimationFrame(raf); clearTimeout(timer); io.disconnect();
+      window.removeEventListener('pointermove', wake);
+      window.removeEventListener('keydown', wake);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('secretary:look', onLook);
       scheme.removeEventListener('change', onLook);

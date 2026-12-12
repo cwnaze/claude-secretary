@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { MODES, THEMES, useLook, type ModeId } from '@/lib/theme';
 import type { HomeData } from '@/lib/types';
+import { Ticker } from './Ticker';
 import s from './TopBar.module.css';
 
 export const SECTIONS = [
@@ -91,7 +92,8 @@ export function TopBar({ current, counts = {}, vault, now }: { current: string; 
             // Plain links: each tab is its own page, so the browser's view transition carries the change.
             <a key={href} href={href} className={s.link} aria-current={current === href ? 'page' : undefined}>
               {label}
-              {c && c.n > 0 && <span className={s.count} aria-label={c.label}>{c.n}</span>}
+              {current === href && <i className={s.mark} aria-hidden="true" />}
+              {c && c.n > 0 && <span className={s.count} aria-label={c.label}><Ticker value={c.n} format={(n) => String(Math.round(n))} /></span>}
             </a>
           );
         })}

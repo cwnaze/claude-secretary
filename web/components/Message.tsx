@@ -1,3 +1,8 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
+import { Field } from '@/lib/particles';
+import { constellation, toMarks } from '@/lib/sky';
 import s from './Message.module.css';
 
 // "Can't reach your vault" → "Can't reach your" + italic "vault". The serif word is the world's
@@ -21,14 +26,50 @@ export function Message({ title, children }: { title: string; children: React.Re
   );
 }
 
-// Panels holding their place while a view loads: the page's layout, quietly breathing.
+// While a view loads: the page's panels as dim shells, and in them a dot field that drifts in and
+// assembles into the panels' lines (a label, then rows), twinkling until the data lands. The
+// shells only show after 140 ms, so a fast load never flashes. When the page arrives its stars fly
+// on to the new panels' sparkle marks. The first load of a session also forms the sparkle itself.
 export function Loading({ label, columns = '1fr 1fr' }: { label: string; columns?: string }) {
+  const grid = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const g = grid.current; const c = canvas.current; if (!g || !c) return;
+    let first = false;
+    try { first = !sessionStorage.getItem('sky-seen'); sessionStorage.setItem('sky-seen', '1'); } catch { /* storage blocked */ }
+    const star = first ? constellation() : null;
+    const f = new Field(c, { idleFps: 12, capacity: 700 });
+    const gb = g.getBoundingClientRect();
+    let at = { left: gb.left, top: gb.top };
+    const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+    g.querySelectorAll('.panel').forEach((p, k) => {
+      const r = p.getBoundingClientRect();
+      const x0 = r.left - gb.left + 28; const y0 = r.top - gb.top + 30; const w = r.width - 56;
+      const lines = [0.22, 0.86, 0.64, 0.78, 0.48, 0.7, 0.4].slice(0, k ? 5 : 7);
+      lines.forEach((len, li) => {
+        const y = y0 + (li ? 34 + li * 30 : 0);
+        for (let x = 0; x < w * len; x += 9) {
+          f.emit({ x: x0 + x + rnd(-160, 160), y: y + rnd(-120, 120), tx: x0 + x, ty: y, life: rnd(700, 1100), delay: 140 + li * 60 + rnd(0, 160),
+            size: li ? 1.4 : 1.7, role: li ? 'muted' : 'headline', alpha: li ? 0.55 : 0.8, curl: rnd(-0.3, 0.3), hold: true });
+        }
+      });
+    });
+    const keep = () => { const b = c.getBoundingClientRect(); if (b.width) at = { left: b.left, top: b.top }; };
+    window.addEventListener('scroll', keep, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', keep);
+      const pts = f.snapshot(140).map(([x, y]) => [x + at.left, y + at.top] as [number, number]);
+      f.destroy();
+      // After the page has rendered its panels: hand the stars on to their sparkle marks.
+      requestAnimationFrame(() => requestAnimationFrame(() => { toMarks(pts); star?.release(); }));
+    };
+  }, []);
   return (
     <main className="frame" aria-busy="true">
       <p className="visually-hidden" role="status">{label}</p>
-      <div className={s.skeleton} style={{ gridTemplateColumns: columns }} aria-hidden="true">
-        <div className="panel"><p className="plabel"><span>loading</span></p><i /><i /><i /></div>
-        <div className="panel"><p className="plabel"><span>loading</span></p><i /><i /></div>
+      <div className={s.skeleton} style={{ gridTemplateColumns: columns }} aria-hidden="true" ref={grid}>
+        <div className="panel" /><div className="panel" />
+        <canvas className={s.field} ref={canvas} />
       </div>
     </main>
   );

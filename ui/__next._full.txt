@@ -1,31 +1,34 @@
 1:"$Sreact.fragment"
-2:"/_next/static/chunks/3f73xp6fnvk0s.js"
-3:I[39756,["$2"],"default"]
-4:I[37457,["$2"],"default"]
-5:"/_next/static/chunks/3nlv-5ctg6oxb.js"
-6:I[71479,["$2","$5"],"TopBar"]
-7:I[9032,["$2"],"Voice"]
-9:I[47257,["$2"],"ClientPageRoot"]
-a:"/_next/static/chunks/44dvt0cx2wqpm.js"
-b:"/_next/static/chunks/1r3l9_tep4pb7.js"
-c:I[48478,["$2","$a","$b"],"default"]
-f:I[97367,["$2"],"OutletBoundary"]
-10:"$Sreact.suspense"
-12:"ViewportBoundary"
-13:I[97367,["$2"],"$12"]
-15:"MetadataBoundary"
-16:I[97367,["$2"],"$15"]
-18:I[68027,["$2"],"default",1]
-:HL["/_next/static/chunks/3vehnahlqeemf.css","style"]
-:HL["/_next/static/chunks/0-rb15_l_ugi7.css","style"]
-:HL["/_next/static/chunks/44zgqv64f3tme.css","style"]
+2:"/_next/static/chunks/3qfy96eoyh-ek.js"
+3:"/_next/static/chunks/2g80n2051_7b_.js"
+4:I[39756,["$2","$3"],"default"]
+5:I[37457,["$2","$3"],"default"]
+6:"/_next/static/chunks/3dhi49satisi0.js"
+7:I[71479,["$2","$3","$6"],"TopBar"]
+8:I[50360,["$2","$3","$6"],"Message"]
+9:I[72398,["$2","$3"],"Motion"]
+a:I[9032,["$2","$3"],"Voice"]
+c:I[47257,["$2","$3"],"ClientPageRoot"]
+d:"/_next/static/chunks/2epaxrs2tw8ra.js"
+e:"/_next/static/chunks/3_rm-pha-eks5.js"
+f:I[48478,["$2","$3","$d","$e"],"default"]
+12:I[97367,["$2","$3"],"OutletBoundary"]
+13:"$Sreact.suspense"
+15:"ViewportBoundary"
+16:I[97367,["$2","$3"],"$15"]
+18:"MetadataBoundary"
+19:I[97367,["$2","$3"],"$18"]
+1b:I[68027,["$2","$3"],"default",1]
+:HL["/_next/static/chunks/3w0h4-5lr48fi.css","style"]
+:HL["/_next/static/chunks/04r512tdqd77e.css","style"]
+:HL["/_next/static/chunks/2378x0px8rpq7.css","style"]
 :HL["/fonts/archivo-latin-900-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 :HL["/fonts/archivo-latin-500-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
-8:[["children",{"s":"__PAGE__","h":512,"d":{"r":["$","$1","c",{"children":[["$","$L9",null,{"Component":"$c","serverProvidedParams":{"searchParams":{},"params":{},"promises":["$@d","$@e"]}}],[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/0-rb15_l_ugi7.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/44zgqv64f3tme.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/_next/static/chunks/44dvt0cx2wqpm.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/_next/static/chunks/1r3l9_tep4pb7.js","async":true,"nonce":"$undefined"}]],["$","$Lf",null,{"children":["$","$10",null,{"name":"Next.MetadataOutlet","children":"$@11"}]}]]}],"p":false,"v":null}}]]
-0:{"P":null,"c":["",""],"q":"","i":false,"t":{"t":{"s":"","h":528,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3vehnahlqeemf.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/_next/static/chunks/3f73xp6fnvk0s.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","data-theme":"bronze","data-mode":"system","suppressHydrationWarning":true,"children":[["$","head",null,{"children":[["$","meta",null,{"name":"theme-color","content":"#110e0b"}],["$","script",null,{"src":"/theme-init.js"}],["$","link",null,{"rel":"preload","href":"/fonts/archivo-latin-900-normal.woff2","as":"font","type":"font/woff2","crossOrigin":""}],["$","link",null,{"rel":"preload","href":"/fonts/archivo-latin-500-normal.woff2","as":"font","type":"font/woff2","crossOrigin":""}]]}],["$","body",null,{"children":[["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[[["$","$L6",null,{"current":""}],["$","main",null,{"className":"frame","children":["$","section",null,{"className":"panel kY2lSa_panel","children":[["$","h1",null,{"className":"display kY2lSa_h","children":["No page"," ",["$","em",null,{"children":"here"}],""]}],["$","div",null,{"className":"kY2lSa_body","children":["$","p",null,{"children":["$","a",null,{"href":"/","children":"Go to today’s briefing"}]}]}]]}]}]],[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/0-rb15_l_ugi7.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/44zgqv64f3tme.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"forbidden":"$undefined","unauthorized":"$undefined"}],["$","$L7",null,{}]]}]]}]]}],"p":false,"v":null},"c":"$Q8"},"h":{"r":["$","$1","h",{"children":[null,["$","$L13",null,{"children":"$L14"}],["$","$L16",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$10",null,{"name":"Next.Metadata","children":"$L17"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$18",[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3vehnahlqeemf.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","l":"$undefined","p":"$undefined","d":"$undefined","b":"5cbO8BRBpAgGBXEzFt_ES"}
-d:{}
-e:"$8:0:1:d:r:props:children:0:props:serverProvidedParams:params"
-14:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
-19:I[27201,["$2"],"IconMark"]
-11:null
-17:[["$","title","0",{"children":"Secretary"}],["$","meta","1",{"name":"description","content":"Your day, from your Obsidian vault."}],["$","link","2",{"rel":"manifest","href":"/manifest.webmanifest","crossOrigin":"$undefined"}],["$","meta","3",{"name":"robots","content":"noindex, nofollow"}],["$","link","4",{"rel":"icon","href":"/favicon.svg","type":"image/svg+xml"}],["$","link","5",{"rel":"icon","href":"/icon-32.png","sizes":"32x32","type":"image/png"}],["$","link","6",{"rel":"icon","href":"/icon-16.png","sizes":"16x16","type":"image/png"}],["$","link","7",{"rel":"apple-touch-icon","href":"/apple-touch-icon.png"}],["$","$L19","8",{}]]
+b:[["children",{"s":"__PAGE__","h":512,"d":{"r":["$","$1","c",{"children":[["$","$Lc",null,{"Component":"$f","serverProvidedParams":{"searchParams":{},"params":{},"promises":["$@10","$@11"]}}],[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/04r512tdqd77e.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/2378x0px8rpq7.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/_next/static/chunks/2epaxrs2tw8ra.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/_next/static/chunks/3_rm-pha-eks5.js","async":true,"nonce":"$undefined"}]],["$","$L12",null,{"children":["$","$13",null,{"name":"Next.MetadataOutlet","children":"$@14"}]}]]}],"p":false,"v":null}}]]
+0:{"P":null,"c":["",""],"q":"","i":false,"t":{"t":{"s":"","h":528,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3w0h4-5lr48fi.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/_next/static/chunks/3qfy96eoyh-ek.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/_next/static/chunks/2g80n2051_7b_.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","data-theme":"bronze","data-mode":"system","suppressHydrationWarning":true,"children":[["$","head",null,{"children":[["$","meta",null,{"name":"theme-color","content":"#110e0b"}],["$","script",null,{"src":"/theme-init.js"}],["$","link",null,{"rel":"preload","href":"/fonts/archivo-latin-900-normal.woff2","as":"font","type":"font/woff2","crossOrigin":""}],["$","link",null,{"rel":"preload","href":"/fonts/archivo-latin-500-normal.woff2","as":"font","type":"font/woff2","crossOrigin":""}]]}],["$","body",null,{"children":[["$","$L4",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L5",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[[["$","$L7",null,{"current":""}],["$","$L8",null,{"title":"No page here","children":["$","p",null,{"children":["$","a",null,{"href":"/","children":"Go to today’s briefing"}]}]}]],[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/04r512tdqd77e.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","link","1",{"rel":"stylesheet","href":"/_next/static/chunks/2378x0px8rpq7.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"forbidden":"$undefined","unauthorized":"$undefined"}],["$","$L9",null,{}],["$","$La",null,{}]]}]]}]]}],"p":false,"v":null},"c":"$Qb"},"h":{"r":["$","$1","h",{"children":[null,["$","$L16",null,{"children":"$L17"}],["$","$L19",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$13",null,{"name":"Next.Metadata","children":"$L1a"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$1b",[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3w0h4-5lr48fi.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","l":"$undefined","p":"$undefined","d":"$undefined","b":"Y_uUsFZwLcac1gJ0uxo1Z"}
+10:{}
+11:"$b:0:1:d:r:props:children:0:props:serverProvidedParams:params"
+17:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+1c:I[27201,["$2","$3"],"IconMark"]
+14:null
+1a:[["$","title","0",{"children":"Secretary"}],["$","meta","1",{"name":"description","content":"Your day, from your Obsidian vault."}],["$","link","2",{"rel":"manifest","href":"/manifest.webmanifest","crossOrigin":"$undefined"}],["$","meta","3",{"name":"robots","content":"noindex, nofollow"}],["$","link","4",{"rel":"icon","href":"/favicon.svg","type":"image/svg+xml"}],["$","link","5",{"rel":"icon","href":"/icon-32.png","sizes":"32x32","type":"image/png"}],["$","link","6",{"rel":"icon","href":"/icon-16.png","sizes":"16x16","type":"image/png"}],["$","link","7",{"rel":"apple-touch-icon","href":"/apple-touch-icon.png"}],["$","$L1c","8",{}]]
