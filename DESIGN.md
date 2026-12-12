@@ -1,323 +1,447 @@
 ---
 name: Secretary
-description: A local dashboard that opens your day like a desk diary's day page.
+description: The day drawn as a dot-matrix sky, in four switchable palettes, each dark with a derived light.
 colors:
-  cloth-navy: "#1e2a4a"
-  cloth-ink: "#e9edf6"
-  cloth-mute: "#b3bed6"
-  ribbon-red: "#c8402f"
-  ribbon-ink: "#ffffff"
-  hour-blue: "#46668c"
-  rule-blue: "#a9c1da"
-  rule-soft: "#dbe5ef"
-  page-ivory: "#fbf8f1"
-  page-shade: "#f3eee2"
-  ink: "#222222"
-  ink-soft: "#57524b"
-  ink-faint: "#6f6a62"
-  line: "#e2dacb"
-  ok-green: "#2f6b4f"
-  hold-amber: "#8a5d0c"
-  focus-blue: "#2f5ea8"
-  cloth-navy-dark: "#141b30"
-  cloth-ink-dark: "#e4e8f2"
-  cloth-mute-dark: "#9aa6c2"
-  ribbon-red-dark: "#e0644f"
-  ribbon-ink-dark: "#1a1d24"
-  hour-blue-dark: "#93acc8"
-  rule-blue-dark: "#4a627c"
-  rule-soft-dark: "#2a3442"
-  page-ivory-dark: "#1a1d24"
-  page-shade-dark: "#22262f"
-  ink-dark: "#ece8e0"
-  ink-soft-dark: "#b2aca1"
-  ink-faint-dark: "#9a9489"
-  line-dark: "#333844"
-  ok-green-dark: "#7cc29c"
-  hold-amber-dark: "#e0b259"
-  focus-blue-dark: "#8fb4ff"
+  # bronze-dark
+  bronze-dark-ground: "#110e0b"
+  bronze-dark-panel: "#1a1612"
+  bronze-dark-panel-top: "#241e18"
+  bronze-dark-seam: "#332a21"
+  bronze-dark-muted: "#a19280"
+  bronze-dark-headline: "#d9c4a3"
+  bronze-dark-body: "#f1e8d8"
+  bronze-dark-accent: "#e9a177"
+  bronze-dark-alert: "#ff8577"
+  bronze-dark-ok: "#9dd3a4"
+  bronze-dark-waiting: "#a9badb"
+  bronze-dark-on-fill: "#110e0b"
+  # bronze-light
+  bronze-light-ground: "#efe7da"
+  bronze-light-panel: "#f8f2e8"
+  bronze-light-panel-top: "#fdfaf4"
+  bronze-light-seam: "#ddd0bb"
+  bronze-light-muted: "#6b5d4c"
+  bronze-light-headline: "#3a2b1c"
+  bronze-light-body: "#1e1812"
+  bronze-light-accent: "#a3511f"
+  bronze-light-alert: "#b02a1f"
+  bronze-light-ok: "#2f6a42"
+  bronze-light-waiting: "#3f5a8a"
+  bronze-light-on-fill: "#f8f2e8"
+  # midnight-dark
+  midnight-dark-ground: "#070a12"
+  midnight-dark-panel: "#0c1120"
+  midnight-dark-panel-top: "#121a2e"
+  midnight-dark-seam: "#1f2a44"
+  midnight-dark-muted: "#8995b3"
+  midnight-dark-headline: "#c9d4ee"
+  midnight-dark-body: "#eef2fb"
+  midnight-dark-accent: "#5ee6c3"
+  midnight-dark-alert: "#ff8a8a"
+  midnight-dark-ok: "#8fd4a4"
+  midnight-dark-waiting: "#e5c37a"
+  midnight-dark-on-fill: "#070a12"
+  # midnight-light
+  midnight-light-ground: "#e8ecf4"
+  midnight-light-panel: "#f3f5fa"
+  midnight-light-panel-top: "#fafbfd"
+  midnight-light-seam: "#d2d9e7"
+  midnight-light-muted: "#525e7a"
+  midnight-light-headline: "#16223f"
+  midnight-light-body: "#0c1220"
+  midnight-light-accent: "#08745a"
+  midnight-light-alert: "#b3262a"
+  midnight-light-ok: "#2c6a45"
+  midnight-light-waiting: "#86570a"
+  midnight-light-on-fill: "#f3f5fa"
+  # aubergine-dark
+  aubergine-dark-ground: "#0f0a10"
+  aubergine-dark-panel: "#171019"
+  aubergine-dark-panel-top: "#211725"
+  aubergine-dark-seam: "#342638"
+  aubergine-dark-muted: "#a28ea9"
+  aubergine-dark-headline: "#ead8bf"
+  aubergine-dark-body: "#f7eee4"
+  aubergine-dark-accent: "#ff8a6b"
+  aubergine-dark-alert: "#ff8f9e"
+  aubergine-dark-ok: "#9dd3a4"
+  aubergine-dark-waiting: "#e5c37a"
+  aubergine-dark-on-fill: "#0f0a10"
+  # aubergine-light
+  aubergine-light-ground: "#f2eaea"
+  aubergine-light-panel: "#f9f4f3"
+  aubergine-light-panel-top: "#fdfbfa"
+  aubergine-light-seam: "#e2d3d6"
+  aubergine-light-muted: "#695670"
+  aubergine-light-headline: "#3a2140"
+  aubergine-light-body: "#1e1321"
+  aubergine-light-accent: "#ad3f23"
+  aubergine-light-alert: "#a8213f"
+  aubergine-light-ok: "#2f6a42"
+  aubergine-light-waiting: "#7f5807"
+  aubergine-light-on-fill: "#f9f4f3"
+  # deepsea-dark
+  deepsea-dark-ground: "#06100f"
+  deepsea-dark-panel: "#0a1817"
+  deepsea-dark-panel-top: "#0f2220"
+  deepsea-dark-seam: "#1b3532"
+  deepsea-dark-muted: "#88a8a4"
+  deepsea-dark-headline: "#d6e6df"
+  deepsea-dark-body: "#eef6f2"
+  deepsea-dark-accent: "#e6d55a"
+  deepsea-dark-alert: "#ff8a7a"
+  deepsea-dark-ok: "#8fd4a4"
+  deepsea-dark-waiting: "#b5b0f0"
+  deepsea-dark-on-fill: "#06100f"
+  # deepsea-light
+  deepsea-light-ground: "#e6eeeb"
+  deepsea-light-panel: "#f1f6f4"
+  deepsea-light-panel-top: "#f9fcfb"
+  deepsea-light-seam: "#cddcd8"
+  deepsea-light-muted: "#4c6763"
+  deepsea-light-headline: "#11352f"
+  deepsea-light-body: "#0a1a18"
+  deepsea-light-accent: "#6f6300"
+  deepsea-light-alert: "#b0281f"
+  deepsea-light-ok: "#24694a"
+  deepsea-light-waiting: "#5b4aa6"
+  deepsea-light-on-fill: "#f1f6f4"
 typography:
   display:
-    fontFamily: "Source Serif 4, Georgia, serif"
-    fontSize: "34px"
-    fontWeight: 600
-    lineHeight: 1.1
-    letterSpacing: "-0.01em"
-  headline:
-    fontFamily: "Source Serif 4, Georgia, serif"
-    fontSize: "19px"
-    fontWeight: 600
-    lineHeight: 1.25
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "clamp(34px, 4.2vw, 56px)"
+    fontWeight: 900
+    lineHeight: 0.95
+    letterSpacing: "-0.03em"
+  display-now:
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "clamp(40px, 4.4vw, 64px)"
+    fontWeight: 900
+    lineHeight: 0.92
+    letterSpacing: "-0.035em"
+  numeral:
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "clamp(88px, 8vw, 132px)"
+    fontWeight: 900
+    lineHeight: 0.82
+    letterSpacing: "-0.04em"
   figure:
-    fontFamily: "Source Serif 4, Georgia, serif"
-    fontSize: "21px"
-    fontWeight: 600
-    lineHeight: 1.2
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "clamp(40px, 3.6vw, 56px)"
+    fontWeight: 900
+    lineHeight: 1
+    letterSpacing: "-0.03em"
     fontFeature: "\"tnum\" 1"
+  page-title:
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "clamp(32px, 3.4vw, 46px)"
+    fontWeight: 900
+    lineHeight: 0.95
+    letterSpacing: "-0.03em"
+  serif-word:
+    fontFamily: "Instrument Serif, Georgia, serif"
+    fontSize: "1em"
+    fontWeight: 400
+    lineHeight: 1
+    letterSpacing: "0em"
+  serif-line:
+    fontFamily: "Instrument Serif, Georgia, serif"
+    fontSize: "clamp(24px, 2.2vw, 30px)"
+    fontWeight: 400
+    lineHeight: 1.15
   title:
-    fontFamily: "Public Sans, system-ui, sans-serif"
+    fontFamily: "Archivo, system-ui, sans-serif"
     fontSize: "15px"
     fontWeight: 600
+    lineHeight: 1.3
+  lead:
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "18px"
+    fontWeight: 500
     lineHeight: 1.5
   body:
-    fontFamily: "Public Sans, system-ui, sans-serif"
+    fontFamily: "Archivo, system-ui, sans-serif"
     fontSize: "15px"
-    fontWeight: 400
+    fontWeight: 500
     lineHeight: 1.5
     fontFeature: "\"tnum\" 1"
-  body-long:
-    fontFamily: "Public Sans, system-ui, sans-serif"
-    fontSize: "16px"
-    fontWeight: 400
-    lineHeight: 1.6
-  label:
-    fontFamily: "Public Sans, system-ui, sans-serif"
+  sub:
+    fontFamily: "Archivo, system-ui, sans-serif"
     fontSize: "13px"
     fontWeight: 500
-    lineHeight: 1.4
-  label-sm:
-    fontFamily: "Public Sans, system-ui, sans-serif"
-    fontSize: "12px"
+    lineHeight: 1.5
+  button:
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "14px"
     fontWeight: 600
-    lineHeight: 1.4
-  ribbon-tag:
-    fontFamily: "Public Sans, system-ui, sans-serif"
+    lineHeight: 1
+  label:
+    fontFamily: "JetBrains Mono, ui-monospace, Menlo, monospace"
     fontSize: "11px"
-    fontWeight: 700
-    lineHeight: "16px"
-    letterSpacing: "0.04em"
+    fontWeight: 400
+    lineHeight: 1.5
+    letterSpacing: "0.16em"
+  tag:
+    fontFamily: "JetBrains Mono, ui-monospace, Menlo, monospace"
+    fontSize: "11px"
+    fontWeight: 400
+    lineHeight: 1.4
+    letterSpacing: "0.1em"
+  time:
+    fontFamily: "JetBrains Mono, ui-monospace, Menlo, monospace"
+    fontSize: "12px"
+    fontWeight: 400
+    lineHeight: 1.4
+    letterSpacing: "0.06em"
+  wordmark:
+    fontFamily: "Archivo, system-ui, sans-serif"
+    fontSize: "22px"
+    fontWeight: 900
+    lineHeight: 1
+    letterSpacing: "-0.02em"
 rounded:
   hairline: "3px"
-  sm: "4px"
-  md: "6px"
-  pill: "10px"
+  code: "6px"
+  sm: "12px"
+  panel-phone: "20px"
+  panel: "24px"
+  pill: "999px"
 spacing:
-  "4": "4px"
-  "8": "8px"
-  "12": "12px"
-  "16": "16px"
-  "24": "24px"
-  "32": "32px"
-  "40": "40px"
-  "56": "56px"
-  "64": "64px"
-  "96": "96px"
-  hour: "56px"
+  row: "12px"
+  gap-phone: "14px"
+  gap: "20px"
+  panel-y: "24px"
+  panel-x: "28px"
+  gutter-phone: "16px"
+  gutter: "40px"
+  frame-foot: "112px"
+  frame: "1600px"
+  frame-wide: "1840px"
 components:
-  nav-bar:
-    backgroundColor: "{colors.cloth-navy}"
-    textColor: "{colors.cloth-ink}"
-    height: "56px"
-    padding: "0 32px"
-  nav-link:
-    textColor: "{colors.cloth-mute}"
-    rounded: "{rounded.md}"
-    padding: "8px 12px"
-  nav-link-current:
-    backgroundColor: "rgba(233, 237, 246, 0.14)"
-    textColor: "{colors.cloth-ink}"
-    rounded: "{rounded.md}"
-    padding: "8px 12px"
-  count-badge:
-    backgroundColor: "{colors.ribbon-red}"
-    textColor: "{colors.ribbon-ink}"
+  panel:
+    backgroundColor: "{colors.bronze-dark-panel-top}"
+    textColor: "{colors.bronze-dark-body}"
+    rounded: "{rounded.panel}"
+    padding: "24px 28px"
+  panel-label:
+    textColor: "{colors.bronze-dark-muted}"
+    typography: "{typography.label}"
+  button-ghost:
+    backgroundColor: "transparent"
+    textColor: "{colors.bronze-dark-body}"
+    typography: "{typography.button}"
     rounded: "{rounded.pill}"
-    padding: "1px 6px"
-  day-stepper-button:
-    textColor: "{colors.ink-soft}"
-    rounded: "{rounded.md}"
-    height: "30px"
+    padding: "0 20px"
+    height: "40px"
+  button-primary:
+    backgroundColor: "{colors.bronze-dark-headline}"
+    textColor: "{colors.bronze-dark-on-fill}"
+    typography: "{typography.button}"
+    rounded: "{rounded.pill}"
+    padding: "0 20px"
+    height: "40px"
+  button-primary-hover:
+    backgroundColor: "{colors.bronze-dark-body}"
+    textColor: "{colors.bronze-dark-on-fill}"
+  button-small:
+    typography: "{typography.button}"
+    rounded: "{rounded.pill}"
+    padding: "0 14px"
+    height: "32px"
+  input:
+    backgroundColor: "{colors.bronze-dark-ground}"
+    textColor: "{colors.bronze-dark-body}"
+    typography: "{typography.body}"
+    rounded: "{rounded.sm}"
+    padding: "0 14px"
+    height: "40px"
+  segment-selected:
+    backgroundColor: "{colors.bronze-dark-headline}"
+    textColor: "{colors.bronze-dark-on-fill}"
+    rounded: "{rounded.pill}"
+    padding: "7px 16px"
+  tag:
+    textColor: "{colors.bronze-dark-muted}"
+    typography: "{typography.tag}"
+  nav-tab:
+    textColor: "{colors.bronze-dark-muted}"
+    typography: "{typography.body}"
     padding: "0 10px"
-  day-stepper-button-hover:
-    backgroundColor: "{colors.page-shade}"
-    textColor: "{colors.ink}"
-  event-block:
-    backgroundColor: "{colors.page-shade}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.sm}"
-    padding: "6px 12px"
-  event-block-past:
-    backgroundColor: "{colors.page-ivory}"
-    textColor: "{colors.ink-soft}"
-    rounded: "{rounded.sm}"
-    padding: "6px 12px"
-  free-slot:
-    textColor: "{colors.ink-soft}"
-    rounded: "{rounded.sm}"
-    padding: "6px 12px"
-  all-day-chip:
-    backgroundColor: "{colors.page-shade}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.sm}"
-    padding: "4px 10px"
-  status-pill:
-    textColor: "{colors.hold-amber}"
-    typography: "{typography.label-sm}"
-    rounded: "{rounded.pill}"
-    padding: "3px 10px"
-  section-heading:
-    textColor: "{colors.ink}"
-    typography: "{typography.headline}"
-    padding: "0 0 8px"
+    height: "64px"
+  nav-tab-active:
+    textColor: "{colors.bronze-dark-body}"
+  dialog:
+    backgroundColor: "{colors.bronze-dark-panel-top}"
+    rounded: "{rounded.panel}"
+    width: "540px"
 ---
 
 # Design System: Secretary
 
 ## Overview
 
-**Creative North Star: "The Day-to-a-Page Diary"**
+**Creative North Star: "The Observatory"**
 
-The dashboard is a desk diary opened flat: a navy cloth cover across the top, an ivory page beneath it, pale blue rules marking the hours, and a red ribbon laid across the page at the current time. Everything the user reads sits on the page as ink, not in boxes floating above it. Structure comes from ruled lines (hour rules, section underlines, row dividers, the spine down the middle of the spread), and the only saturated color on the page is the ribbon red, which means "now" or "this needs you."
+The day is drawn as a dot-matrix sky. A 24-hour dial of six rings, 48 points each, lights events as constellations, the current block in the accent, and marks now with a slowly pulsing dot. Everything around the dial is a warm-dark editorial studio: deep grounds, rounded panels that glow faintly from the top, hairline seams, a heavy grotesque speaking in headlines with one italic serif word for the voice of the sentence, and tracked mono labels naming each panel.
 
-The home spread is two facing pages: the hour-ruled day on the left, the day's notes (briefing, inbox holds, follow-ups, spend, people) on the right, divided by a single hairline spine. Density is calm and legible, a diary rather than a terminal: one 15px sans body, serif only where a diary would print a heading or a figure. Light and dark are both first-class and follow the system setting; dark keeps the same ribbon on a navy-black page with ivory ink.
+The system is a pinned all-day tab, so it is dense but calm. It is dark-first with a real light mode: each of the four palettes (Bronze, Midnight, Aubergine, Deep Sea) ships a dark version and a light version derived from the same hue, and the mode follows the system unless the user forces dark or light (`ui_theme`, `ui_mode` in Settings.md; `data-theme` and `data-mode` on the root, applied before first paint from a cached copy). Palettes swap whole: every component reads the same eight role variables plus four state colours, so nothing is ever drawn in a literal colour.
 
-The world explicitly refuses the stat-tile card grid: figures sit in ruled columns on the page, and no surface lifts off it with a shadow.
+The world refuses the stat-tile card grid and the diary page. Depth comes from tint and seam, not shadow; motion is ambient and slow, and goes completely still under reduced motion.
 
 **Key Characteristics:**
-- Navy cloth shell, ivory page, blue hour rules, red ribbon.
-- Depth by rules and tonal page shades, never by shadow.
-- Serif for headings and figures, sans for everything read or scanned.
-- Tabular numerals everywhere, so times and amounts align.
-- Red reserved for now and attention.
+- Four palettes, each dark plus derived light, swapped by role variables only
+- Rounded 24px panels with a 1px seam and a panel-top-to-panel gradient
+- Archivo 900 headlines carrying one Instrument Serif italic word
+- Tracked uppercase JetBrains Mono labels prefixed by a drawn four-point sparkle
+- One accent per palette, reserved for now, live and actionable
+- The canvas dial as the signature, with the agenda list as its accessible twin
+- Flat at rest; a single raised press for the one commit action
 
 ## Colors
 
-A paper-and-cloth palette: one deep navy for the shell, warm ivory paper, two blues for ruling, one red for the ribbon, and three steps of warm ink.
+Each palette is eight roles (ground, panel, panel-top, seam, muted, headline, body, accent) plus four state colours (alert, ok, waiting, on-fill), defined for dark and light; the frontmatter keys are `<palette>-<mode>-<role>`.
 
 ### Primary
-- **Ribbon Red** (ribbon-red): the bookmark ribbon and now-line, the 2px rule under the day title, alert text (over budget, overdue, blocked), the nav count badges, and the text caret. Text on it uses Ribbon Ink.
+- **Ember / Aurora / Coral / Citrine** (`*-accent`): the single accent of Bronze, Midnight, Aubergine and Deep Sea. It marks the current block (its agenda row, its dial points, the live italic word of the Now headline), the now-dot, the active tab underline, tab counts, focus outlines, caret, selection tint, text links that act, and the "edited" mark in Settings. In light mode it is darkened to pass AA on paper.
 
 ### Secondary
-- **Cloth Navy** (cloth-navy): the sticky top bar only, also the browser theme color. Text on it is Cloth Ink (current/hover) and Cloth Mute (resting links, vault name). Hover and current states on the cloth are translucent Cloth Ink washes (8% and 14%).
-- **Hour Blue** (hour-blue): hour labels in the gutter, "due" pills, all-day tags, section "more" links and inline links on the page. The darker of the two ruling blues; the one that carries text.
+- **Headline** (`*-headline`): the parchment, ice, cream or sea-foam tone of display type, panel-label figures, the sparkle mark, primary button fills and the selected segment. Darkest ink tone in light mode.
 
 ### Tertiary
-- **Rule Blue** (rule-blue): the underline beneath each notes section heading, the dashed outline of the open free slot, text selection, and scrollbar thumbs.
-- **Rule Soft** (rule-soft): the hour rules themselves and row dividers inside lists and figures.
+- **Alert** (`*-alert`): overdue, blocked, urgent, deadlines on the dial, over-budget strip steps, field errors, the "auto" permission segment.
+- **Ok** (`*-ok`): ready, done, the longest free stretch (agenda row and the dial's fourth ring).
+- **Waiting** (`*-waiting`): waiting-on and reconnect states.
 
 ### Neutral
-- **Page Ivory** (page-ivory): the page ground for every view, and the fill of past events (they sink back into the paper).
-- **Page Shade** (page-shade): the fill of current/future events, all-day chips, inline code, and stepper hover. One step darker than the page, so blocks read as written on, not stacked on.
-- **Ink** (ink): primary text and titles.
-- **Ink Soft** (ink-soft): metadata lines, section subtitles, row subtext, past event titles.
-- **Ink Faint** (ink-faint): past hour labels, cancelled and disabled text. The lowest text tone; never go lighter.
-- **Line** (line): the warm hairline for event and chip borders, the stepper outline, and the spread's spine.
-- **Hold Amber** (hold-amber) and **OK Green** (ok-green): status pill tones only. Amber means a draft is held for the user; green means it is cleared to send.
-- **Focus Blue** (focus-blue): the 2px focus outline on the page. On the cloth, focus uses Cloth Ink instead.
-
-Each color has a `-dark` counterpart in the frontmatter, applied under `prefers-color-scheme: dark` (or `data-theme="dark"`). The roles are identical in both themes.
+- **Ground** (`*-ground`): page background, top bar, sunk surfaces (inputs, code, description wells, segment tracks).
+- **Panel and Panel Top** (`*-panel`, `*-panel-top`): the two ends of every panel's vertical gradient; panel-top also fills the save strip.
+- **Seam** (`*-seam`): panel borders, row hairlines, the top bar's bottom edge, empty budget steps, scrollbar thumbs.
+- **Muted** (`*-muted`): labels, secondary lines, times, placeholders, past and cancelled rows.
+- **Body** (`*-body`): reading text and the serif word inside display lines.
+- **On-Fill** (`*-on-fill`): text on headline or alert fills (equals ground in dark, panel in light).
+- **Line and Hover** (derived, not tokens): control borders are `color-mix(in srgb, muted 62%, seam)`; hover wash is `color-mix(in srgb, headline 7%, transparent)`.
 
 ### Named Rules
-**The One Ribbon Rule.** Ribbon Red marks the present moment and things that need the user (alerts, overdue, blocked, unread counts). It never decorates, never fills a panel, and never marks a merely "important" heading.
+**The Role Variable Rule.** Components read `var(--ground)` through `var(--on-fill)` and nothing else; a literal hex in a component breaks seven of the eight palette-modes.
 
-**The Two Blues Rule.** Rule Blue and Rule Soft draw lines; Hour Blue carries text. Do not set text in the rule blues, and do not draw hour or row rules in Hour Blue.
+**The One Accent Rule.** The accent means now, live or actionable. Static content, decoration and large fills never take it; the budget strip and tab counts are its largest areas.
+
+**The 3:1 Line Rule.** Every text pair clears 4.5:1 on ground, panel and panel-top. Control borders use the derived line colour, never the seam, which deliberately falls below 3:1.
 
 ## Typography
 
-**Display Font:** Source Serif 4 (with Georgia, serif), weights 500 and 600
-**Body Font:** Public Sans (with system-ui, sans-serif), weights 400, 500, 600, 700
+**Display Font:** Archivo 900 (with system-ui)
+**Body Font:** Archivo 500 and 600 (with system-ui)
+**Serif Voice:** Instrument Serif italic 400 (with Georgia)
+**Label/Mono Font:** JetBrains Mono 400 (with ui-monospace, Menlo)
 
-**Character:** A printed diary's serif for the date, section heads and money figures, set against a plain, sturdy grotesque for everything scanned. The serif is never used for running text.
+**Character:** A tight, heavy grotesque does the shouting; an italic serif word gives each headline its human inflection; a widely tracked mono labels and times things like an instrument readout. All five faces are self-hosted woff2 with `font-display: swap`; Archivo 900 and 500 are preloaded.
 
 ### Hierarchy
-- **Display** (600, 34px, 1.1, -0.01em): the day title ("Tuesday 10 November") and full-page message titles. Drops to 26-28px on phones.
-- **Headline** (600, 19px, 1.25): notes section headings (Briefing, Inbox, Follow-ups, Spend, People) and the Secretary wordmark on the cloth.
-- **Figure** (600, 21px, 1.2, tabular): spend amounts in the figures strip.
-- **Title** (600, 15px; 14px inside event blocks): row titles and event names.
-- **Body** (400, 15px, 1.5, tabular numerals): the default for the whole app.
-- **Body Long** (400, 16px, 1.6, max 66ch, `text-wrap: pretty`): the briefing paragraph and message bodies.
-- **Label** (500, 13px; 12.5px for sub-meta): meta lines, section subtitles, nav links (14px), stepper text.
-- **Label Small** (600, 12px): hour labels in the gutter and status pills.
-- **Ribbon Tag** (700, 11px/16px, 0.04em, uppercase): the "Now 5:21 pm" tag on the ribbon only.
+- **Numeral** (900, clamp 88–132px, 0.82, -0.04em): the one oversized editorial figure on a page (days to the next exam), its words in the serif below.
+- **Now Headline** (900, clamp 40–64px, 0.92, -0.035em): the current block on Today.
+- **Display / Day Title / Page Title** (900, clamp 34–56px / 38–54px / 32–46px, 0.95, -0.03em): day and page headings, balanced wrap.
+- **Figure** (900, clamp 40–56px, 1): a panel's number; its unit words in a 22px italic serif.
+- **Serif Line** (italic 400, clamp 24–30px, 1.15): one-sentence summaries such as the inbox triage line.
+- **Lead** (500, 18px, 1.5, max 66ch): the briefing lead.
+- **Title** (600, 15px, 1.3): in-panel subheads in headline colour.
+- **Body** (500, 15px, 1.5): all UI text; tabular numerals globally. Row titles step to 600.
+- **Sub** (500, 13px): muted secondary lines.
+- **Label** (mono 400, 11px, 0.16em, uppercase): panel names, page meta, the bar's day number.
+- **Tag / Time** (mono 400, 11px at 0.1em uppercase / 12px at 0.06em): row states and agenda times.
 
 ### Named Rules
-**The Printed Heading Rule.** Serif appears only where a diary would print: the date, a section head, a figure. Rows, labels, pills and buttons are sans.
+**The One Italic Word Rule.** Display lines are Archivo 900 in headline with exactly one italic Instrument Serif word or phrase in body colour (accent while live), at letter-spacing 0. The serif never runs as body text.
 
-**The Aligned Numbers Rule.** Tabular numerals are on globally; times, counts and amounts must line up down a column. Do not switch them off.
+**The Readout Rule.** Names of things (panels, facts, days, times, states) are tracked mono; content is Archivo. Numbers are tabular everywhere.
 
 ## Layout
 
-The home view is a two-page spread: a grid of two equal columns (max 1600px, centered) with a 1px Line spine at 50%, inset 32px top and bottom. The left page is the day; the right page is the notes column (flex column, 24px gap between sections).
+Every page sits in one frame: max 1600px, centred, 40px gutters, 24px top, 112px foot; at 1760px and wider the frame grows to 1840px. Panels are spaced by a 20px gap. Below 760px the gutter drops to 16px, the gap to 14px, panel corners to 20px and panel padding to 20px; the top bar stops sticking and the tabs wrap to their own scrolling row (44px tall).
 
-The day page is ruled at a fixed hour height (56px per hour) with a 64px label gutter (52px on phones). Events are absolutely placed by start and duration on those rules, with overlapping events split into equal lanes and a 3-4px breathing gap. The ribbon runs the full width of the page and extends into the left margin (-56px) so its bookmark tail hangs outside the page.
+**Today** is two columns from 1360px: the dial column (620px; 760px at 1760px and wider) with the dial panel (min 784px tall, 900px wide-frame) and the agenda, beside a column of Now, the inbox line, then panel pairs (held-for-you with ledger/study, then briefing with people at 3:2). From 1000 to 1359px the dial (500px column) spans the first two rows beside Now and the inbox line, keeping Finish above the fold; pairs, agenda and notes then run full width. From 700 to 999px it is one column with the dial beside the day title inside its panel. Below 700px everything stacks as a phone column, and below 640px pairs stack too.
 
-Spacing follows a 4px base with a small set of steps (4, 8, 12, 16, 24, 32, 40, 56, 64, 96). Page padding is 32px top, 40-56px sides; the notes column ends with 96px bottom padding.
+**Section pages** (Inbox, Contacts, Expenses, Study) split 5:7 under a full-width page head, going to one column at 1080px. Settings is a single 1040px column of grouped panels with labels left (17rem) and controls right, stacking at 760px.
 
-Responsive behavior:
-- **At 1100px and below:** the vault name leaves the top bar.
-- **At 1023px and below:** the spread closes into a single column (day above notes), the spine disappears, padding drops to 24px with a 48px left margin to keep the ribbon tail.
-- **At 720px and below:** the top bar stops being sticky and wraps the nav under the wordmark.
-- **At 560px and below:** padding drops to 16px, the ribbon tail and event locations hide, short events stack their time beneath the title, and the three spend figures become two over one.
+Rows inside panels run 12px vertical padding separated by seam hairlines; text never exceeds about 62–70ch.
+
+### Named Rules
+**The Level Ends Rule.** Columns and pairs end level for any data: the last panel in each column, and the shorter panel in a pair, stretches; its rows stay at the top.
 
 ## Elevation & Depth
 
-The system is flat. Nothing casts a shadow. Depth is conveyed by three things only: ruled lines (hour rules, section underlines, row dividers, the spine), one tonal step from Page Ivory to Page Shade for written-on blocks, and the sticky Cloth Navy bar, which separates by color rather than by lift. Stacking order on the day page is rules, then event blocks, then the ribbon on top.
+The system is flat and tonal. Panels never cast shadows; their depth is a vertical gradient from panel-top to panel, a 1px seam, and the step from ground to panel. Sunk surfaces (inputs, code, description wells, segment tracks) drop back to ground. Shadows exist only where something actually floats over the page, plus the one raised press.
+
+### Shadow Vocabulary
+- **Press key** (`0 4px 0 color-mix(in srgb, var(--headline) 55%, var(--ground)), 0 10px 18px -8px rgba(0,0,0,0.45)` with `translateY(-4px)`): the Start/Finish button in the Now panel only. Presses flush on `:active`; flat when disabled.
+- **Float dialog** (`0 24px 60px -12px rgba(0,0,0,0.45)`): the event-details dialog over a 72% ground backdrop.
+- **Float strip** (`0 16px 40px -16px rgba(0,0,0,0.5)`): the Settings save strip, sticky while there are unsaved edits.
 
 ### Named Rules
-**The Flat Page Rule.** Surfaces are paper on paper. If an element needs to stand out, give it Page Shade or a rule, not a shadow.
+**The Seam Not Shadow Rule.** A panel is separated by tint and a 1px seam. If it does not float over other content, it has no shadow.
+
+**The One Press Rule.** One raised control per page, and it is the commit action of the moment (Start or Finish). Agenda-row Start/Finish buttons stay flat small pills.
 
 ## Shapes
 
-Corners are small and practical, like a printed form: 4px for blocks written on the page (events, free slot, all-day chips, inline code, focus rings), 6px for controls (nav links, the day stepper), 10px for pills and count badges, 3px for the ribbon tag. Borders are 1px hairlines in Line or Rule Soft; the only 2px strokes are the Ribbon Red day-title underline and the ribbon itself.
-
-Two signature silhouettes belong to the world: the **ribbon tail**, a 14 x 34px Ribbon Red bookmark cut with a V notch at the bottom, hanging from the now-line into the left margin; and the **dashed open slot**, a dashed Rule Blue outline marking free time (and a dashed Line border on events marked free).
+Generous, soft geometry. Panels and dialogs use 24px corners (20px below 760px); inputs, description wells, event-row hovers and inner cards use 12px; code and small inline badges 6px; budget strip steps 3px. Every button, segment, tab count and the save strip is a full pill (999px); theme dots, the mode toggle, the dialog close button and the dial itself are circles. Borders are always 1px. The only drawn marks are the four-point sparkle (a 16×16 SVG mask in headline, 10px before each panel label) and the fold chevron (a 12px SVG mask that rotates 90° when open); neither is a font glyph.
 
 ## Components
 
-### Navigation (cloth bar)
-- **Style:** sticky 56px Cloth Navy bar, Secretary wordmark in Headline serif at left, sections as sans 14px/500 links, vault name at far right in 12.5px Cloth Mute.
-- **States:** resting Cloth Mute; hover Cloth Ink on an 8% wash; current page Cloth Ink on a 14% wash (`aria-current`). 150ms ease-out color and background transitions. Focus ring switches to Cloth Ink.
-- **Count badge:** Ribbon Red pill, Ribbon Ink 11px/700 numeral, min-width 20px, only when the count is above zero.
-- **Mobile:** wraps the links onto a second row under the wordmark; not sticky.
+### Buttons
+- **Shape:** full pill (999px), 40px tall, 20px side padding; small variant 32px tall, 14px padding, 13px.
+- **Ghost (default):** transparent with the 3:1 line border and body text; hover darkens the border to headline and adds the 7% headline wash.
+- **Primary:** headline fill, on-fill text; hover fills to body.
+- **Raised press:** the primary button lifted on its key edge (see Elevation); used once, for Start/Finish in the Now panel.
+- **Focus / Disabled:** 2px accent outline at 2px offset; disabled at 45% opacity.
 
-### Day Stepper
-- **Shape:** one segmented control, 1px Line outline, 6px corners, internal dividers in Line.
-- **Buttons:** 30px tall, min 34px wide; previous/next are 16px stroked SVG chevrons, "Today" is text. Ink Soft at rest, Page Shade fill and Ink on hover, Ink Faint when disabled ("Today" on today).
+### Chips
+- **Segmented choice:** a pill track on ground with the line border; options are 7×16px pills in muted, the checked one filled headline with on-fill text (the "auto" permission fills alert). Below 900px each option becomes its own bordered chip.
+- **Day chips:** bordered pills, min 3.25rem, for weekday selection.
 
-### Event Block (signature)
-- **Placement:** absolute on the hour rules, inset from the gutter, split into lanes when overlapping.
-- **Style:** Page Shade fill, 1px Line border, 4px corners, 6px 12px padding. Title in 14px/600, time and location in 12.5px Ink Soft, both single-line with ellipsis.
-- **Variants:** past (Page Ivory fill, Rule Soft border, softened text); free/transparent (no fill, dashed border); cancelled (struck-through title in Ink Faint); short (under 55 minutes, title and time on one baseline).
+### Cards / Containers
+- **Corner Style:** 24px (20px on phone).
+- **Background:** panel-top to panel vertical gradient.
+- **Shadow Strategy:** none (see Elevation).
+- **Border:** 1px seam.
+- **Internal Padding:** 24px 28px (20px on phone).
+- **Panel label:** the first line of every panel: sparkle plus the panel's name left in muted tracked mono, its figure or link right in headline (links turn accent on hover). It is the panel's heading, never a line above another heading.
 
-### Ribbon (signature)
-- A 2px Ribbon Red line across the page at the current minute, above everything else, with the bookmark tail in the margin and a Ribbon Tag reading "Now 5:21 pm" at the right on a Page Ivory backing. Only appears on today, within the shown hours.
+### Inputs / Fields
+- **Style:** 40px tall, 14px padding, 12px corners, ground fill, line border, body text, accent caret.
+- **Focus:** border to accent with a 2px accent outline at 0 offset; hover darkens the border to headline.
+- **Error:** border to alert, with a 13px 600 alert message. Selects carry a drawn two-triangle caret in muted.
 
-### Open Slot
-- The longest free stretch in work hours, drawn as a dashed Rule Blue outline with "Open · 2-5 pm" in 13.5px/600 Ink Soft. Never filled.
+### Navigation
+- **Top bar:** sticky, 64px, ground with a seam below; lowercase Archivo 900 wordmark with an accent mono degree mark; tabs in 15px Archivo muted, body on hover and when current, with a 2px accent underline that scales in from the centre (240ms); accent count badges; mono "N° day · time" meta (hidden below 1180px); palette dots and a circular mode toggle at the right. Below 760px the bar unsticks and tabs scroll on their own row with a fade mask when they overflow.
 
-### Section Heading (notes column)
-- Headline serif with an optional 12.5px Ink Soft subtitle on the same baseline and an Hour Blue "more" link pushed right; underlined by a 1px Rule Blue rule.
+### State Tags
+Tracked mono 11px uppercase words at the right of a row; the tone colours them (alert, accent for hold, ok, waiting, headline for due, muted by default) and the word always carries the meaning too.
 
-### List Row
-- Two-column grid: title (600) with an Ink Soft subline on the left, a status pill on the right; 8px vertical padding; 1px Rule Soft divider beneath.
+### The Dial (signature)
+A canvas sky inside a circle (max 720px): six rings of 48 half-hour points. Events light the three inner rings (overlaps split them by lane), the current block in accent, past events in dimmed headline, upcoming in body, events marked free (not busy) as hollow rings, cancelled in faint muted. The fourth ring shows the longest free stretch in ok; the fifth carries deadlines as alert diamonds; work hours brighten the outer ring. A radial penumbra glows at the core, the current block and now. Now is a 6px accent dot with a 13–19px halo pulsing on a 2.6s cycle. Hour labels 00/06/12/18 and the centre caption are mono in muted; the centre time is Archivo 900. Hovering or keyboard-focusing a constellation highlights the matching agenda row and vice versa; the agenda list is the accessible version of the dial. Colours are read from the role variables and re-read on theme or scheme change.
 
-### Status Pill
-- **Style:** outline only, 1px `currentColor` border, 10px corners, 3px 10px padding, 12px/600 text. No fill.
-- **Tones:** Hold Amber (held for your OK / you send it), OK Green (ready to send), Hour Blue (due), Ribbon Red (blocked, late).
+### Motion
+One easing, `cubic-bezier(0.16, 1, 0.3, 1)`: 160ms for colour and border, 120ms for the press, 200ms for the fold chevron, 240ms for the tab underline, 260ms for the dialog rise. The dial twinkles each star on its own 7–12s sine at 12fps, settles its intro and every newly arrived event over 1600ms as particles drifting into place, and pauses when the page or dial is hidden. Loading panels breathe (1.6s).
 
-### Figures Strip
-- Three equal ruled columns, separated by 1px Rule Soft verticals and a bottom rule; the figure in serif above a 12.5px Ink Soft caption. Two over one on phones.
-
-### All-day Chip
-- Page Shade fill, 1px Line border, 4px corners; title 13.5px/600 with a 12px Hour Blue "All day" tag.
-
-### Page Message
-- Full-page notice for setup needed, server down, or a section not yet built: Display title underlined by the 2px Ribbon Red rule, Body Long text in Ink Soft at max 60ch, Hour Blue links.
+**The Still Sky Rule.** Under `prefers-reduced-motion: reduce` every CSS animation and transition collapses to 0.01ms and the dial draws a single static frame (no twinkle, no pulse, no settle) and stops its loop.
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** rule the page: section underlines in Rule Blue, row and hour dividers in Rule Soft, hairlines in Line.
-- **Do** keep Ribbon Red for now and attention (alerts, overdue, blocked, unread counts, the day-title underline).
-- **Do** sink the past: past hours and events step down to Ink Faint / Ink Soft and Page Ivory rather than disappearing.
-- **Do** set every time, count and amount in tabular numerals.
-- **Do** give both themes equal care; every color role has a dark value, and dark keeps the same ribbon.
-- **Do** use stroked inline SVG for icons (16px, 1.75 stroke, round caps), as the stepper chevrons do.
+- **Do** bind every colour to a role variable so all eight palette-modes work from one rule.
+- **Do** keep each display line to Archivo 900 plus one italic Instrument Serif word, with that word in body (accent only while live).
+- **Do** open every panel with its sparkle-prefixed mono label: name left, figure or link right.
+- **Do** use the derived line colour (muted 62% into seam) for control borders and the seam only for panel edges and row hairlines.
+- **Do** give state both a tone colour and a word.
+- **Do** make the last panel in a column, and the shorter panel in a pair, stretch so columns end level.
+- **Do** keep the dial and its agenda list linked on hover and focus, and freeze the dial under reduced motion.
 
 ### Don't:
-- **Don't** lay out summaries as a grid of stat-tile cards; figures sit in ruled columns on the page.
-- **Don't** add shadows or raised surfaces; the page is flat.
-- **Don't** fill status pills; they are outlined in their tone.
-- **Don't** use serif for rows, labels, buttons or running text.
-- **Don't** set text in Rule Blue or Rule Soft; they only draw lines.
-- **Don't** extend the uppercase, letter-spaced Ribbon Tag style to section labels or kickers above headings; it belongs to the ribbon alone.
+- **Don't** build stat-tile card grids or diary-page ruling; the day is the sky and the panels around it.
+- **Don't** put shadows on panels; shadows belong only to the dialog, the sticky save strip and the one press.
+- **Don't** raise a second button on a page; the press belongs to the moment's commit action.
+- **Don't** spend the accent on decoration, headings or static figures.
+- **Don't** type the sparkle or chevron as characters; they are SVG masks.
+- **Don't** add a tracked label above a headline as a lead-in; the mono label names a panel and is its heading.
+- **Don't** set long text in the serif or in mono.
