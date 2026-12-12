@@ -43,6 +43,8 @@ export function Voice() {
   const speaker = useRef<Speaker | null>(null);
   const abort = useRef<AbortController | null>(null);
   const heard = useRef('');
+  // The mic opens on its own (hands-free) only after the user has pressed talk once in this tab.
+  const userStarted = useRef(false);
   const holdStart = useRef(0);
   const endTimer = useRef<number | null>(null);
   const live = useRef({ handsfree: false, busy: false, pending: null as string | null, state: 'idle' as OrbState, open: false });
@@ -103,7 +105,7 @@ export function Voice() {
         onStart: () => {
           setState('speaking');
           // Hands-free: keep listening while it talks, so speaking over it stops the reply.
-          if (live.current.handsfree && !rec.current) fns.current.listen(true, true);
+          if (live.current.handsfree && userStarted.current && !rec.current) fns.current.listen(true, true);
         },
         onBoundary: () => { pulse.current = 1; },
         onEnd: () => { speaker.current = null; setState((st) => (st === 'speaking' ? 'idle' : st)); fns.current.rearm(); },
@@ -204,7 +206,7 @@ export function Voice() {
   // Hands-free: listen again once the reply has been said.
   function rearm() {
     if (rec.current) { setState('listening'); return; }
-    if (live.current.handsfree && live.current.open && voiceOn) window.setTimeout(() => { if (!live.current.busy && !rec.current) listen(true); }, 350);
+    if (live.current.handsfree && userStarted.current && live.current.open && voiceOn) window.setTimeout(() => { if (!live.current.busy && !rec.current) listen(true); }, 350);
   }
 
   // Callbacks made in one render call the latest versions of these.
@@ -218,6 +220,7 @@ export function Voice() {
   const micDown = () => {
     if (rec.current) { holdStart.current = 0; stopListening(true); return; }
     holdStart.current = Date.now();
+    userStarted.current = true;
     listen(handsfree);
   };
   const micUp = () => {
@@ -231,7 +234,7 @@ export function Voice() {
     const el = panel.current;
     if (!el) return;
     const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON' || t.isContentEditable);
-    const down = (e: KeyboardEvent) => { if (e.code === 'Space' && !e.repeat && !typing(e.target)) { e.preventDefault(); if (!rec.current) { holdStart.current = Date.now(); listen(false); } } };
+    const down = (e: KeyboardEvent) => { if (e.code === 'Space' && !e.repeat && !typing(e.target)) { e.preventDefault(); if (!rec.current) { holdStart.current = Date.now(); userStarted.current = true; listen(false); } } };
     const up = (e: KeyboardEvent) => { if (e.code === 'Space' && !typing(e.target)) { e.preventDefault(); if (rec.current) stopListening(true); } };
     el.addEventListener('keydown', down); el.addEventListener('keyup', up);
     return () => { el.removeEventListener('keydown', down); el.removeEventListener('keyup', up); };

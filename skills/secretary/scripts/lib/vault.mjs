@@ -111,6 +111,20 @@ export function createNote(cfg, { type, title, fields = {}, body = '', tags = []
   return file;
 }
 
+// Settings.md holds the permissions. Notes commands never write it (an agent allowed `sec *` could
+// otherwise turn its own permissions up); settings change only through `sec init --set`, the
+// wizard or the dashboard's Settings page, all of which validate.
+export class SettingsNoteError extends Error {}
+const fold = (f) => (process.platform === 'darwin' || process.platform === 'win32' ? f.toLowerCase() : f);
+const realish = (f) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+export function isSettingsNote(cfg, file) {
+  if (!cfg.settingsPath) return false;
+  return fold(realish(file)) === fold(realish(cfg.settingsPath));
+}
+export function refuseSettingsNote(cfg, file) {
+  if (isSettingsNote(cfg, file)) throw new SettingsNoteError('Settings.md is not edited with `sec note`. Change settings with `sec init --non-interactive --set key=value` (validated), the wizard, or the dashboard\'s Settings page.');
+}
+
 export function resolveNotePath(cfg, p) {
   const candidates = [p, path.join(cfg.vault, p), path.join(cfg.rootDir, p)];
   for (const c of candidates) {
@@ -118,6 +132,7 @@ export function resolveNotePath(cfg, p) {
       if (fs.existsSync(f) && fs.statSync(f).isFile()) {
         const real = path.resolve(f);
         if (!real.startsWith(path.resolve(cfg.vault) + path.sep)) throw new Error(`Refusing to edit a file outside the vault: ${real}`);
+        refuseSettingsNote(cfg, real);
         return real;
       }
     }

@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { permission } from './config.mjs';
+import { permission, pointerPath } from './config.mjs';
 import { sessionTools, pluginState } from './duet.mjs';
 import { classify } from './guard.mjs';
 import { logAction } from './vault.mjs';
@@ -47,11 +47,25 @@ export const LIMITS = {
 export const DENIED_SEC = [
   'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
-  'Bash(sec plaid unlink *)', 'Bash(sec schedule *)', 'Bash(sec init *)', 'Bash(sec ui *)',
+  // Keys, settings, the log and the schedulers are never touched from chat.
+  'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec duet *)',
+  'Bash(sec schedule *)', 'Bash(sec init *)', 'Bash(sec config *)', 'Bash(sec ui *)', 'Bash(sec uninstall *)',
+  'Bash(claude-secretary *)', 'Bash(npx claude-secretary *)',
 ];
-// Built-in tools the session gets at all: the shell (for `sec`, still limited by the rules above),
-// reading files, and skills. No edits, no web.
-export const BUILTIN_TOOLS = 'Bash,Read,Skill';
+// Files with keys and tokens. The Read tool is not given at all; these deny rules also cover the
+// shell's read-only commands (cat, head…) that Claude Code would otherwise allow without asking.
+export function secretReads() {
+  const home = os.homedir();
+  const ptr = path.resolve(pointerPath());
+  return [...new Set([ptr, path.join(home, '.claude-secretary.json'), path.join(home, '.claude-secretary.plaid.json'), `${ptr.replace(/\.json$/, '')}.plaid.json`])]
+    .map((f) => `Read(/${f})`)
+    .concat([`Read(/${path.join(process.env.XDG_CACHE_HOME || path.join(home, '.cache'), 'claude-secretary')}/**)`]);
+}
+
+// Built-in tools the session gets at all: the shell (for `sec`, still limited by the rules above)
+// and skills. No file reads (the pointer file holds keys; vault data comes through `sec find` and
+// the views), no edits, no web.
+export const BUILTIN_TOOLS = 'Bash,Skill';
 
 export class ChatError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -65,7 +79,7 @@ const remoteIcs = (s) => s.calendar_backend === 'remote-ics';
 export function chatTools(settings) {
   const { tools, hints } = sessionTools(settings);
   const allowed = tools.filter((t) => !t.startsWith('mcp__') || classify(t, {}) === null);
-  return { allowed: allowed.includes('Bash(sec *)') ? allowed : ['Bash(sec *)', ...allowed], denied: [...DENIED_SEC], hints };
+  return { allowed: allowed.includes('Bash(sec *)') ? allowed : ['Bash(sec *)', ...allowed], denied: [...DENIED_SEC, ...secretReads()], hints };
 }
 
 export function voicePrompt(settings) {
@@ -620,7 +634,6 @@ const toolLabel = (b) => {
     return m ? words[m[1]] : 'Working';
   }
   if (name.startsWith('mcp__')) return /draft/i.test(name) ? 'Writing a draft' : /mail|thread|message/i.test(name) ? 'Reading email' : /calendar|event/i.test(name) ? 'Checking the calendar' : 'Working';
-  if (name === 'Read') return 'Reading a note';
   return 'Thinking';
 };
 

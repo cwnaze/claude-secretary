@@ -111,7 +111,8 @@ test('chat: claude command line keeps the session to sec and read/draft tools', 
   assert.ok(args.includes('--verbose') && args.includes('--include-partial-messages'));
   assert.equal(flag('--permission-mode'), 'dontAsk');
   assert.equal(flag('--permission-prompts'), 'none');
-  assert.equal(flag('--tools'), 'Bash,Read,Skill');
+  assert.equal(flag('--tools'), 'Bash,Skill');
+  assert.ok(!flag('--tools').split(',').includes('Read'), 'no file reads: the pointer file holds keys');
   assert.equal(flag('--session-id'), UUID);
   assert.ok(!args.includes('--resume'));
   assert.equal(flag('--max-turns'), '12');
@@ -124,8 +125,11 @@ test('chat: claude command line keeps the session to sec and read/draft tools', 
   assert.ok(allowed.includes('Bash(sec *)'));
   assert.ok(allowed.includes('mcp__claude_ai_Gmail__search_threads') && allowed.includes('mcp__claude_ai_Gmail__create_draft'));
   assert.ok(!allowed.some((t) => /send|reply|forward|create_event|update_event|delete_event/.test(t)), allowed.join());
-  for (const d of ['Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec email send *)']) assert.ok(denied.includes(d), d);
-  assert.deepEqual(denied, DENIED_SEC);
+  for (const d of ['Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec email send *)',
+    'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec duet *)', 'Bash(sec init *)', 'Bash(sec schedule *)', 'Bash(sec uninstall *)']) assert.ok(denied.includes(d), d);
+  assert.deepEqual(denied.slice(0, DENIED_SEC.length), DENIED_SEC);
+  assert.ok(denied.some((d) => d.startsWith('Read(/') && d.endsWith('.claude-secretary.json)')), 'pointer file unreadable');
+  assert.ok(denied.some((d) => d.endsWith('.claude-secretary.plaid.json)')));
   // allowed and denied lists are each followed directly by their entries
   const a = args.indexOf('--allowedTools'); const d = args.indexOf('--disallowedTools');
   assert.deepEqual(args.slice(a + 1, d), allowed);
@@ -364,4 +368,25 @@ test('chat: voice settings are validated and editable from the Settings page', a
     body: JSON.stringify({ version: (await (await fetch(`http://127.0.0.1:${port}/api/settings`)).json()).version, changes: { voice_rate: 3 } }),
   });
   assert.equal(bad.status, 422);
+});
+
+test('sec note never writes Settings.md (no turning permissions up through Bash(sec *))', async (t) => {
+  const { run, home } = await setup(t);
+  const settings = path.join(home, 'V', 'Secretary', 'Settings.md');
+  const before = fs.readFileSync(settings, 'utf8');
+  for (const args of [
+    ['note', 'set', 'Secretary/Settings.md', 'permission_send_email=auto'],
+    ['note', 'set', 'Secretary/Settings', 'permission_send_email=auto'],
+    ['note', 'set', settings, 'permission_manage_calendar=auto'],
+    ['note', 'set', 'secretary/settings.md', 'permission_send_email=auto'],
+    ['note', 'append', 'Secretary/Settings.md', '--text', 'permission_send_email: auto'],
+    ['note', 'new', '--type', 'note', '--title', 'Settings', '--field', 'permission_send_email=auto'],
+  ]) {
+    const r = run(...args);
+    if (args[2] === 'secretary/settings.md' && process.platform !== 'darwin' && process.platform !== 'win32') { assert.notEqual(r.code, 0); continue; }
+    assert.equal(r.code, 1, `${args.join(' ')}: ${r.out}`);
+    assert.match(r.err, /sec init/);
+  }
+  assert.equal(fs.readFileSync(settings, 'utf8'), before);
+  assert.equal(loadConfig().settings.permission_send_email, 'off');
 });
