@@ -50,8 +50,8 @@ Only merchant, amount, date and the last digits of the account are saved to your
       go.disabled = true; say('Saving the connection…');
       var inst = md && md.institution ? { name: md.institution.name } : null;
       post('success', { public_token: publicToken, institution: inst }).then(function (r) {
-        say(r.ok ? 'Connected ' + r.institution + '. You can close this tab and go back to Claude.' : 'Something went wrong: ' + (r.message || 'unknown error'));
-      }, function () { say('Lost contact with the secretary. Run sec plaid link again.'); });
+        say(r.ok ? 'Connected ' + r.institution + '. You can close this tab: the dashboard and Claude both see it now.' : 'Something went wrong: ' + (r.message || 'unknown error'));
+      }, function () { say('Lost contact with the secretary. Start the link again from the dashboard or with sec plaid link.'); });
     },
     onExit: function (err) {
       if (err) { say('Plaid closed: ' + (err.display_message || err.error_message || err.error_code || 'error') + '. Press Open Plaid to try again.'); post('exit', { error: String(err.error_code || 'error').slice(0, 80) }); }

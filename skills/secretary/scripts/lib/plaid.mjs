@@ -13,7 +13,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pointerPath } from './config.mjs';
+import { pointerPath, ConfirmError } from './config.mjs';
+import { updatePointer } from './pointer.mjs';
 import { createNote, setFields, findNotes, logAction } from './vault.mjs';
 import { todayIn, addDays, formatLocal } from './tz.mjs';
 
@@ -69,6 +70,21 @@ export function requireCreds(cfg, env = process.env) {
   if (!validEnv(c.env)) throw new Error(`plaid_env "${c.env}" must be one of ${ENVS.join(', ')}`);
   if (!validClientId(c.clientId) || !validSecret(c.secret)) throw new Error('The stored Plaid client_id or secret is malformed; store them again with `sec plaid key set`.');
   return c;
+}
+
+// Stores this computer's keys in the pointer file (mode 600), never the vault. Returns only
+// what is safe to show: the client id's last four characters, and that a secret is set.
+export function storePlaidKeys(cfg, { clientId, secret, env }) {
+  const id = clean(clientId); const sec = clean(secret); const e = clean(env);
+  if (!validClientId(id) || !validSecret(sec)) throw new Error('That does not look like a Plaid client_id and secret (dashboard.plaid.com → Developers → Keys). Nothing was saved.');
+  if (!validEnv(e)) throw new Error(`env must be ${ENVS.join(' or ')}`);
+  updatePointer(cfg.pointerPath, (p) => ({ ...p, [CRED_FIELDS.client_id]: id, [CRED_FIELDS.secret]: sec, [CRED_FIELDS.env]: e }));
+  return { client_id: redactId(id), secret: 'set', env: e };
+}
+
+export function clearPlaidKeys(cfg) {
+  updatePointer(cfg.pointerPath, (p) => { for (const k of Object.values(CRED_FIELDS)) delete p[k]; return p; });
+  return { plaid_keys: 'removed' };
 }
 
 // ---------- API client ----------
@@ -421,6 +437,36 @@ export async function syncAll(cfg, { client, ref = null, days = null, dryRun = f
     });
   }
   return { dry_run: dryRun || undefined, env, items: results, other_env: other.length ? other.map((i) => i.institution) : undefined };
+}
+
+// Revokes a linked bank at Plaid and forgets it here (expense notes stay). The access token is the
+// only way to revoke, so it is kept unless revoking worked or `forget` says to drop it anyway.
+// Always needs `confirmed`: ConfirmError otherwise.
+export async function unlinkItem(cfg, ref, { confirmed = false, forget = false, client = null } = {}) {
+  const creds = plaidCreds(cfg.pointer);
+  const hits = findItems(readStore(), ref);
+  if (!clean(ref)) throw new Error('Name the bank to unlink.');
+  if (!hits.length) throw new Error(`No linked institution matches "${ref}". See \`sec plaid status\`.`);
+  if (hits.length > 1) throw new Error(`"${ref}" matches ${hits.length} links (${hits.map((h) => h.institution).join(', ')}). Use the exact name.`);
+  const it = hits[0];
+  if (confirmed !== true) {
+    throw new ConfirmError(forget
+      ? `--forget deletes this computer's only access token for ${it.institution} even if Plaid can't revoke it (it then stays connected at Plaid until removed at dashboard.plaid.com). Get the user's yes, then re-run with --confirmed.`
+      : `This revokes the secretary's access to ${it.institution} at Plaid and forgets it on this computer (expense notes stay). Get the user's yes, then re-run with --confirmed.`);
+  }
+  let revoked = false; let problem = null;
+  if ((it.env || 'sandbox') !== creds.env) problem = `${it.institution} was linked in plaid_env "${it.env}", but this computer is set to "${creds.env}"; switch plaid_env (and its keys) to revoke it`;
+  else if (!creds.clientId || !creds.secret) problem = 'no Plaid keys are set here (`sec plaid key set`)';
+  else {
+    try { await (client || clientFor(cfg)).remove(it.access_token); revoked = true; } catch (e) { problem = `Plaid did not confirm the removal (${scrub(e.message, [creds.clientId, creds.secret])})`; }
+  }
+  if (!revoked && !forget) throw new Error(`Not unlinked: ${problem}. The bank stays linked and its token is kept. Fix that and retry, or re-run with --forget --confirmed to drop it from this computer only (then remove it at dashboard.plaid.com).`);
+  const warning = revoked ? undefined : `Forgotten on this computer only: ${problem}. Remove the connection at dashboard.plaid.com.`;
+  const fresh = readStore();
+  fresh.items = fresh.items.filter((i) => i.item_id !== it.item_id);
+  writeStore(fresh);
+  logAction(cfg, { action: 'plaid_unlink', target: it.institution, summary: revoked ? 'access revoked' : 'forgotten locally' });
+  return { unlinked: it.institution, revoked_at_plaid: revoked, warning, note: 'Expense notes from this bank were kept.' };
 }
 
 // ---------- linking ----------

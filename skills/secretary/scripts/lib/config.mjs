@@ -196,6 +196,24 @@ export function permission(settings, action) {
   return LEVELS.includes(v) ? v : 'off'; // anything unrecognised fails closed
 }
 
+// The permission gate every gated write passes, from `sec` and the dashboard alike: off refuses,
+// ask needs an explicit confirmation (`--confirmed`, or confirmed: true from the dashboard after
+// the user pressed its confirm button), auto goes ahead. exitCode is what `sec` exits with.
+export class GateError extends Error {
+  constructor(exitCode, code, action, level, message) { super(message); this.exitCode = exitCode; this.code = code; this.action = action; this.level = level; }
+}
+// An action that always needs the user's explicit yes, whatever the permissions say (unlinking a
+// bank, installing scheduled jobs). `sec` exits 4; the dashboard shows its confirm step.
+export class ConfirmError extends Error {
+  constructor(message) { super(message); this.exitCode = 4; this.code = 'needs_confirmation'; }
+}
+export function checkGate(settings, action, confirmed) {
+  const level = permission(settings, action);
+  if (level === 'off') throw new GateError(3, 'permission_off', action, level, `permission_${action} is "off", so this is not allowed. Change it in Settings if you want the secretary to do this.`);
+  if (level === 'ask' && confirmed !== true) throw new GateError(4, 'needs_confirmation', action, level, `permission_${action} is "ask": confirm first.`);
+  return level;
+}
+
 export const SETTINGS_BODY = `
 # Secretary settings
 
