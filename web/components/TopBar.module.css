@@ -63,3 +63,7 @@
   .nav { order: 3; flex: 1 1 100%; margin: 4px -10px 0; min-height: 44px; }
   .link { padding: 0 10px; font-size: 14px; }
 }
+
+/* The current tab's underline as a real element, so a view transition can carry it from tab to tab (#53). */
+.mark { position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 3px; background: var(--accent); view-transition-name: tab-mark; }
+.link[aria-current='page']:has(.mark)::after { opacity: 0; }

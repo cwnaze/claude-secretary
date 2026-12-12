@@ -67,7 +67,7 @@ p.sub { margin-top: 8px; }
 .meterNums { margin-left: auto; font-weight: 600; white-space: nowrap; }
 .meterNums span { color: var(--muted); font-weight: 500; }
 .track { height: 6px; margin-top: 8px; border-radius: 3px; background: var(--seam); overflow: hidden; }
-.fill { height: 100%; border-radius: 3px; background: var(--headline); min-width: 2px; }
+.fill { height: 100%; border-radius: 3px; background: var(--headline); }
 .meter[data-tone='due'] .fill { background: var(--accent); }
 .meter[data-tone='alert'] .fill { background: var(--alert); }
 .meterStatus { display: block; margin-top: 4px; font-size: 12.5px; color: var(--muted); }

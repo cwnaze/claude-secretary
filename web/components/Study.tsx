@@ -72,7 +72,7 @@ function NextUp({ d, reload }: { d: On; reload: () => void }) {
     return (
       <section className={s.next} aria-labelledby="next-h">
         <h2 id="next-h" className={s.h2}>Next up</h2>
-        <p className={s.empty}>No study blocks booked. Ask Claude for a study plan for your next exam (&ldquo;plan my studying for the CS101 midterm&rdquo;).</p>
+        <p className={`empty ${s.empty}`}>No study blocks booked. Ask Claude for a study plan for your next exam (&ldquo;plan my studying for the CS101 midterm&rdquo;).</p>
       </section>
     );
   }
@@ -104,7 +104,7 @@ function ExamCard({ e, d, color, reload }: { e: Exam; d: On; color: number; relo
       <p className={s.sub}>{shortDate(e.date)}{e.date.length > 10 ? `, ${clockAmPm(minutesOf(e.date))}` : ''}{e.location ? ` · ${e.location}` : ''}</p>
       {p ? (
         <div className={s.meter} role="meter" aria-valuemin={0} aria-valuemax={p.total} aria-valuenow={p.done} aria-label={`${p.done} of ${p.total} sessions done`}>
-          <span style={{ width: `${pct}%` }} />
+          <span data-meter style={{ width: '100%', transform: `scaleX(${Math.max(0.01, pct / 100)})` }} />
           <small>{p.done} of {p.total} sessions done{p.missed ? ` · ${p.missed} missed` : ''}</small>
         </div>
       ) : e.needs_units ? (
@@ -139,7 +139,7 @@ function Week({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
           <li key={day} className={s.day} data-today={day === d.today || undefined}>
             <span className={s.dayName}>{DAY_ABBR[dt.getUTCDay()]} <b>{dt.getUTCDate()}</b></span>
             {items.length === 0 ? <span className={s.dayEmpty}>Free</span> : (
-              <ul>
+              <ul data-rows>
                 {items.map((w, i) => (
                   <li key={i} className={s.chip} data-kind={w.kind} data-c={colorOf(w.course)}>
                     <small>{label(w)}</small>{w.summary.replace(/\s*\[[^\]]*\]\s*$/, '') || w.summary}
@@ -183,9 +183,9 @@ function PlanRow({ p, d, reload }: { p: Plan; d: On; reload: () => void }) {
 const meet = (m: Meeting) => [m.days?.map((x) => x.slice(0, 1).toUpperCase() + x.slice(1, 3)).join(' '), m.start && m.end ? `${m.start}–${m.end}` : '', m.location, m.who].filter(Boolean).join(' · ');
 
 function Courses({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
-  if (!d.courses.length) return <p className={s.empty}>No course notes yet. Press Sync courses above: it reads course codes from your calendar and makes a note for each.</p>;
+  if (!d.courses.length) return <p className={`empty ${s.empty}`}>No course notes yet. Press Sync courses above: it reads course codes from your calendar and makes a note for each.</p>;
   return (
-    <ul>
+    <ul data-rows>
       {d.courses.map((c: Course) => (
         <li key={c.path} className={s.row} data-c={colorOf(c.code)}>
           <div>
@@ -216,7 +216,7 @@ function Grades({ d, colorOf, reload }: { d: On; colorOf: (c: string) => number;
   const items: Record<string, string[]> = {};
   for (const e of d.exams) (items[e.course] ??= []).push(e.name);
   const entry = <GradeEntry courses={courses} items={items} onSaved={reload} />;
-  if (!rows.length) return <><p className={s.empty}>No grades recorded yet. {courses.length ? 'Record a score below, or tell Claude one (“I got 41/50 on the CS101 midterm”).' : 'Sync your courses first, then record scores here.'}</p>{entry}</>;
+  if (!rows.length) return <><p className={`empty ${s.empty}`}>No grades recorded yet. {courses.length ? 'Record a score below, or tell Claude one (“I got 41/50 on the CS101 midterm”).' : 'Sync your courses first, then record scores here.'}</p>{entry}</>;
   return (
     <>
     <ul data-rows>
@@ -240,7 +240,7 @@ function Grades({ d, colorOf, reload }: { d: On; colorOf: (c: string) => number;
 }
 
 function Workloads({ rows, max }: { rows: Workload[]; max: number }) {
-  if (!rows.length) return <p className={s.empty}>No study time booked this week or next.</p>;
+  if (!rows.length) return <p className={`empty ${s.empty}`}>No study time booked this week or next.</p>;
   return (
     <table className={s.load}>
       <thead><tr><th scope="col">Course</th><th scope="col">This week</th><th scope="col">Next week</th></tr></thead>
@@ -249,7 +249,7 @@ function Workloads({ rows, max }: { rows: Workload[]; max: number }) {
           <tr key={r.course}>
             <th scope="row">{r.course}</th>
             {[r.this_week, r.next_week].map((m, i) => (
-              <td key={i}><span className={s.bar} style={{ width: `${Math.max(2, (m / max) * 100)}%` }} aria-hidden="true" />{hours(m)}</td>
+              <td key={i}><span className={s.bar} data-meter style={{ width: `${Math.max(2, (m / max) * 100)}%` }} aria-hidden="true" />{hours(m)}</td>
             ))}
           </tr>
         ))}
@@ -297,8 +297,8 @@ function StudyPage({ d, reload }: { d: On; reload: () => void }) {
           <section aria-labelledby="exams-h">
             <h2 id="exams-h" className={s.h2}>Upcoming exams <small>next 30 days</small></h2>
             {d.exams.length === 0
-              ? <p className={s.empty}>No exams or quizzes found on your calendar in the next 30 days. Exams are events whose title has a course code and a word like &ldquo;exam&rdquo; or &ldquo;quiz&rdquo;.</p>
-              : <ul className={s.exams}>{d.exams.map((e) => <ExamCard key={e.path} e={e} d={d} color={colorOf(e.course)} reload={reload} />)}</ul>}
+              ? <p className={`empty ${s.empty}`}>No exams or quizzes found on your calendar in the next 30 days. Exams are events whose title has a course code and a word like &ldquo;exam&rdquo; or &ldquo;quiz&rdquo;.</p>
+              : <ul className={s.exams} data-rows>{d.exams.map((e) => <ExamCard key={e.path} e={e} d={d} color={colorOf(e.course)} reload={reload} />)}</ul>}
           </section>
 
           <section aria-labelledby="week-h">
@@ -308,15 +308,15 @@ function StudyPage({ d, reload }: { d: On; reload: () => void }) {
 
           <section aria-labelledby="plans-h">
             <h2 id="plans-h" className={s.h2}>Plans</h2>
-            {d.plans.length === 0 ? <p className={s.empty}>No active study plans.</p> : <ul>{d.plans.map((p) => <PlanRow key={p.path} p={p} d={d} reload={reload} />)}</ul>}
+            {d.plans.length === 0 ? <p className={`empty ${s.empty}`}>No active study plans.</p> : <ul data-rows>{d.plans.map((p) => <PlanRow key={p.path} p={p} d={d} reload={reload} />)}</ul>}
           </section>
         </div>
 
         <div className={`${s.right} stagger`}>
           <section aria-labelledby="due-h">
             <h2 id="due-h" className={s.h2}>Assignments <small>due this week</small></h2>
-            {due.length === 0 ? <p className={s.empty}>Nothing due in the next 7 days.</p> : (
-              <ul>
+            {due.length === 0 ? <p className={`empty ${s.empty}`}>Nothing due in the next 7 days.</p> : (
+              <ul data-rows>
                 {due.map((a: Assignment, i) => (
                   <li key={i} className={s.row} data-c={colorOf(a.course)}>
                     <div><b className={s.title}>{a.title}</b><span className={s.sub}>{a.course}</span></div>
