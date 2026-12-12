@@ -1632,6 +1632,41 @@ test('dashboard: inbox tags and the Settings page edits inboxes without secrets 
   } finally { server.close(); }
 });
 
+test('dashboard: theme settings validate and round-trip through /api/settings (#11)', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`).code, 0);
+  assert.equal(run('init', '--non-interactive', '--set', 'ui_theme=neon').code, 1, 'ui_theme is validated');
+  assert.equal(run('init', '--non-interactive', '--set', 'ui_mode=dusk').code, 1, 'ui_mode is validated');
+  assert.equal(run('init', '--non-interactive', '--set', 'ui_theme=midnight').code, 0);
+  assert.deepEqual(validateSettings({ ...defaultSettings(), ui_theme: 'deepsea', ui_mode: 'light' }), []);
+  assert.ok(validateSettings({ ...defaultSettings(), ui_theme: 'Bronze' }).some((e) => /ui_theme/.test(e)));
+  assert.equal(defaultSettings().ui_theme, 'bronze');
+  assert.equal(defaultSettings().ui_mode, 'system');
+  const getConfig = () => withHome(home, () => loadConfig());
+  const server = createServer({ uiDir: home, getConfig });
+  const port = await listen(server, 0);
+  const base = `http://127.0.0.1:${port}`;
+  const post = (body) => fetch(`${base}/api/settings`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify(body) });
+  try {
+    let view = await (await fetch(`${base}/api/settings`)).json();
+    assert.equal(view.values.ui_theme, 'midnight');
+    assert.equal(view.values.ui_mode, 'system');
+    const bad = await post({ version: view.version, changes: { ui_mode: 'sepia' } });
+    assert.equal(bad.status, 422);
+    assert.ok((await bad.json()).errors.some((e) => /ui_mode/.test(e)));
+    assert.equal((await post({ version: view.version, changes: { ui_theme: 7 } })).status, 400);
+    const ok = await post({ version: view.version, changes: { ui_theme: 'aubergine', ui_mode: 'light' } });
+    assert.equal(ok.status, 200, await ok.clone().text());
+    const saved = await ok.json();
+    assert.deepEqual(saved.changed.sort(), ['ui_mode', 'ui_theme']);
+    assert.equal(saved.settings.values.ui_theme, 'aubergine');
+    assert.equal((await post({ version: view.version, changes: { ui_theme: 'bronze' } })).status, 409, 'a stale version is refused');
+    view = await (await fetch(`${base}/api/settings`)).json();
+    assert.equal(view.values.ui_mode, 'light');
+    assert.equal(getConfig().settings.ui_theme, 'aubergine');
+  } finally { server.close(); }
+});
+
 test('time: kinds group blocks by title, prefix, course code or tag', async () => {
   const { kindOf } = await import('../skills/secretary/scripts/lib/timelog.mjs');
   assert.equal(kindOf('Homework 4'), 'homework');

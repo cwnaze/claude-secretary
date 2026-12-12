@@ -1,21 +1,51 @@
-.main {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  max-width: 1600px; margin: 0 auto; position: relative;
-}
-/* The diary's spine: one rule down the middle of the spread. */
-.main::before {
-  content: ''; position: absolute; left: 50%; top: 32px; bottom: 32px; width: 1px; background: var(--line);
+/* Today: the dial and its agenda on the left; what needs you, the inbox and the briefing on the right. */
+.main { display: grid; grid-template-columns: minmax(0, 620px) minmax(0, 1fr); gap: var(--gap); align-items: stretch; }
+.left, .right { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+/* Both columns end level for any data: the last panel in each takes the remaining height
+   (its rows stay at the top, on the panel tint). */
+.left > :last-child, .right > :last-child { flex: 1 1 auto; }
+
+.dial { display: flex; flex-direction: column; gap: 12px; min-height: 784px; }
+.dial > :global(.plabel) { flex: none; }
+.dial > div:nth-child(2) { flex: 1 1 auto; display: grid; place-items: center; }
+.dialFoot { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.dayTitle { font: 900 clamp(38px, 3.8vw, 54px)/0.95 var(--sans); letter-spacing: -0.03em; color: var(--headline); }
+.dayTitle em { display: block; font: 400 italic 0.97em/1 var(--serif); letter-spacing: 0; color: var(--body); }
+
+/* Pairs end level whatever the data: the shorter panel stretches, its rows stay at the top. */
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); align-items: stretch; }
+.pair > :only-child { grid-column: 1 / -1; }
+.notes { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+
+@media (min-width: 1760px) {
+  .main { grid-template-columns: minmax(0, 760px) minmax(0, 1fr); }
+  .dial { min-height: 900px; }
 }
 
-.loading {
-  grid-column: 1 / -1; height: calc(100dvh - 56px);
-  background: repeating-linear-gradient(to bottom, transparent 0 calc(var(--hour-h) - 1px), var(--rule-soft) calc(var(--hour-h) - 1px) var(--hour-h));
-  background-position: 0 96px; background-repeat: no-repeat;
-  animation: settle 1.2s ease-out infinite alternate;
-}
-@keyframes settle { from { opacity: 0.4; } to { opacity: 1; } }
-
-@media (max-width: 1023px) {
+/* Below 1360px the right column gets too narrow for its paired panels (~320px each). From 1000px
+   the dial (about 450px) shares the first row with Now and the inbox line, so Finish stays above
+   the fold; the pairs, agenda and notes then run full width. */
+@media (max-width: 1359px) {
   .main { grid-template-columns: minmax(0, 1fr); }
-  .main::before { display: none; }
+  .left > :last-child, .right > :last-child { flex: none; }
+}
+@media (min-width: 1000px) and (max-width: 1359px) {
+  .main { grid-template-columns: minmax(0, 500px) minmax(0, 1fr); }
+  .left, .right { display: contents; }
+  .dial { grid-column: 1; grid-row: 1 / span 2; min-height: 0; }
+  .right > * { grid-column: 2; }
+  .right > :nth-child(n + 3) { grid-column: 1 / -1; }
+}
+/* 700–999px: one column, the dial beside the day title. */
+@media (min-width: 700px) and (max-width: 999px) {
+  .dial { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, auto); grid-template-rows: auto 1fr; column-gap: 24px; }
+  .dial > :global(.plabel) { grid-column: 1 / -1; }
+  .dial > div:nth-child(2) { grid-row: 2; grid-column: 1; }
+  .dialFoot { grid-row: 2; grid-column: 2; flex-direction: column; align-items: flex-start; justify-content: flex-end; }
+}
+@media (max-width: 699px) {
+  .dial { min-height: 0; }
+}
+@media (max-width: 640px) {
+  .pair, .notes { grid-template-columns: minmax(0, 1fr); }
 }

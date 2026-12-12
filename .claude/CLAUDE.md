@@ -190,8 +190,11 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 
 ## Dashboard
 
-- Design direction lives in `.impeccable/surfaces/web-app-page-tsx.md` (day-to-a-page diary: navy
-  cloth bar, ivory page, blue hour rules, red ribbon at now). Tokens are in `web/app/globals.css`.
+- Design system: `DESIGN.md` (+ `.impeccable/design.json`); direction contract in
+  `.impeccable/surfaces/web-app-page-tsx.md` (Observatory: the day as a dot-matrix sky). Four palettes
+  (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
+  tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
+  never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
 - The UI is read-only except two writes, and there must be no others:
   1. The Settings page (`POST /api/settings`, `lib/settings-api.mjs`): touches only `Settings.md`
      (plus `calendar_feeds` in the pointer file, which never go in the vault), and every write goes

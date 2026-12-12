@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
-import { Message } from './Message';
+import { Loading, Message } from './Message';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
@@ -74,7 +74,7 @@ export function Expenses() {
     return (
       <>
         <TopBar current="/expenses" />
-        <main className={s.main} aria-busy="true"><div className={s.loading} aria-label="Loading your expenses" /></main>
+        <Loading label="Loading your expenses" columns="5fr 7fr" />
       </>
     );
   }
@@ -115,47 +115,40 @@ export function Expenses() {
   return (
     <>
       <TopBar current="/expenses" counts={counts} vault={vault} />
-      <main className={s.main} aria-busy={stale || undefined}>
+      <main className={`frame ${s.main}`} aria-busy={stale || undefined}>
+        <header className={`page-head ${s.pagehead}`}>
+          <h1 className="page-title">The <em>ledger</em></h1>
+          <nav className={s.switcher} aria-label="Month">
+            <button type="button" className="btn" data-small onClick={() => go(shiftMonth(d.month, -1), d.current_month)} aria-label={`Previous month, ${monthLabel(shiftMonth(d.month, -1))}`}><Chevron dir="left" /></button>
+            <label>
+              <span className="visually-hidden">Month</span>
+              <select className="select" value={d.month} onChange={(e) => go(e.target.value, d.current_month)}>
+                {d.months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}
+              </select>
+            </label>
+            <button type="button" className="btn" data-small disabled={isCurrent || d.month > d.current_month} onClick={() => go(shiftMonth(d.month, 1), d.current_month)} aria-label={`Next month, ${monthLabel(shiftMonth(d.month, 1))}`}><Chevron dir="right" /></button>
+          </nav>
+        </header>
         <section className={s.left} aria-label="Budget">
-          <header className={s.head}>
-            <h1>Expenses</h1>
-            <nav className={s.switcher} aria-label="Month">
-              <button type="button" onClick={() => go(shiftMonth(d.month, -1), d.current_month)} aria-label={`Previous month, ${monthLabel(shiftMonth(d.month, -1))}`}>‹</button>
-              <label>
-                <span className="visually-hidden">Month</span>
-                <select value={d.month} onChange={(e) => go(e.target.value, d.current_month)}>
-                  {d.months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}
-                </select>
-              </label>
-              <button type="button" disabled={isCurrent || d.month > d.current_month} onClick={() => go(shiftMonth(d.month, 1), d.current_month)} aria-label={`Next month, ${monthLabel(shiftMonth(d.month, 1))}`}>›</button>
-            </nav>
-          </header>
-
-          <dl className={s.figures} data-stale={stale || undefined}>
-            <div>
-              <dt>{isCurrent ? `Spent in ${monthName(d.month)} so far` : `Spent in ${monthName(d.month)}`}</dt>
-              <dd>{money(d.total, cur)}</dd>
-              <dd className={s.figSub}>
-                {others ? `plus ${others}` : d.previous.count === 0 ? `Nothing in ${monthName(d.previous.month)}`
-                  : `${money(Math.abs(diff), cur)} ${diff >= 0 ? 'more' : 'less'} than ${monthName(d.previous.month)}`}
-              </dd>
-            </div>
-            <div>
-              <dt>Monthly budget</dt>
-              <dd>{limit ? money(limit, cur) : '—'}</dd>
-              <dd className={s.figSub} data-tone={limit && budgetSpent > limit ? 'alert' : undefined}>
-                {limit ? (budgetSpent > limit ? `${money(budgetSpent - limit, cur)} over` : `${money(limit - budgetSpent, cur)} left`) : 'No limits set'}
-              </dd>
-            </div>
-            <div>
-              <dt>Waiting to be paid back</dt>
-              <dd>{money(d.reimbursements.totals_by_currency[cur] ?? 0, cur)}</dd>
-              <dd className={s.figSub}>
-                {owedOther ? `plus ${owedOther}` : d.reimbursements.items.length === 0 ? 'Nothing pending'
-                  : `${d.reimbursements.items.length} ${d.reimbursements.items.length === 1 ? 'expense' : 'expenses'}, any month`}
-              </dd>
-            </div>
-          </dl>
+          <section className={`${s.part} ${s.summary}`} data-stale={stale || undefined} aria-label={`${monthName(d.month)} so far`}>
+            <p className={s.fig}>{money(d.total, cur)} <em>{isCurrent ? 'spent so far' : `spent in ${monthName(d.month)}`}</em></p>
+            <ul className={s.prose}>
+              <li>
+                {others ? `Plus ${others} in other currencies.` : d.previous.count === 0 ? `Nothing was logged in ${monthName(d.previous.month)}.`
+                  : `${money(Math.abs(diff), cur)} ${diff >= 0 ? 'more' : 'less'} than ${monthName(d.previous.month)}.`}
+              </li>
+              <li data-tone={limit && budgetSpent > limit ? 'alert' : undefined}>
+                {limit
+                  ? <>Budget {money(limit, cur)} a month: {budgetSpent > limit ? `${money(budgetSpent - limit, cur)} over.` : `${money(limit - budgetSpent, cur)} left.`}</>
+                  : 'No budget limits set yet.'}
+              </li>
+              <li>
+                {(d.reimbursements.totals_by_currency[cur] ?? 0) > 0 || owedOther
+                  ? <>{money(d.reimbursements.totals_by_currency[cur] ?? 0, cur)}{owedOther ? ` plus ${owedOther}` : ''} waiting to be paid back, from {d.reimbursements.items.length} {d.reimbursements.items.length === 1 ? 'expense' : 'expenses'} in any month.</>
+                  : 'Nothing waiting to be paid back.'}
+              </li>
+            </ul>
+          </section>
 
           <div className={s.part}>
             <h2 className={s.h2}>Budget by category</h2>
@@ -212,11 +205,8 @@ export function Expenses() {
           </div>
         </section>
 
-        <section className={s.right} aria-label={`Ledger for ${monthLabel(d.month)}`} data-stale={stale || undefined}>
-          <header className={s.ledgerHead}>
-            <h2>{monthLabel(d.month)}</h2>
-            <span className={s.total}>{d.expenses.length} {d.expenses.length === 1 ? 'expense' : 'expenses'}</span>
-          </header>
+        <section className={`${s.right} ${s.part}`} aria-label={`Ledger for ${monthLabel(d.month)}`} data-stale={stale || undefined}>
+          <h2 className={s.h2}>{monthLabel(d.month)} <small>{d.expenses.length} {d.expenses.length === 1 ? 'expense' : 'expenses'}</small></h2>
           {d.bank_sync && <BankLine b={d.bank_sync} today={d.today} />}
           {d.unreadable.length > 0 && (
             <p className={s.alert}>{d.unreadable.length === 1 ? 'One expense has' : `${d.unreadable.length} expenses have`} an amount that isn&rsquo;t a number, so {d.unreadable.length === 1 ? 'it isn’t' : 'they aren’t'} counted. Fix the <code>amount</code> in Obsidian.</p>
@@ -225,27 +215,38 @@ export function Expenses() {
             <p className={s.empty}>
               Nothing logged in {monthName(d.month)}{isCurrent ? ' yet. Share a receipt with Claude and it lands here.' : '.'}
             </p>
-          ) : days.map(([date, list]) => (
-            <div key={date || 'undated'} className={s.day}>
-              <h3 className={s.dayHead}>
-                <span>{date ? (isCurrent && relativeDay(date, d.today).match(/^(today|yesterday)$/) ? cap(relativeDay(date, d.today)) : dayTitle(date)) : 'No date'}</span>
-                {list.length > 1 && <span className={s.dayTotal}>{money(list.filter((e) => e.amount !== null && e.currency === cur).reduce((t, e) => t + e.amount!, 0), cur)}</span>}
-              </h3>
-              <ul>
-                {list.map((e) => (
-                  <li key={e.path} className={s.entry}>
-                    <span className={s.who}>
-                      <a href={obsidian(d.vault, e.path)}><b>{e.vendor}</b></a>
-                      <span className={s.sub}>{[cap(e.category), e.payment, e.receipt ? 'Receipt attached' : null].filter(Boolean).join(' · ')}</span>
-                    </span>
-                    {e.pending && <span className={s.pill} title="The bank hasn't posted this charge yet; the amount can still change.">Pending</span>}
-                    {e.reimbursable && <span className={s.pill} data-tone={e.reimbursed ? 'ok' : 'due'}>{e.reimbursed ? 'Paid back' : 'To reimburse'}</span>}
-                    <span className={s.amt} data-missing={e.amount === null || undefined}>{e.amount === null ? 'No amount' : money(e.amount, e.currency)}</span>
-                  </li>
+          ) : (
+            <div className={s.tableWrap}>
+              <table className={s.table}>
+                <thead>
+                  <tr><th scope="col">Vendor</th><th scope="col" className={s.opt}>Category</th><th scope="col" className={s.opt}>Paid with</th><th scope="col"><span className="visually-hidden">Status</span></th><th scope="col" className={s.num}>Amount</th></tr>
+                </thead>
+                {days.map(([date, list]) => (
+                  <tbody key={date || 'undated'}>
+                    <tr className={s.dayRow}>
+                      <th scope="rowgroup" colSpan={4}>{date ? (isCurrent && relativeDay(date, d.today).match(/^(today|yesterday)$/) ? cap(relativeDay(date, d.today)) : dayTitle(date)) : 'No date'}</th>
+                      <td className={s.num}>{list.length > 1 ? money(list.filter((e) => e.amount !== null && e.currency === cur).reduce((t, e) => t + e.amount!, 0), cur) : ''}</td>
+                    </tr>
+                    {list.map((e) => (
+                      <tr key={e.path}>
+                        <td className={s.who}>
+                          <a href={obsidian(d.vault, e.path)}><b>{e.vendor}</b></a>
+                          <span className={s.sub}>{[cap(e.category), e.payment, e.date && shortDate(e.date), e.receipt ? 'receipt' : null].filter(Boolean).join(' · ')}</span>
+                        </td>
+                        <td className={s.opt}>{cap(e.category)}</td>
+                        <td className={s.opt}>{e.payment || '—'}{e.receipt ? <span className={s.sub}>Receipt attached</span> : null}</td>
+                        <td>
+                          {e.pending && <span className={s.pill} title="The bank hasn't posted this charge yet; the amount can still change.">Pending</span>}
+                          {e.reimbursable && <span className={s.pill} data-tone={e.reimbursed ? 'ok' : 'due'}>{e.reimbursed ? 'Paid back' : 'To reimburse'}</span>}
+                        </td>
+                        <td className={`${s.num} ${s.amt}`} data-missing={e.amount === null || undefined}>{e.amount === null ? 'No amount' : money(e.amount, e.currency)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
                 ))}
-              </ul>
+              </table>
             </div>
-          ))}
+          )}
         </section>
       </main>
     </>
@@ -305,5 +306,13 @@ function InvoiceList({ title, items, today, vault }: { title: string; items: Inv
         ))}
       </ul>
     </>
+  );
+}
+
+function Chevron({ dir }: { dir: 'left' | 'right' }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={dir === 'left' ? 'M10 3.5 5.5 8l4.5 4.5' : 'M6 3.5 10.5 8 6 12.5'} />
+    </svg>
   );
 }

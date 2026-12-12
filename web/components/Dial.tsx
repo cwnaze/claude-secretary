@@ -1,0 +1,287 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Day, Placed } from '@/lib/day';
+import { hhmm } from '@/lib/day';
+import { minutesOf } from '@/lib/time';
+import s from './Dial.module.css';
+
+// The day as a sky: 24 hours around, six rings of 48 points (one per half hour). Events light the
+// three inner rings, the current block in the accent, deadlines sit on the fifth ring, the longest
+// free stretch on the fourth, work hours brighten the outer ring, and now is a pulsing dot.
+// Drawn on a canvas; the agenda list beside it is the accessible version of the same day.
+
+const RINGS = 6;
+const POINTS = 48;
+const FPS = 12; // ambient twinkle needs very few frames; arrivals run at full rate until settled
+const SETTLE_MS = 1600;
+
+type RGB = [number, number, number];
+type Palette = Record<'headline' | 'body' | 'muted' | 'accent' | 'alert' | 'ok' | 'panel', RGB>;
+
+function hex(v: string): RGB {
+  const m = v.trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return [200, 200, 200];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+const rgba = (c: RGB, a: number) => `rgba(${c[0]},${c[1]},${c[2]},${Math.max(0, Math.min(1, a))})`;
+const ease = (p: number) => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
+
+function readPalette(): Palette {
+  const cs = getComputedStyle(document.documentElement);
+  const g = (k: string) => hex(cs.getPropertyValue(`--${k}`));
+  return { headline: g('headline'), body: g('body'), muted: g('muted'), accent: g('accent'), alert: g('alert'), ok: g('ok'), panel: g('panel') };
+}
+
+// Rings an event lights: with overlaps, each lane takes its share of the three inner rings.
+function ringsOf(p: Placed): number[] {
+  const n = Math.min(p.lanes, 3); const l = Math.min(p.lane, n - 1);
+  const a = Math.floor((l * 3) / n); const b = Math.max(a + 1, Math.floor(((l + 1) * 3) / n));
+  return Array.from({ length: b - a }, (_, i) => a + i);
+}
+
+export function Dial({ day, hover, onHover, onOpen, center }: {
+  day: Day; hover: string | null; onHover: (key: string | null) => void; onOpen: (p: Placed) => void; center: { big: string; small: string };
+}) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [size, setSize] = useState(0);
+  const [kbd, setKbd] = useState<number>(-1);
+  const state = useRef({ day, hover, center, pal: null as Palette | null, born: new Map<string, number>(), intro: 0 });
+  state.current.day = day; state.current.hover = hover; state.current.center = center;
+  const reduce = useRef(false);
+  const draw = useRef<(t: number) => boolean>(() => false);
+  const kick = useRef<() => void>(() => {});
+
+  // New events settle in once: remember when each was first seen.
+  useEffect(() => {
+    const now = performance.now();
+    const born = state.current.born;
+    if (!state.current.intro) state.current.intro = now;
+    for (const p of day.placed) if (!born.has(p.key)) born.set(p.key, now);
+    kick.current();
+  }, [day]);
+  useEffect(() => { kick.current(); }, [hover, center.big, center.small]);
+
+  useEffect(() => {
+    const el = wrap.current; if (!el) return;
+    const ro = new ResizeObserver(([e]) => setSize(Math.floor(Math.min(e.contentRect.width, 720))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const c = canvas.current; if (!c || !size) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    c.width = size * dpr; c.height = size * dpr;
+    const ctx = c.getContext('2d'); if (!ctx) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reduce.current = mq.matches;
+    state.current.pal = readPalette();
+    const S = size; const C = S / 2; const k = S / 520;
+    const ringR = (i: number) => S * (0.165 + i * 0.052);
+    const labelR = S * 0.465;
+
+    draw.current = (t: number) => {
+      const st = state.current; const d = st.day; const pal = st.pal!;
+      const still = reduce.current;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, S, S);
+      const introP = still ? 1 : ease((t - st.intro) / SETTLE_MS);
+      let busy = !still && introP < 1;
+
+      // Penumbra: a faint lit core, and an atmosphere around now and the current block.
+      const glow = (x: number, y: number, r: number, c: RGB, a: number) => {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, rgba(c, a)); g.addColorStop(1, rgba(c, 0));
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      };
+      glow(C, C, ringR(3), pal.headline, 0.06 * introP);
+      if (d.current) {
+        const mid = (d.current.start + Math.min(d.current.end, 1440)) / 2;
+        const a = (mid / 1440) * Math.PI * 2 - Math.PI / 2;
+        glow(C + Math.cos(a) * ringR(1), C + Math.sin(a) * ringR(1), 95 * k, pal.accent, 0.13 * introP);
+      }
+      if (d.isToday) {
+        const a = (d.nowMin / 1440) * Math.PI * 2 - Math.PI / 2;
+        glow(C + Math.cos(a) * ringR(3), C + Math.sin(a) * ringR(3), 60 * k, pal.accent, 0.12 * introP);
+      }
+      const now = d.nowMin;
+      const lit = new Map<string, { p: Placed; rings: number[] }>();
+      for (const p of d.placed) lit.set(p.key, { p, rings: ringsOf(p) });
+
+      for (let ring = 0; ring < RINGS; ring++) {
+        const R = ringR(ring);
+        for (let i = 0; i < POINTS; i++) {
+          const a0 = i * 30; const a1 = a0 + 30;
+          const ang = ((i + 0.5) / POINTS) * Math.PI * 2 - Math.PI / 2;
+          let col: string; let r = 2.1 * k; let off = 0; let hollow = false; let sx = 0; let sy = 0;
+          const tw = still ? 0.5 : 0.5 + 0.5 * Math.sin((t / 1000) * ((Math.PI * 2) / (7 + ((i * 7 + ring * 3) % 6))) + i * 1.7 + ring * 2.3);
+          // Luminance falls off from the core rings outward.
+          let base = (0.08 + tw * 0.09) * (1.3 - ring * 0.13) * introP;
+          if (ring === 5 && a0 >= d.workStart && a1 <= d.workEnd) base += 0.1 * introP;
+          col = rgba(pal.headline, base);
+
+          if (ring < 3) {
+            for (const { p, rings } of lit.values()) {
+              if (!rings.includes(ring) || !(p.start < a1 && p.end > a0)) continue;
+              const born = st.born.get(p.key) ?? 0;
+              const prog = still ? 1 : ease((t - born) / SETTLE_MS);
+              if (prog < 1) busy = true;
+              // Arrivals drift in as particles from a scattered start and settle into place.
+              const seed = Math.sin((i + 1) * 12.9898 + (ring + 1) * 78.233) * 43758.5453;
+              const jitter = seed - Math.floor(seed);
+              off = (1 - prog);
+              sx = Math.cos(jitter * Math.PI * 2) * (26 + jitter * 46) * k * off;
+              sy = Math.sin(jitter * Math.PI * 2) * (26 + jitter * 46) * k * off;
+              off *= 10 * k;
+              const isHover = st.hover === p.key;
+              const cancelled = p.e.status === 'CANCELLED';
+              const isCur = d.current?.key === p.key;
+              if (cancelled) { col = rgba(pal.muted, 0.35 * prog); r = 2.2 * k; }
+              else if (isCur) { col = rgba(pal.accent, 0.95 * prog); r = (isHover ? 5 : 4) * k; }
+              else if (d.gone(p.end)) { col = rgba(pal.headline, (isHover ? 0.9 : 0.55) * prog); r = (isHover ? 4.2 : 3.4) * k; }
+              else { col = rgba(pal.body, (isHover ? 1 : 0.82) * prog); r = (isHover ? 4.6 : 3.7) * k; }
+              if (isHover && !cancelled && !isCur) col = rgba(pal.accent, 0.9 * prog);
+              hollow = !p.e.busy && !cancelled;
+              break;
+            }
+          } else if (ring === 3 && d.free && a0 >= d.free.start && a1 <= d.free.end) {
+            col = rgba(pal.ok, 0.55 * introP); r = 2.6 * k;
+          }
+          const R2 = R + off;
+          const x = C + Math.cos(ang) * R2 + sx; const y = C + Math.sin(ang) * R2 + sy;
+          ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+          if (hollow) { ctx.strokeStyle = col; ctx.lineWidth = 1.2 * k; ctx.stroke(); }
+          else { ctx.fillStyle = col; ctx.fill(); }
+        }
+      }
+
+      // Deadlines: a small diamond on the fifth ring at the due time.
+      for (const e of d.deadlines) {
+        if (!e.due) continue;
+        const m = minutesOf(e.due);
+        const ang = (m / 1440) * Math.PI * 2 - Math.PI / 2; const R = ringR(4);
+        const x = C + Math.cos(ang) * R; const y = C + Math.sin(ang) * R; const z = 4.6 * k;
+        const past = d.isPast || (d.isToday && m <= now);
+        ctx.fillStyle = past ? rgba(pal.muted, 0.6 * introP) : rgba(pal.alert, 0.95 * introP);
+        ctx.beginPath(); ctx.moveTo(x, y - z); ctx.lineTo(x + z, y); ctx.lineTo(x, y + z); ctx.lineTo(x - z, y); ctx.closePath(); ctx.fill();
+      }
+
+      // Hour labels.
+      ctx.font = `400 ${Math.max(10, 11 * k)}px "JetBrains Mono", ui-monospace, monospace`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = rgba(pal.muted, introP);
+      for (const h of [0, 6, 12, 18]) {
+        const ang = (h / 24) * Math.PI * 2 - Math.PI / 2;
+        ctx.fillText(String(h).padStart(2, '0'), C + Math.cos(ang) * labelR, C + Math.sin(ang) * labelR);
+      }
+
+      // Now: a pulsing accent dot just outside the event rings.
+      if (d.isToday) {
+        const ang = (now / 1440) * Math.PI * 2 - Math.PI / 2; const R = ringR(3);
+        const x = C + Math.cos(ang) * R; const y = C + Math.sin(ang) * R;
+        const pulse = still ? 0.6 : 0.5 + 0.5 * Math.sin((t / 1000) * ((Math.PI * 2) / 2.6));
+        ctx.fillStyle = rgba(pal.accent, (0.14 + 0.16 * pulse) * introP);
+        ctx.beginPath(); ctx.arc(x, y, (13 + 6 * pulse) * k, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = rgba(pal.accent, introP);
+        ctx.beginPath(); ctx.arc(x, y, 6 * k, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Centre: the time (or the day) quietly.
+      ctx.fillStyle = rgba(pal.headline, introP);
+      ctx.font = `900 ${Math.round(40 * k)}px Archivo, system-ui, sans-serif`;
+      ctx.fillText(st.center.big, C, C - 6 * k);
+      ctx.fillStyle = rgba(pal.muted, introP);
+      ctx.font = `400 ${Math.max(10, 10.5 * k)}px "JetBrains Mono", ui-monospace, monospace`;
+      ctx.fillText(st.center.small.toUpperCase().split('').join(' '), C, C + 24 * k);
+      return busy;
+    };
+
+    let raf = 0; let last = 0; let running = false;
+    const visible = { page: !document.hidden, view: true };
+    const loop = (t: number) => {
+      running = false;
+      const settling = draw.current(t);
+      last = t;
+      if (reduce.current || !visible.page || !visible.view) return;
+      running = true;
+      if (settling) raf = requestAnimationFrame(loop);
+      else raf = requestAnimationFrame(function wait(t2) { if (t2 - last >= 1000 / FPS) loop(t2); else raf = requestAnimationFrame(wait); });
+    };
+    kick.current = () => { if (!running) { cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); } else if (reduce.current) draw.current(performance.now()); };
+    const onVis = () => { visible.page = !document.hidden; kick.current(); };
+    const onLook = () => { state.current.pal = readPalette(); kick.current(); };
+    const onMotion = () => { reduce.current = mq.matches; kick.current(); };
+    const scheme = window.matchMedia('(prefers-color-scheme: light)');
+    const io = new IntersectionObserver(([e]) => { visible.view = e.isIntersecting; kick.current(); });
+    io.observe(c);
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('secretary:look', onLook);
+    scheme.addEventListener('change', onLook);
+    mq.addEventListener('change', onMotion);
+    document.fonts?.ready.then(() => kick.current());
+    kick.current();
+    return () => {
+      cancelAnimationFrame(raf); io.disconnect();
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('secretary:look', onLook);
+      scheme.removeEventListener('change', onLook);
+      mq.removeEventListener('change', onMotion);
+      kick.current = () => {};
+    };
+  }, [size]);
+
+  // Pointer → the event under it, by angle (time) and radius (ring).
+  const hit = useCallback((ev: React.PointerEvent | React.MouseEvent): Placed | null => {
+    const c = canvas.current; if (!c || !size) return null;
+    const b = c.getBoundingClientRect();
+    const x = ev.clientX - b.left - size / 2; const y = ev.clientY - b.top - size / 2;
+    const r = Math.hypot(x, y);
+    if (r < size * 0.13 || r > size * 0.3) return null;
+    const m = (((Math.atan2(y, x) + Math.PI / 2) / (Math.PI * 2)) * 1440 + 1440) % 1440;
+    const ring = Math.max(0, Math.min(2, Math.round((r / size - 0.165) / 0.052)));
+    const at = day.placed.filter((p) => p.start <= m + 10 && p.end >= m - 10);
+    return at.find((p) => ringsOf(p).includes(ring)) ?? at[0] ?? null;
+  }, [day.placed, size]);
+
+  const order = day.placed;
+  const step = (dir: 1 | -1) => {
+    if (!order.length) return;
+    const cur = order.findIndex((p) => p.key === hover);
+    const base = cur >= 0 ? cur : kbd >= 0 ? kbd : dir === 1 ? -1 : order.length;
+    const n = (base + dir + order.length) % order.length;
+    setKbd(n); onHover(order[n].key);
+  };
+  const focused = order.find((p) => p.key === hover);
+
+  return (
+    <div className={s.wrap} ref={wrap}>
+      <div
+        className={s.sky} tabIndex={order.length ? 0 : -1} role="group"
+        aria-label={`Day dial: ${order.length} timed ${order.length === 1 ? 'event' : 'events'}. Arrow keys step through them, Enter opens one. The agenda lists the same events.`}
+        style={{ width: size || undefined, height: size || undefined }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); step(1); }
+          else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); step(-1); }
+          else if ((e.key === 'Enter' || e.key === ' ') && focused) { e.preventDefault(); onOpen(focused); }
+          else if (e.key === 'Escape') onHover(null);
+        }}
+        onBlur={() => onHover(null)}
+      >
+        <canvas
+          ref={canvas} className={s.canvas} aria-hidden="true"
+          style={{ width: size, height: size }}
+          onPointerMove={(e) => { const p = hit(e); if ((p?.key ?? null) !== hover) onHover(p?.key ?? null); }}
+          onPointerLeave={() => onHover(null)}
+          onClick={(e) => { const p = hit(e); if (p) onOpen(p); }}
+          data-pointer={hover ? true : undefined}
+        />
+      </div>
+      <p className="visually-hidden" aria-live="polite">
+        {focused ? `${focused.e.summary || 'Untitled'}, ${hhmm(focused.start)} to ${hhmm(focused.end)}` : ''}
+      </p>
+    </div>
+  );
+}

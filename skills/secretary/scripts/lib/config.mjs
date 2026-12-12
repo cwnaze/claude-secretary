@@ -69,6 +69,9 @@ export function defaultSettings() {
     time_tracking: true,
     time_group_by: 'summary',
     time_min_samples: 3,
+    // Dashboard look (#11): one of four palettes, and light/dark or follow the system.
+    ui_theme: 'bronze',
+    ui_mode: 'system',
     // Student support (off unless the user says they're a student). See references/settings.md.
     study_support: 'off',
     school: '',
@@ -278,6 +281,10 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
   numbers, so "Homework 4" and "Homework 5" match), **prefix** (the part before ":" or " - "),
   **code** (a course-style code like PHY2048), or **tag** (a #tag in the title).
 - **time_min_samples** — finished blocks of a kind needed before estimates change anything.
+
+## Dashboard
+- **ui_theme** — the dashboard's palette: **bronze**, **midnight**, **aubergine** or **deepsea**.
+- **ui_mode** — **system** (follow the computer's light or dark setting), **dark** or **light**.
 
 ## Study (students only)
 Off unless \`study_support: on\`. Then the secretary reads exams and assignments from your

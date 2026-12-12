@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Observatory palettes</title>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;900&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#1a1a1a;color:#eee;font:14px/1.45 Archivo,system-ui,sans-serif;padding:32px}
+h1{font:400 40px "Instrument Serif",serif;margin-bottom:6px}
+p.sub{color:#aaa;margin-bottom:28px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.pal{border-radius:20px;overflow:hidden;border:1px solid #333}
+.prev{padding:22px;min-height:230px;position:relative}
+.prev .k{font:11px "JetBrains Mono",monospace;letter-spacing:.16em;text-transform:uppercase}
+.prev h2{font:900 34px/0.95 Archivo;letter-spacing:-.03em;margin:14px 0 4px}
+.prev h2 em{font:400 italic 32px "Instrument Serif",serif;letter-spacing:0}
+.prev .panel{margin-top:16px;border-radius:14px;padding:14px;display:flex;justify-content:space-between;align-items:center}
+.prev .btn{padding:7px 16px;border-radius:999px;font-weight:600;font-size:13px}
+.prev .dots{position:absolute;right:22px;top:20px;display:grid;grid-template-columns:repeat(6,8px);gap:6px}
+.prev .dots i{width:5px;height:5px;border-radius:50%}
+.name{padding:14px 18px 6px;font-weight:600;background:#111;font-size:16px}
+.chips{display:grid;grid-template-columns:repeat(8,1fr);background:#111;padding:6px 18px 18px;gap:6px}
+.chip div{height:46px;border-radius:8px;border:1px solid rgba(255,255,255,.08)}
+.chip span{display:block;font:10px "JetBrains Mono",monospace;color:#999;margin-top:5px}
+.chip b{display:block;font:500 10px Archivo;color:#ccc}
+</style></head><body>
+<h1>Observatory — pick a palette</h1>
+<p class="sub">Each card shows the palette's eight roles and a small preview: heading, the "now" accent, a panel and a button. Light mode is derived from whichever you pick.</p>
+<div class="grid" id="g"></div>
+<script>
+const P={
+ "1 · Bronze (original)":["#110e0b","#1a1612","#241e18","#332a21","#8d806f","#d9c4a3","#f1e8d8","#e9a177"],
+ "2 · Midnight & aurora":["#070a12","#0c1120","#121a2e","#1f2a44","#7a86a3","#c9d4ee","#eef2fb","#5ee6c3"],
+ "3 · Obsidian & crimson":["#08080a","#0f0f12","#17171b","#26262c","#85858f","#e8e6e1","#f6f4ef","#ff3b5c"],
+ "4 · Aubergine & champagne":["#0f0a10","#171019","#211725","#342638","#93809a","#ead8bf","#f7eee4","#ff8a6b"],
+ "5 · Deep sea & citrine":["#06100f","#0a1817","#0f2220","#1b3532","#7b9a96","#d6e6df","#eef6f2","#e6d55a"],
+ "6 · Graphite & violet":["#0b0b0e","#121217","#191920","#2a2a35","#8b8b9c","#dcdaf0","#f3f2fb","#a98bff"]};
+const R=["Ground","Panel","Panel top","Hairline","Muted text","Headline","Body text","Accent"];
+const g=document.getElementById('g');
+for(const n in P){const [ink,bronze,gild,seam,mute,sand,ivory,ember]=P[n];
+let dots='';for(let i=0;i<24;i++)dots+=`<i style="background:${i==15?ember:sand};opacity:${i==15?1:.18+(i%5)*.06}"></i>`;
+g.insertAdjacentHTML('beforeend',`<div class="pal">
+<div class="prev" style="background:${ink};color:${ivory}">
+<div class="k" style="color:${mute}">✦ now · 21:00 — 22:00</div><div class="dots">${dots}</div>
+<h2 style="color:${sand}">Weekly <em style="color:${ivory}">review,</em></h2>
+<div style="color:${mute}">usually 50 minutes · next: Exam 2 Learn</div>
+<div class="panel" style="background:linear-gradient(${gild},${bronze});border:1px solid ${seam}">
+<span>Re: Q3 sign-off <span style="color:${ember};font:11px 'JetBrains Mono';letter-spacing:.1em;margin-left:8px">ASK</span></span>
+<span class="btn" style="background:${sand};color:${ink}">Finish</span></div></div>
+<div class="name">${n}</div>
+<div class="chips">${P[n].map((c,i)=>`<div class="chip"><div style="background:${c}"></div><b>${R[i]}</b><span>${c}</span></div>`).join('')}</div></div>`)}
+</script></body></html>
