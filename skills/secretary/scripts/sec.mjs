@@ -23,7 +23,7 @@ import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey,
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
-import { duetSetup, duetStatus, pluginState, DUET_ACTION, JOBS as DUET_JOBS } from './lib/duet.mjs';
+import { duetSetup, duetStatus, duetTest, pluginState, DUET_ACTION, JOBS as DUET_JOBS } from './lib/duet.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
@@ -66,6 +66,7 @@ Claude Duet, the always-on scheduler (duet / duet_session_name / duet_triage_eve
   duet setup [--text]             Checks, the Remote Control session to start, the standing rule and the
                                  routines to paste into Duet, from your settings (--text: just the steps)
   duet status                     Duet on/off, the routines, recent Duet-triggered runs from the Log
+  duet test [--text]              The one-off check after setup: a message to send from Duet once (ping)
   duet log <job> [--summary S] [--status S]   Record a Duet-triggered run (skills do this in duet mode)
                                  jobs: ${DUET_JOBS.join(', ')}
 Legacy local scheduler (prefer Claude Duet; briefing_* and study_scan_time in Settings)
@@ -924,7 +925,8 @@ function duetCommand(sub, flags) {
     return;
   }
   if (!sub || sub === 'status') { out(duetStatus(cfg, { plaid })); return; }
-  throw new Error('Usage: duet setup [--text] | duet status | duet log <job> [--summary S] [--status S]');
+  if (sub === 'test') { const r = duetTest(cfg); if (flags.text) console.log(r.text); else out(r); return; }
+  throw new Error('Usage: duet setup [--text] | duet test [--text] | duet status | duet log <job> [--summary S] [--status S]');
 }
 
 // Optional engram app (lib/engram.mjs). Read-only toward engram; the only writes are our own
