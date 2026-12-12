@@ -40,6 +40,15 @@ creating notes.
 
 ## Bank sync (Plaid)
 
+**Duet runs.** `/secretary:expenses sync duet` comes from Claude Duet every few
+hours while a bank is linked. Follow the core skill's **Duet mode**: run
+`sec plaid sync` (nothing else: no link, unlink or settings changes), then
+`sec expenses summary` for budget categories at 80% or more. Log it with
+`sec duet log bank --summary "<n new, n updated>"` (`--status "failed: <why>"`
+on an error; a bank that needs signing in again is reported, not relinked) and
+reply in at most 5 plain lines: new expenses, budget warnings, banks that need
+attention. No banks linked: log that and say so in one line. Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
+
 Optional: card and bank transactions become expense notes on their own. Check
 with `sec plaid status` (`configured`, linked `items` with `last_sync`).
 

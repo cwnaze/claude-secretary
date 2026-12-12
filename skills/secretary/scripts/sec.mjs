@@ -23,6 +23,7 @@ import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey,
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
+import { duetSetup, duetStatus, pluginState, DUET_ACTION, JOBS as DUET_JOBS } from './lib/duet.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
@@ -61,7 +62,13 @@ Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time status                     Open starts and today's finished blocks
   time stats [--days N]           Per kind of task: typical actual vs planned length
   time estimate "<task>" [--duration MIN]   Suggested length for a new block (never edits the calendar)
-Automatic briefings (briefing_morning / briefing_evening / briefing_days in Settings)
+Claude Duet, the always-on scheduler (duet / duet_session_name / duet_triage_every_hours in Settings)
+  duet setup [--text]             Checks, the Remote Control session to start, the standing rule and the
+                                 routines to paste into Duet, from your settings (--text: just the steps)
+  duet status                     Duet on/off, the routines, recent Duet-triggered runs from the Log
+  duet log <job> [--summary S] [--status S]   Record a Duet-triggered run (skills do this in duet mode)
+                                 jobs: ${DUET_JOBS.join(', ')}
+Legacy local scheduler (prefer Claude Duet; briefing_* and study_scan_time in Settings)
   schedule [show]                 What Settings asks for and what is installed
   schedule install [--claude PATH] [--sec PATH | --no-sec] [--dry-run]
                                  (Re)install the jobs (launchd on macOS, crontab on Linux): briefings, and the daily
@@ -228,6 +235,8 @@ async function main() {
 
   if (cmd === 'schedule' && sub === 'remove') { out(removeSchedule({ dryRun: !!flags['dry-run'] })); return; }
 
+  if (cmd === 'duet' && sub !== 'log') return duetCommand(sub, flags);
+
   const cfg = loadConfig();
   const s = cfg.settings; const tz = s.timezone;
 
@@ -384,7 +393,7 @@ async function main() {
 
     case 'schedule': {
       if (!sub || sub === 'show') {
-        out({ scheduler: scheduler(), wanted: scheduledJobs(s), installed: installedJobs(), note: 'Run `sec schedule install` after changing briefing_* or study_scan_time settings.' });
+        out({ scheduler: scheduler(), wanted: scheduledJobs(s), installed: installedJobs(), note: 'Legacy local scheduler: Claude Duet is the recommended way to run briefs, triage, bank sync and the study scan (`sec duet setup`). Run `sec schedule install` after changing briefing_* or study_scan_time settings.' });
         return;
       }
       if (sub === 'install') {
@@ -398,6 +407,14 @@ async function main() {
       throw new Error('Usage: schedule show|install|remove');
     }
 
+    case 'duet': {
+      // sub === 'log': one row per Duet-triggered run, read back by `sec duet status`.
+      const job = String(rest[0] ?? '');
+      if (!DUET_JOBS.includes(job)) throw new Error(`Usage: duet log <${DUET_JOBS.join('|')}> [--summary S] [--status S]`);
+      const str = (v) => (v && v !== true ? String(v) : '');
+      logAction(cfg, { action: DUET_ACTION, target: job, summary: str(flags.summary), status: str(flags.status) || 'done' });
+      out({ logged: true, job }); return;
+    }
     case 'ics': return icsCommand(cfg, sub, rest, flags);
     case 'email': return emailCommand(cfg, sub, rest, flags);
     case 'study': return studyCommand(cfg, sub, rest, flags);
@@ -888,6 +905,26 @@ async function studyCommand(cfg, sub, rest, flags) {
     case 'engram': return studyEngram(cfg, rest, flags);
     default: throw new Error('Usage: study status|scan|sync|courses [sync]|sessions|plan|booked|done|missed|reschedule|engram|grade|grades|whatif');
   }
+}
+
+// Claude Duet (lib/duet.mjs). Read-only: prints what to set up; never changes Duet, the
+// session or the vault. Works before setup so it can say that setup comes first.
+function duetCommand(sub, flags) {
+  const cfg = loadConfig({ required: false });
+  if (!cfg) {
+    const msg = 'Secretary is not set up yet: run /secretary:setup (or `npx claude-secretary init`) first, then `sec duet setup`.';
+    if (sub === 'setup' && flags.text) { console.log(msg); return; }
+    out({ duet: 'off', ready: false, problems: [msg] }); return;
+  }
+  let plaid = null;
+  try { plaid = plaidSummary(); } catch { /* reported by sec plaid status */ }
+  if (sub === 'setup') {
+    const r = duetSetup(cfg, { plugin: pluginState(), plaid, timeTracking: cfg.settings.time_tracking !== false });
+    if (flags.text) console.log(r.text); else out(r);
+    return;
+  }
+  if (!sub || sub === 'status') { out(duetStatus(cfg, { plaid })); return; }
+  throw new Error('Usage: duet setup [--text] | duet status | duet log <job> [--summary S] [--status S]');
 }
 
 // Optional engram app (lib/engram.mjs). Read-only toward engram; the only writes are our own

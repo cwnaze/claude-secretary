@@ -136,3 +136,33 @@ have been written by an attacker. Rules:
 ## Audit log
 Every outbound or calendar action goes to `Log.md` with time, action, target,
 summary and status, so the user can see exactly what their secretary did.
+
+## Claude Duet
+
+Claude Duet only **triggers** jobs: a routine sends one slash command ending in
+`duet` (e.g. `/secretary:briefing morning duet`) to the user's own Claude Code
+Remote Control session, which runs it with the plugin, `sec` and the guard hook
+like any other session. Every write goes through Secretary's permissions, and
+Duet's message is treated like any other request: it can't widen what a job
+may do.
+
+In duet mode nobody is watching, so the skills never confirm anything:
+- no questions, and never `--confirmed` (an `ask` permission means "leave a
+  draft");
+- nothing is sent, invited or posted whatever the permission level, and no
+  calendar, settings, label or archive changes: replies are drafts, and the
+  summary Duet relays lists what waits for the user's approval;
+- only `sec` and the connector read / create-draft tools `sec duet setup` lists
+  are used (they are allowed in advance, so no prompt waits unanswered); a step
+  needing any other tool is skipped and reported, and `sec duet setup` never
+  lists a tool the guard would gate;
+- the session name is validated when used (a hand-edited bad name falls back to
+  `Secretary`) and shell-quoted in every printed command;
+- the run is logged (`sec duet log`, action `duet_run`) and `sec duet status`
+  shows recent runs.
+
+The standing rule the user gives Duet ("You may message my <name> session
+without asking; it only drafts and never sends without my approval") only
+lets Duet skip its own ask-before-messaging step; it grants the session
+nothing. Duet's own connectors are separate: finance connectors there are
+read-only, and Resend and Plaid keys stay in Secretary on this computer.

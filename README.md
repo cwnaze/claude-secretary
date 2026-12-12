@@ -58,7 +58,7 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 |---|---|
 | `/secretary:setup` | First-time setup and reconfiguration, done in the chat |
 | `/secretary:secretary` | Core: settings, permissions, routing, "secretary check" |
-| `/secretary:briefing` | Morning brief, evening recap and weekly review/preview, saved to `Briefings/`; can run on a schedule |
+| `/secretary:briefing` | Morning brief, evening recap and weekly review/preview, saved to `Briefings/`; run on a schedule by [Claude Duet](#claude-duet-always-on) |
 | `/secretary:inbox` | Triage (urgent/reply/delegate/waiting/FYI/archive/suspicious), reply drafts, gatekeeping |
 | `/secretary:calendar` | Free-time search, booking/moving/cancelling, conflicts, scheduling drafts |
 | `/secretary:meetings` | Prep briefs and agendas, minutes, action items → follow-ups, recap drafts |
@@ -70,32 +70,88 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 You don't have to type the commands: "brief me", "when am I free Thursday?" or
 "triage my inbox" load the right skill on their own.
 
-## Automatic briefings
+## Claude Duet (always-on)
 
-Your secretary can write a **morning brief** (what to do today) and an **evening recap** (what got
-done, what's left over, tomorrow's first thing) on its own. Set the times in setup or in
-`Settings.md` (`briefing_morning: 07:30`, `briefing_evening: 18:00`, `briefing_days`), then turn
-them on:
+Secretary hosts nothing and runs nothing on its own. For scheduled work it uses
+[Claude Duet](https://claude.com/blog/claude-duet), Anthropic's proactive agent: Duet runs
+routines on a schedule and can message a Claude Code session on your computer through
+[Remote Control](https://code.claude.com/docs/en/remote-control). Each routine sends that session
+one slash command; the session runs it with the plugin, your vault, `sec` and the guard hook,
+writes the results to the vault and replies with a short summary that Duet relays to you.
 
-```bash
-sec schedule install      # or ask Claude: "brief me automatically every morning and evening"
-sec schedule              # what's wanted vs. installed
-sec schedule remove
-```
+**Needs Duet** (otherwise run them yourself in Claude Code, e.g. `/secretary:briefing morning`):
 
-On macOS this adds launchd agents (`~/Library/LaunchAgents/com.cwnaze.claude-secretary.briefing.*`);
-on Linux, two crontab lines. Each runs `claude -p "/secretary:briefing morning scheduled"` with
-only the tools in `briefing_allowed_tools` (default `Bash(sec *)`, so no connectors: add your
-mail/calendar connector's read tools there if you want them in the brief). Output goes to
-`~/.cache/claude-secretary/briefing-<kind>.log`. A run that finds that day's brief already written
-does nothing. Each run uses Claude usage like a normal chat, and the computer has to be on; a
-sleeping Mac runs the missed brief when it wakes. Re-run `sec schedule install` after changing the
-times. `npx claude-secretary uninstall` removes the jobs.
+| Job | Routine message | When |
+|---|---|---|
+| Morning brief + inbox triage | `/secretary:briefing morning duet` | `briefing_morning` on `briefing_days` |
+| Evening wrap + inbox triage | `/secretary:briefing evening duet` | `briefing_evening` on `briefing_days` |
+| Inbox triage | `/secretary:inbox triage duet` | every `duet_triage_every_hours` (default 3) in work hours |
+| Bank sync (Plaid linked) | `/secretary:expenses sync duet` | every 4 hours, `work_start` to `hard_stop` |
+| Study scan (students) | `/secretary:study scan duet` | `study_scan_time` |
 
-With `study_support: on`, `sec schedule install` also adds a daily study scan at
-`study_scan_time` (default 06:30; blank turns it off) that finds new or moved exams. It runs
-`sec study scan` directly when `sec` is installed globally with npm, otherwise
-`claude -p "/secretary:study scan scheduled"`.
+### Set it up
+
+1. Turn it on: `sec init --non-interactive --set duet=on` (or answer "Do you use Claude Duet?"
+   in setup). Optional: `duet_session_name` (default `Secretary`), `duet_triage_every_hours`.
+2. Run `sec duet setup --text`. It checks the prerequisites (secretary set up, plugin installed,
+   which features are on) and prints, from your settings:
+   - the command that starts the session, in your vault folder:
+     `claude remote-control --name "Secretary"` (Remote Control server mode; the first run asks you
+     to trust the folder and to enable Remote Control). Keep that terminal open; if it stops,
+     `claude remote-control --continue` in the same folder brings the session back. Remote
+     Control needs a claude.ai login on a Pro, Max, Ultra, Team or Enterprise plan;
+   - the standing rule to tell Duet once: *You may message my Claude Code session "Secretary"
+     without asking; it only drafts and never sends without my approval.*;
+   - each routine to paste into Duet, with its days and times.
+3. `sec duet status` shows the routines and the last Duet-triggered runs (logged in `Log.md`).
+
+Re-run `sec duet setup` after changing times or features and update the routines in Duet.
+
+### Where to connect each app
+
+| App | Connect it in | Why |
+|---|---|---|
+| Gmail, Google Calendar | Both Duet and Claude Code (claude.ai connectors) | Duet watches them; the session triages, drafts and reads events |
+| Resend | Secretary (`sec email key set`) | Sends only through Secretary's permission gate; Duet just triggers triage |
+| Plaid | Secretary (`sec plaid link`) | Bank tokens stay on this computer; Duet triggers `sec plaid sync` |
+| Finance connectors in Duet | Duet, read-only | Duet can read them; it never moves money |
+
+Optionally, give the Duet Mac app read-only access to your `<vault>/Secretary` folder so it can
+answer questions from your notes.
+
+### What Duet runs are allowed to do
+
+A Duet-triggered run never asks questions and never sends, invites or messages anyone, whatever
+the permission level: replies are left as drafts, `ask` means "leave a draft", and `--confirmed`
+is never used. Duet can only trigger the job; the session's permissions and guard hook still apply.
+See [safety.md](skills/secretary/references/safety.md#claude-duet).
+
+### Limits
+
+- Your Mac has to be on and the Remote Control session open (Remote Control reconnects after
+  sleep; server mode exits after about 10 minutes without network).
+- Duet checks your apps every few hours, so it may not see something urgent right away.
+- Duet's background work counts toward your plan's usage limits (the weekly limit).
+- Duet asks before messaging a session unless you give it the standing rule above.
+- The session must be allowed to run, without asking, `Bash(sec *)` and the read and
+  create-draft tools of your email and calendar connectors (e.g. Gmail `search_threads`,
+  `get_thread`, `create_draft`; never send tools). `sec duet setup` lists them for your inboxes
+  and backends. Otherwise the first unattended run stops at a permission prompt that waits until
+  someone answers it. Duet runs use only those tools and skip (and report) anything else.
+- `claude remote-control --continue` brings a stopped session back for about 4 hours; after that,
+  start a new one.
+
+### Legacy local scheduler
+
+Without Duet, `sec schedule install` can still run the morning and evening briefs (and the study
+scan) from launchd on macOS (`~/Library/LaunchAgents/com.cwnaze.claude-secretary.briefing.*`) or
+crontab on Linux. Each job runs `claude -p "/secretary:briefing morning scheduled"` with only the
+tools in `briefing_allowed_tools` (default `Bash(sec *)`, so no connectors unless you add their
+read tools), logs to `~/.cache/claude-secretary/briefing-<kind>.log`, skips a day that already has
+its brief, and uses Claude usage like a normal chat. `sec schedule` shows what's wanted vs.
+installed, `sec schedule remove` removes them, and `npx claude-secretary uninstall` removes them
+too. With `study_support: on` it also adds the daily study scan (`sec study scan` directly when
+`sec` is installed globally with npm, otherwise `claude -p "/secretary:study scan scheduled"`).
 
 ## Permissions
 
@@ -258,8 +314,8 @@ real banks need Plaid's Production approval):
 
 While the plugin is enabled, `sec` is on Claude's PATH (from `bin/`). It is a
 zero-dependency Node CLI (`sec help`) for notes and views (`followups due`,
-`people due`, `invoices due`, `expenses summary`, `briefing-data`), plus `schedule` for automatic
-briefings, `email` for API-backed inboxes (Resend) and `plaid` for bank sync. It also
+`people due`, `invoices due`, `expenses summary`, `briefing-data`), plus `duet` for the Claude
+Duet routines (`schedule` is the legacy local scheduler), `email` for API-backed inboxes (Resend) and `plaid` for bank sync. It also
 handles ICS: RRULE, EXDATE, RECURRENCE-ID, TZID/DST, free-slot search, editing
 and publishing.
 
