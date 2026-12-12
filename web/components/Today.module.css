@@ -75,3 +75,5 @@ ul.notice li + li { margin-top: 4px; }
 @media (max-width: 640px) {
   .evBtn { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
+.timeLink { margin-top: 14px; font-size: 13px; }
+.timeLink a { color: var(--accent); }

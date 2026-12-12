@@ -7,6 +7,7 @@ import { type Day, type Placed, type TrackAction, duration, hhmm, trackFor } fro
 import { addDays, fromCreated, isoWeek, minutesOf, money, monthName, relativeDay, shortDate, unlink } from '@/lib/time';
 import { obsidian } from '@/lib/obsidian';
 import { Markdown, sections } from './Markdown';
+import { Ticker } from './Ticker';
 import s from './Today.module.css';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -188,7 +189,7 @@ export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<St
   return (
     <section className={`panel ${s.ledger}`} aria-labelledby="ledger-h">
       <h2 id="ledger-h" className="plabel"><span>ledger</span><Link href="/expenses">{monthName(data.spend.month)}</Link></h2>
-      <p className={s.fig}>{whole(limit > 0 ? spentIn : total)}{limit > 0 ? <em> of {whole(limit)}</em> : <em> so far</em>}</p>
+      <p className={s.fig}><Ticker value={limit > 0 ? spentIn : total} format={whole} />{limit > 0 ? <em> of {whole(limit)}</em> : <em> so far</em>}</p>
       {limit > 0 && (
         <div className={s.swatches} role="img" aria-label={`${money(spentIn, cur)} of ${money(limit, cur)} budget used${ratio > 1 ? ', over budget' : ''}`}>
           {Array.from({ length: 10 }, (_, i) => <i key={i} data-on={i < Math.round(Math.min(ratio, 1) * 10) || undefined} data-over={ratio > 1 || undefined} />)}
@@ -346,6 +347,7 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
       ) : (
         <ol className={s.list} aria-label="Events, deadlines and free time">{items.map((x) => x.node)}</ol>
       )}
+      {data.timelog?.enabled && <p className={s.timeLink}><a href="/time">How long things take</a></p>}
     </section>
   );
 }

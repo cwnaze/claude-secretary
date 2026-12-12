@@ -1,5 +1,8 @@
 /* Study: what's next, exams, the week and plans left; assignments, courses, grades and load right. */
-.main { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--gap); align-items: start; }
+.main { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--gap); align-items: stretch; }
+.pagehead { align-self: start; }
+/* Level ends: the last panel in each column stretches. */
+.left > :last-child, .right > :last-child { flex-grow: 1; }
 .pagehead { grid-column: 1 / -1; }
 .left, .right { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
 .left > section, .right > section {
@@ -103,8 +106,55 @@ a.title:hover { text-decoration: underline; }
 .load td { width: 38%; white-space: nowrap; color: var(--muted); }
 .bar { display: inline-block; height: 6px; max-width: 70%; margin-right: 8px; border-radius: 3px; background: var(--accent); vertical-align: middle; }
 
+/* ---------- Actions (#47) ---------- */
+.tools { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; margin-left: auto; }
+.pagehead :global(.meta) + .tools { margin-left: 0; }
+.tools :global(.outcome) { margin-top: 6px; text-align: right; }
+.h3 { margin-top: 18px; font: 600 15px/1.3 var(--sans); color: var(--headline); }
+
+/* Off: an invitation, not a hidden tab. */
+.setup, .turnsOn {
+  padding: 28px 32px 30px;
+  border: 1px solid var(--seam); border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--panel-top), var(--panel));
+}
+.setupLead { margin-top: 10px; max-width: 62ch; font-size: 18px; line-height: 1.5; color: var(--body); text-wrap: pretty; }
+.patternField { margin-top: 14px; }
+.patternField :global(.input) { font-family: var(--mono); font-size: 13.5px; }
+.preview { margin-top: 12px; min-height: 48px; }
+.codes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.codes li { padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; color: var(--muted); }
+.codes b { font-weight: 600; color: var(--headline); }
+.setup > .sub { margin-top: 14px; }
+.turnsOn { align-self: stretch; padding: 24px 28px; }
+
+.planBox { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--seam); border-radius: var(--radius-sm); background: var(--ground); }
+.planBox .actions { margin-top: 12px; }
+.previewList { margin-top: 12px; display: flex; flex-direction: column; }
+.previewList li { display: grid; grid-template-columns: 10.5em minmax(0, 1fr) auto; gap: 8px; padding: 6px 0; border-top: 1px solid var(--seam); font-size: 13.5px; align-items: baseline; }
+.previewList li:first-child { border-top: 0; }
+.marks { display: inline-flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.marks :global(.textlink) { font: 400 10.5px/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
+.tlStatus[data-tone='ok'] { color: var(--ok); }
+
+.gradeForm { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--seam); }
+.gradeFields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 10px 12px; margin-top: 10px; }
+.whatif { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.whatif :global(.select) { width: 6.5rem; min-height: 32px; font-size: 13.5px; }
+.whatif .sub, .whatif .amber { display: inline; margin: 0; }
+.engramFig { margin-top: 8px; font: 900 clamp(36px, 3.2vw, 48px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); }
+.engramFig em { font: 400 italic 22px/1 var(--serif); letter-spacing: 0; color: var(--body); }
+
 @media (max-width: 1080px) {
   .main { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .setup, .turnsOn { padding: 20px; }
+  .tools { align-items: flex-start; margin-left: 0; }
+  .tools :global(.outcome) { text-align: left; }
+  .gradeFields { grid-template-columns: minmax(0, 1fr); }
+  .previewList li { grid-template-columns: minmax(0, 1fr) auto; }
+  .previewList li > :first-child { grid-column: 1 / -1; }
 }
 @media (max-width: 760px) {
   .left > section, .right > section { padding: 20px; }

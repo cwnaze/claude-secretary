@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { MODES, THEMES, useLook, type ModeId } from '@/lib/theme';
 import type { HomeData } from '@/lib/types';
@@ -11,29 +10,11 @@ export const SECTIONS = [
   { href: '/inbox', label: 'Inbox' },
   { href: '/contacts', label: 'Contacts' },
   { href: '/expenses', label: 'Expenses' },
-  { href: '/study', label: 'Study', optional: 'study' },
+  { href: '/study', label: 'Study' },
   { href: '/settings', label: 'Settings' },
 ] as const;
 
 export type Counts = Partial<Record<(typeof SECTIONS)[number]['href'], { n: number; label: string }>>;
-
-// Study only shows for students (study_support: on). Remembered for the session so the bar doesn't flicker.
-function useStudyEnabled(current: string): boolean {
-  const [on, setOn] = useState(current === '/study');
-  useEffect(() => {
-    try { if (sessionStorage.getItem('study-nav') === '1') setOn(true); } catch { /* storage blocked */ }
-    fetch('/api/study?probe=1', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!d) return;
-        const v = d.enabled === true;
-        setOn(v || current === '/study');
-        try { sessionStorage.setItem('study-nav', v ? '1' : '0'); } catch { /* storage blocked */ }
-      })
-      .catch(() => {});
-  }, [current]);
-  return on;
-}
 
 // Badges for every tab, from the home view. Pages pass their own fresher counts; elsewhere the
 // bar reads /api/home once and keeps the result for five minutes in the session.
@@ -84,7 +65,6 @@ function useStamp(now?: string): string {
 }
 
 export function TopBar({ current, counts = {}, vault, now }: { current: string; counts?: Counts; vault?: string; now?: string }) {
-  const study = useStudyEnabled(current);
   const fetched = useHomeCounts(current === '/');
   const all: Counts = { ...fetched, ...counts };
   const stamp = useStamp(now);
@@ -100,18 +80,19 @@ export function TopBar({ current, counts = {}, vault, now }: { current: string; 
     const ro = new ResizeObserver(mark); ro.observe(n);
     n.addEventListener('scroll', mark, { passive: true });
     return () => { ro.disconnect(); n.removeEventListener('scroll', mark); };
-  }, [study, current]);
+  }, [current]);
   return (
     <header className={s.bar}>
-      <Link href="/" className={s.brand} aria-label="Secretary, today">secretary<span aria-hidden="true">°</span></Link>
+      <a href="/" className={s.brand} aria-label="Secretary, today">secretary<span aria-hidden="true">°</span></a>
       <nav aria-label="Sections" className={s.nav} ref={nav}>
-        {SECTIONS.filter((x) => !('optional' in x) || study).map(({ href, label }) => {
+        {SECTIONS.map(({ href, label }) => {
           const c = all[href];
           return (
-            <Link key={href} href={href} className={s.link} aria-current={current === href ? 'page' : undefined}>
+            // Plain links: each tab is its own page, so the browser's view transition carries the change.
+            <a key={href} href={href} className={s.link} aria-current={current === href ? 'page' : undefined}>
               {label}
               {c && c.n > 0 && <span className={s.count} aria-label={c.label}>{c.n}</span>}
-            </Link>
+            </a>
           );
         })}
       </nav>

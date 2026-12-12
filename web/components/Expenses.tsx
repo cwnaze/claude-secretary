@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
-import { Loading, Message } from './Message';
+import { Headline, Loading, Message } from './Message';
+import { BankPanel } from './Bank';
+import { Ticker } from './Ticker';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
@@ -33,7 +35,9 @@ export function Expenses() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
-  const state = useApi<ExpensesData>(month === undefined ? null : month ? `/api/expenses?month=${month}` : '/api/expenses');
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const state = useApi<ExpensesData>(month === undefined ? null : month ? `/api/expenses?month=${month}` : '/api/expenses', tick);
 
   const go = useCallback((ym: string, current: string) => {
     const m = ym === current ? null : ym;
@@ -92,10 +96,13 @@ export function Expenses() {
     return (
       <>
         <TopBar current="/expenses" counts={counts} vault={vault} />
-        <Message title="No expenses yet">
-          <p>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is {example} a month&rdquo;) and they&rsquo;ll show up here.</p>
-          <p><a href="/">Back to today&rsquo;s briefing</a></p>
-        </Message>
+        <main className={`frame ${s.main}`}>
+          <section className={`${s.part} ${s.emptyPanel}`} aria-labelledby="empty-h">
+            <Headline text="No expenses yet" className="display" />
+            <p className={s.emptyLead}>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is {example} a month&rdquo;) and they&rsquo;ll show up here. Or link your bank and they arrive by themselves.</p>
+          </section>
+          <BankPanel onSynced={reload} />
+        </main>
       </>
     );
   }
@@ -129,9 +136,10 @@ export function Expenses() {
             <button type="button" className="btn" data-small disabled={isCurrent || d.month > d.current_month} onClick={() => go(shiftMonth(d.month, 1), d.current_month)} aria-label={`Next month, ${monthLabel(shiftMonth(d.month, 1))}`}><Chevron dir="right" /></button>
           </nav>
         </header>
-        <section className={s.left} aria-label="Budget">
+        <section className={`${s.left} stagger`} aria-label="Budget">
+          <BankPanel onSynced={reload} />
           <section className={`${s.part} ${s.summary}`} data-stale={stale || undefined} aria-label={`${monthName(d.month)} so far`}>
-            <p className={s.fig}>{money(d.total, cur)} <em>{isCurrent ? 'spent so far' : `spent in ${monthName(d.month)}`}</em></p>
+            <p className={s.fig}><Ticker value={d.total} format={(n) => money(n, cur)} /> <em>{isCurrent ? 'spent so far' : `spent in ${monthName(d.month)}`}</em></p>
             <ul className={s.prose}>
               <li>
                 {others ? `Plus ${others} in other currencies.` : d.previous.count === 0 ? `Nothing was logged in ${monthName(d.previous.month)}.`
@@ -262,7 +270,7 @@ function BankLine({ b, today }: { b: BankSync; today: string }) {
   }).join('; ');
   const when = b.last_sync
     ? `last synced ${b.last_sync.slice(0, 10) === today ? 'today' : shortDate(b.last_sync.slice(0, 10))} ${b.last_sync.slice(11, 16)}`.trim()
-    : 'not synced yet: ask Claude to sync your bank';
+    : 'not synced yet: press Sync now in Bank sync';
   return <p className={s.note}>Bank sync: {names} · {when}</p>;
 }
 

@@ -136,3 +136,22 @@
   border: 1px solid var(--seam); border-radius: var(--radius-sm); background: var(--ground);
 }
 .inboxName { max-width: 16ch; }
+
+/* Features (#47): every capability, its state and where it is set up. */
+.features { display: flex; flex-direction: column; }
+.features li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 11rem; align-items: baseline; gap: 4px 18px;
+  padding: 12px 0; border-top: 1px solid var(--seam);
+}
+.features li:first-child { border-top: 0; }
+.features b { display: block; font-weight: 600; color: var(--body); }
+.features .sub { display: block; margin-top: 2px; }
+.go { justify-self: end; color: var(--accent); font-size: 13.5px; text-underline-offset: 3px; }
+.go:hover { color: var(--body); }
+.bankWrap { margin-top: var(--gap); }
+.keyBox { display: flex; flex-direction: column; gap: 8px; }
+.section { scroll-margin-top: 84px; }
+@media (max-width: 760px) {
+  .features li { grid-template-columns: minmax(0, 1fr) auto; }
+  .go { grid-column: 1 / -1; justify-self: start; }
+}

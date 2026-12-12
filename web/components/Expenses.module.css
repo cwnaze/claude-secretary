@@ -116,3 +116,9 @@ p.sub { margin-top: 8px; }
   .who .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .switcher { margin-left: 0; }
 }
+
+/* No expenses yet: the message and bank sync side by side. */
+.emptyPanel { padding: 32px 36px 36px; }
+.emptyPanel :global(.display) { max-width: 14ch; }
+.emptyLead { margin-top: 18px; max-width: 58ch; color: var(--body); line-height: 1.6; }
+@media (max-width: 760px) { .emptyPanel { padding: 24px 20px; } }

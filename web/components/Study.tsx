@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { EngramPanel, GradeEntry, PlanBox, SessionMarks, StudySetup, StudyTools, WhatIf } from './StudyActions';
 import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
 import { useApi } from '@/lib/useApi';
@@ -65,7 +66,7 @@ function PhaseTitle({ label }: { label: string }) {
   return i < 0 ? <em>{label}</em> : <>{label.slice(0, i)} <em>{label.slice(i + 1)}</em></>;
 }
 
-function NextUp({ d }: { d: On }) {
+function NextUp({ d, reload }: { d: On; reload: () => void }) {
   const n = d.next_session;
   if (!n) {
     return (
@@ -85,13 +86,13 @@ function NextUp({ d }: { d: On }) {
       <div className={s.actions}>
         {safe(n.url) && <a className="btn" data-small href={safe(n.url)} target="_blank" rel="noreferrer">Start in engram</a>}
         <a className="btn" data-small href={obsidian(d.vault, n.plan_path)}>Open plan</a>
-        <Cmd label="Mark done" cmd={`sec study done ${n.id}`} />
+        <SessionMarks plan={n.plan_path} id={n.id} onChange={reload} />
       </div>
     </section>
   );
 }
 
-function ExamCard({ e, d, color }: { e: Exam; d: On; color: number }) {
+function ExamCard({ e, d, color, reload }: { e: Exam; d: On; color: number; reload: () => void }) {
   const p = e.plan;
   const pct = p && p.total ? Math.round((p.done / p.total) * 100) : 0;
   return (
@@ -107,10 +108,11 @@ function ExamCard({ e, d, color }: { e: Exam; d: On; color: number }) {
           <small>{p.done} of {p.total} sessions done{p.missed ? ` · ${p.missed} missed` : ''}</small>
         </div>
       ) : e.needs_units ? (
-        <p className={s.amber}>Needs units. {e.followup ? <a href={obsidian(d.vault, e.followup)}>Which units does it cover?</a> : 'Tell Claude which units it covers.'}</p>
+        <p className={s.amber}>Needs units. {e.followup ? <a href={obsidian(d.vault, e.followup)}>Which units does it cover?</a> : 'Add them below to plan.'}</p>
       ) : (
         <p className={s.sub}>{e.kind === 'quiz' ? 'Quiz' : e.days > d.lead_days ? `Plan starts ${d.lead_days} days before` : 'No plan yet'}</p>
       )}
+      {!p && e.kind !== 'quiz' && <PlanBox exam={e.title} units={e.units} today={d.today} onBooked={reload} />}
       {e.engram && engramLine(e.engram) && (
         <p className={s.sub}>
           {engramLine(e.engram)}
@@ -152,20 +154,24 @@ function Week({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
   );
 }
 
-function PlanRow({ p, d }: { p: Plan; d: On }) {
+function PlanRow({ p, d, reload }: { p: Plan; d: On; reload: () => void }) {
   return (
     <li className={s.plan}>
       <div className={s.examHead}>
         <a href={obsidian(d.vault, p.path)} className={s.title}>{p.assessment || p.title}</a>
         <span className={s.sub}>{p.done}/{p.total} done</span>
       </div>
-      <ol className={s.timeline}>
+      <ol className={s.timeline} data-rows>
         {p.sessions.map((x: Session) => (
           <li key={x.id} data-status={x.status} title={`${STATUS[x.status] ?? x.status}: ${x.title}`}>
             <span className={s.dot} aria-hidden="true" />
             <span className={s.tlWhen}>{x.start ? when(x.start, d.today) : ''}</span>
             <span className={s.tlWhat}>{safe(x.url) ? <a href={safe(x.url)} target="_blank" rel="noreferrer">{x.title || PHASE[x.phase]}</a> : (x.title || PHASE[x.phase])}</span>
-            <span className={s.tlStatus}>{STATUS[x.status] ?? x.status}</span>
+            <span className={s.tlStatus}>
+              {['planned', 'moved', 'missed'].includes(x.status) && x.start && x.start.slice(0, 10) <= d.today
+                ? <SessionMarks plan={p.path} id={x.id} onChange={reload} compact />
+                : (STATUS[x.status] ?? x.status)}
+            </span>
           </li>
         ))}
       </ol>
@@ -177,7 +183,7 @@ function PlanRow({ p, d }: { p: Plan; d: On }) {
 const meet = (m: Meeting) => [m.days?.map((x) => x.slice(0, 1).toUpperCase() + x.slice(1, 3)).join(' '), m.start && m.end ? `${m.start}–${m.end}` : '', m.location, m.who].filter(Boolean).join(' · ');
 
 function Courses({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
-  if (!d.courses.length) return <p className={s.empty}>No course notes yet. Ask Claude to &ldquo;sync my courses&rdquo;, which reads course codes from your calendar (<code>sec study courses sync</code>).</p>;
+  if (!d.courses.length) return <p className={s.empty}>No course notes yet. Press Sync courses above: it reads course codes from your calendar and makes a note for each.</p>;
   return (
     <ul>
       {d.courses.map((c: Course) => (
@@ -204,11 +210,16 @@ function need(n: Needed, label: string) {
   return `${label} needs ${pct(n.needed)} on the rest`;
 }
 
-function Grades({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
+function Grades({ d, colorOf, reload }: { d: On; colorOf: (c: string) => number; reload: () => void }) {
   const rows = (d.grades ?? []).filter((g) => g.current !== null);
-  if (!rows.length) return <p className={s.empty}>No grades recorded yet. Tell Claude a score (&ldquo;I got 41/50 on the CS101 midterm&rdquo;), or run <code>sec study grade &quot;CS101 Midterm&quot; 41/50</code>.</p>;
+  const courses = [...new Set([...d.courses.map((c) => c.code), ...(d.grades ?? []).map((g) => g.course)])];
+  const items: Record<string, string[]> = {};
+  for (const e of d.exams) (items[e.course] ??= []).push(e.name);
+  const entry = <GradeEntry courses={courses} items={items} onSaved={reload} />;
+  if (!rows.length) return <><p className={s.empty}>No grades recorded yet. {courses.length ? 'Record a score below, or tell Claude one (“I got 41/50 on the CS101 midterm”).' : 'Sync your courses first, then record scores here.'}</p>{entry}</>;
   return (
-    <ul>
+    <>
+    <ul data-rows>
       {rows.map((g: Grade) => (
         <li key={g.course} className={s.row} data-c={colorOf(g.course)}>
           <div>
@@ -219,9 +230,12 @@ function Grades({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
             {g.unknown_weight > 0 && <span className={s.amber}>{g.unknown_weight} {g.unknown_weight === 1 ? 'score has' : 'scores have'} no known weight (<code>sec study grades {g.course}</code>)</span>}
           </div>
           <span className={s.grade}><b>{g.letter ?? 'Below scale'}</b> {pct(g.current as number)}</span>
+          {g.remaining_weight > 0 && <WhatIf course={g.course} />}
         </li>
       ))}
     </ul>
+    {entry}
+    </>
   );
 }
 
@@ -245,7 +259,9 @@ function Workloads({ rows, max }: { rows: Workload[]; max: number }) {
 }
 
 export function Study() {
-  const state = useApi<StudyData>('/api/study');
+  const [tick, setTick] = useState(0);
+  const reload = () => setTick((t) => t + 1);
+  const state = useApi<StudyData>('/api/study', tick);
   const bar = <TopBar current="/study" />;
   if (state.status === 'not_set_up') {
     return <>{bar}<Message title="Secretary isn't set up yet"><p>Run <code>/secretary:setup</code> in Claude Code, or <code>npx claude-secretary init</code> in a terminal, then reload this page.</p></Message></>;
@@ -255,20 +271,11 @@ export function Study() {
   }
   if (state.status === 'loading') return <>{bar}<Loading label="Loading your studies" columns="7fr 5fr" /></>;
   const d = state.data;
-  if (!d.enabled) {
-    return (
-      <>{bar}
-        <Message title="Study support is off">
-          <p>For students: exams and assignments from your calendar and school feeds, study plans booked before each exam, and this page. Turn it on with <code>/secretary:setup</code> (&ldquo;Are you a student?&rdquo;), or <code>sec init --non-interactive --set study_support=on</code>.</p>
-          <p><a href="/">Back to today&rsquo;s briefing</a></p>
-        </Message>
-      </>
-    );
-  }
-  return <StudyPage d={d} />;
+  if (!d.enabled) return <>{bar}<StudySetup onOn={reload} /></>;
+  return <StudyPage d={d} reload={reload} />;
 }
 
-function StudyPage({ d }: { d: On }) {
+function StudyPage({ d, reload }: { d: On; reload: () => void }) {
   const colorOf = useCourseColors(d);
   const due = d.assignments.filter((a) => a.due.slice(0, 10) <= addDays(d.today, 7));
   const maxLoad = Math.max(60, ...d.workload.flatMap((w) => [w.this_week, w.next_week]));
@@ -281,16 +288,17 @@ function StudyPage({ d }: { d: On }) {
         <header className={`page-head ${s.pagehead}`}>
           <h1 className="page-title">The <em>term</em></h1>
           {term && <span className="meta">{term}{d.term_end ? ` · ends ${shortDate(d.term_end)}` : ''}</span>}
+          <StudyTools onChange={reload} />
         </header>
-        <div className={s.left}>
-          <NextUp d={d} />
+        <div className={`${s.left} stagger`}>
+          <NextUp d={d} reload={reload} />
           {d.missed_sessions > 0 && <p className={s.amber}>{d.missed_sessions} missed {d.missed_sessions === 1 ? 'session' : 'sessions'}. <Cmd label="Reschedule" cmd="sec study reschedule --dry-run" /></p>}
 
           <section aria-labelledby="exams-h">
             <h2 id="exams-h" className={s.h2}>Upcoming exams <small>next 30 days</small></h2>
             {d.exams.length === 0
               ? <p className={s.empty}>No exams or quizzes found on your calendar in the next 30 days. Exams are events whose title has a course code and a word like &ldquo;exam&rdquo; or &ldquo;quiz&rdquo;.</p>
-              : <ul className={s.exams}>{d.exams.map((e) => <ExamCard key={e.path} e={e} d={d} color={colorOf(e.course)} />)}</ul>}
+              : <ul className={s.exams}>{d.exams.map((e) => <ExamCard key={e.path} e={e} d={d} color={colorOf(e.course)} reload={reload} />)}</ul>}
           </section>
 
           <section aria-labelledby="week-h">
@@ -300,11 +308,11 @@ function StudyPage({ d }: { d: On }) {
 
           <section aria-labelledby="plans-h">
             <h2 id="plans-h" className={s.h2}>Plans</h2>
-            {d.plans.length === 0 ? <p className={s.empty}>No active study plans.</p> : <ul>{d.plans.map((p) => <PlanRow key={p.path} p={p} d={d} />)}</ul>}
+            {d.plans.length === 0 ? <p className={s.empty}>No active study plans.</p> : <ul>{d.plans.map((p) => <PlanRow key={p.path} p={p} d={d} reload={reload} />)}</ul>}
           </section>
         </div>
 
-        <div className={s.right}>
+        <div className={`${s.right} stagger`}>
           <section aria-labelledby="due-h">
             <h2 id="due-h" className={s.h2}>Assignments <small>due this week</small></h2>
             {due.length === 0 ? <p className={s.empty}>Nothing due in the next 7 days.</p> : (
@@ -326,7 +334,7 @@ function StudyPage({ d }: { d: On }) {
 
           <section aria-labelledby="grades-h">
             <h2 id="grades-h" className={s.h2}>Grades <small>standing so far</small></h2>
-            <Grades d={d} colorOf={colorOf} />
+            <Grades d={d} colorOf={colorOf} reload={reload} />
           </section>
 
           <section aria-labelledby="load-h">
@@ -334,15 +342,7 @@ function StudyPage({ d }: { d: On }) {
             <Workloads rows={d.workload} max={maxLoad} />
           </section>
 
-          {d.engram && typeof d.engram.reviews_due === 'number' && (
-            <section aria-labelledby="reviews-h">
-              <h2 id="reviews-h" className={s.h2}>Reviews <small>engram</small></h2>
-              {d.engram.reviews_due === 0
-                ? <p className={s.empty}>No cards due. Nice.</p>
-                : <p>{d.engram.reviews_due} {d.engram.reviews_due === 1 ? 'card' : 'cards'} due{d.engram.live === 'db' ? ' (engram is closed; open it to review)' : ''}</p>}
-              {safe(d.engram.review_url) && d.engram.reviews_due > 0 && <div className={s.actions}><a className="btn" data-small href={safe(d.engram.review_url)} target="_blank" rel="noreferrer">Review now</a></div>}
-            </section>
-          )}
+          <EngramPanel engram={d.engram} />
           {d.warnings.length > 0 && <p className={s.sub}>Calendar: {d.warnings.join(' · ')}</p>}
         </div>
       </main>

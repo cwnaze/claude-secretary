@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
+import { FeaturesPanel, InboxKey, ScheduleRow } from './Features';
+import { BankPanel } from './Bank';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
 import s from './SettingsForm.module.css';
@@ -249,7 +251,7 @@ export function SettingsForm() {
         applyLook(lookFrom(r.settings.values));
         window.dispatchEvent(new CustomEvent(SAVED_EVENT, { detail: r.settings }));
         const what = r.changed.map((k) => LABEL[k] ?? k).join(', ');
-        setNotice({ tone: 'ok', text: r.changed.length ? `Saved: ${what}.${r.schedule_changed ? ' Run sec schedule install to apply the new briefing times.' : ''}` : 'Nothing to save.' });
+        setNotice({ tone: 'ok', text: r.changed.length ? `Saved: ${what}.${r.schedule_changed ? ' Apply the new times under Automatic briefings, On this computer.' : ''}` : 'Nothing to save.' });
       } else {
         const e = (body ?? {}) as Partial<SaveError>;
         setNotice({
@@ -290,12 +292,14 @@ export function SettingsForm() {
           {!view.settings_found && ' That note doesn’t exist yet; saving creates it.'}
         </p>
 
+        <FeaturesPanel />
+
         <form onSubmit={(e) => { e.preventDefault(); save(); }} noValidate>
-          <Section title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
+          <Section id="permissions" title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
           <Section title="About you">{rows(PROFILE)}</Section>
           <Section title="Your day" aside="Used when finding time">{rows(DAY)}</Section>
 
-          <Section title="Calendar">
+          <Section id="calendar" title="Calendar">
             {rows([CAL_BACKEND])}
             {backend === 'remote-ics' && (
               <>
@@ -337,25 +341,33 @@ export function SettingsForm() {
             {apple && rows([APPLE_NAMES])}
           </Section>
 
-          <Section title="Automatic briefings" aside="Apply with sec schedule install">
+          <Section id="briefings" title="Automatic briefings" aside="Save, then install them on this computer">
             {rows(BRIEFINGS)}
+            <ScheduleRow dirty={dirty.length > 0} />
             <ReadOnly label="Tools a scheduled run may use" hint="Edit in Settings.md. Kept off this page because it decides what an unattended run can do.">
               <ul className={s.tools}>{view.read_only.briefing_allowed_tools.map((t) => <li key={t}><code className={s.code}>{t}</code></li>)}</ul>
             </ReadOnly>
           </Section>
 
-          <Section title="Time tracking" aside="Used to size new blocks">{rows(TIME)}</Section>
+          <Section id="time" title="Time tracking" aside="Used to size new blocks">
+            {rows(TIME)}
+            <div className={s.row}>
+              <div className={s.label}><span>What it has learned</span><small>How long each kind of block really takes against what was planned.</small></div>
+              <div className={s.control}><a className="btn" data-small href="/time">How long things take</a></div>
+            </div>
+          </Section>
 
-          <Section title="Connections" aside="Connectors are set up inside Claude, not here">
+          <Section id="connections" title="Connections" aside="Connectors are set up inside Claude, not here">
             {inboxes.length === 0 ? (
               <>
                 {rows([EMAIL_BACKEND])}
                 {draft.email_backend === 'resend' && (
                   <>
                     {rows([RESEND_FROM])}
-                    <ReadOnly label="API key" hint="Never shown or set on this page. It stays on this computer, outside the vault.">
-                      <code className={s.code}>sec email key set</code>
-                    </ReadOnly>
+                    <div className={s.row}>
+                      <div className={s.label}><span>API key</span><small>Typed here once and kept on this computer, outside the vault. Never shown again.</small></div>
+                      <div className={s.control}><InboxKey inbox="" /></div>
+                    </div>
                   </>
                 )}
                 <div className={s.row}>
@@ -374,12 +386,12 @@ export function SettingsForm() {
                 <div className={s.row} data-changed={'email_inboxes' in changes || undefined}>
                   <div className={s.label}>
                     <span id="inboxes-l">Email inboxes</span>
-                    <small>Each inbox is triaged and briefed on, and replies go out from the inbox the email came to. API keys are never shown or set here: run the command shown under a Resend inbox on this computer.</small>
+                    <small>Each inbox is triaged and briefed on, and replies go out from the inbox the email came to. A Resend inbox&rsquo;s API key is set under it once the inbox is saved, and is never shown again.</small>
                   </div>
                   <div className={s.control}>
                     <ul className={s.inboxes} aria-labelledby="inboxes-l">
                       {inboxes.map((ib, i) => (
-                        <InboxEditor key={i} ib={ib} n={i}
+                        <InboxEditor key={i} ib={ib} n={i} saved={(view.inboxes ?? []).some((x) => x.name === ib.name.trim().toLowerCase() && x.provider === ib.provider)}
                           onChange={(next) => setInboxes((all) => all.map((x, j) => (j === i ? next : x)))}
                           onRemove={() => setInboxes((all) => all.filter((_, j) => j !== i))} />
                       ))}
@@ -398,6 +410,7 @@ export function SettingsForm() {
             )}
             {rows(CONNECTIONS)}
           </Section>
+          <div className={s.bankWrap}><BankPanel compact /></div>
           <Section title="Vault and money">{rows(VAULT)}</Section>
           <Section title="Dashboard look">{rows(LOOK)}</Section>
 
@@ -426,7 +439,7 @@ export function SettingsForm() {
   );
 }
 
-function InboxEditor({ ib, n, onChange, onRemove }: { ib: InboxDraft; n: number; onChange: (i: InboxDraft) => void; onRemove: () => void }) {
+function InboxEditor({ ib, n, saved, onChange, onRemove }: { ib: InboxDraft; n: number; saved: boolean; onChange: (i: InboxDraft) => void; onRemove: () => void }) {
   const id = `inbox-${n}`;
   const set = (k: keyof InboxDraft, v: string) => onChange({ ...ib, [k]: v });
   const name = ib.name.trim().toLowerCase();
@@ -457,19 +470,16 @@ function InboxEditor({ ib, n, onChange, onRemove }: { ib: InboxDraft; n: number;
         <>
           <label className={s.sub} htmlFor={`${id}-from`}>Send from: an address on a domain verified in Resend</label>
           <input id={`${id}-from`} className={s.input} type="text" spellCheck={false} placeholder="Your Name <you@your-domain.com>" value={ib.from} onChange={(e) => set('from', e.target.value)} />
-          <p className={s.sub}>
-            {ib.key === 'own' ? 'Uses its own API key on this computer.' : ib.key === 'shared' ? 'Uses the shared Resend API key on this computer.' : ib.key === 'missing' ? 'No API key on this computer yet.' : 'Save, then set its API key.'}
-            {' '}Set one with <code className={s.code}>sec email key set --inbox {name || '<name>'}</code>
-          </p>
+          {saved ? <InboxKey inbox={name} state={ib.key} /> : <p className={s.sub}>Save your changes, then set this inbox&rsquo;s API key here.</p>}
         </>
       )}
     </li>
   );
 }
 
-function Section({ title, aside, children }: { title: string; aside?: string; children: React.ReactNode }) {
+function Section({ id, title, aside, children }: { id?: string; title: string; aside?: string; children: React.ReactNode }) {
   return (
-    <section className={s.section} aria-label={title}>
+    <section className={s.section} aria-label={title} id={id}>
       <h2 className={s.h2}>{title}{aside && <small>{aside}</small>}</h2>
       {children}
     </section>

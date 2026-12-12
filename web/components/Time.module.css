@@ -1,0 +1,25 @@
+/* Time (#47): per kind, how long blocks really take against the plan. */
+.main { max-width: 1180px; }
+.main :global(.page-head) :global(.segment) { margin-left: auto; }
+.fig { margin-top: 10px; font: 900 clamp(40px, 3.6vw, 56px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); }
+.fig em { font: 400 italic 22px/1 var(--serif); letter-spacing: 0; color: var(--body); }
+.wrap { overflow-x: auto; margin-top: 18px; }
+.table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.table th, .table td { padding: 12px 12px 12px 0; text-align: left; vertical-align: baseline; border-top: 1px solid var(--seam); }
+.table thead th { border-top: 0; font: 400 10.5px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.table tbody th b { display: block; font-weight: 600; color: var(--body); }
+.num { text-align: right !important; white-space: nowrap; }
+.sub { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
+.ratio { display: flex; align-items: center; gap: 10px; white-space: nowrap; color: var(--muted); font-size: 13px; }
+.track { position: relative; display: block; width: 9rem; height: 6px; border-radius: 3px; background: var(--seam); }
+.track i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--headline); }
+.track b { position: absolute; top: -4px; bottom: -4px; width: 1px; background: var(--muted); }
+.ratio[data-tone='over'] .track i { background: var(--alert); }
+.ratio[data-tone='over'] > span:last-child { color: var(--alert); }
+.ratio[data-tone='under'] .track i { background: var(--ok); }
+.note { margin-top: 16px; max-width: 70ch; color: var(--muted); font-size: 13px; }
+.note a, .main :global(.empty) a { color: var(--accent); }
+@media (max-width: 760px) {
+  .opt { display: none; }
+  .track { width: 5rem; }
+}
