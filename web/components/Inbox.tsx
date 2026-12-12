@@ -117,9 +117,9 @@ export function Inbox() {
           <div className={s.part}>
             <h2 className={s.h2}>Waiting on you</h2>
             {needsYou === 0 ? (
-              <p className={s.empty}>No drafts held, no replies you owe, and nothing was blocked.</p>
+              <p className={`empty ${s.empty}`}>No drafts held, no replies you owe, and nothing was blocked.</p>
             ) : (
-              <ul>
+              <ul data-rows>
                 {data.blocked.map((r, i) => (
                   <li key={`b-${r.when}-${i}`} className={s.line}>
                     <span className={s.who}>
@@ -150,18 +150,18 @@ export function Inbox() {
           <div className={s.part}>
             <h2 className={s.h2}>Waiting on others</h2>
             {waiting.length === 0 ? (
-              <p className={s.empty}>You&rsquo;re not waiting on anyone&rsquo;s reply. Threads in the triage&rsquo;s Waiting bucket get tracked here.</p>
+              <p className={`empty ${s.empty}`}>You&rsquo;re not waiting on anyone&rsquo;s reply. Threads in the triage&rsquo;s Waiting bucket get tracked here.</p>
             ) : (
-              <ul>{waiting.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="Waiting on" />)}</ul>
+              <ul data-rows>{waiting.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="Waiting on" />)}</ul>
             )}
           </div>
 
           <div className={s.part}>
             <h2 className={s.h2}>Sent <small>last {data.days} days</small></h2>
             {data.sent.length === 0 ? (
-              <p className={s.empty}>Claude hasn&rsquo;t sent anything for you{data.permissions.send_email === 'off' ? ', and sending is off' : ''}.</p>
+              <p className={`empty ${s.empty}`}>Claude hasn&rsquo;t sent anything for you{data.permissions.send_email === 'off' ? ', and sending is off' : ''}.</p>
             ) : (
-              <ul>
+              <ul data-rows>
                 {data.sent.map((r, i) => (
                   <li key={`s-${r.when}-${i}`} className={s.line}>
                     <span className={s.who}>
@@ -188,7 +188,7 @@ export function Inbox() {
                   ))}
                 </ul>
               ) : (
-                <p className={s.empty}>This triage note has no bucket sections Claude could read. Open it in Obsidian to see it.</p>
+                <p className={`empty ${s.empty}`}>This triage note has no bucket sections Claude could read. Open it in Obsidian to see it.</p>
               )}
               {open.map((b) => <Bucket key={b.name} b={b} />)}
               {folded.length > 0 && (
@@ -201,14 +201,14 @@ export function Inbox() {
           ) : (
             <div className={s.part}>
               <h2 className={s.h2}>Triage</h2>
-              <p className={s.empty}>No triage yet. Ask Claude to &ldquo;go through my inbox&rdquo;: it sorts your mail into urgent, to reply, waiting and the rest, and the result shows here.</p>
+              <p className={`empty ${s.empty}`}>No triage yet. Ask Claude to &ldquo;go through my inbox&rdquo;: it sorts your mail into urgent, to reply, waiting and the rest, and the result shows here.</p>
             </div>
           )}
 
           {data.history.length > 0 && (
             <div className={s.part}>
               <h2 className={s.h2}>Earlier triages</h2>
-              <ul>
+              <ul data-rows>
                 {data.history.map((h) => (
                   <li key={h.path} className={s.line}>
                     <span className={s.who}>
@@ -234,7 +234,7 @@ function Bucket({ b }: { b: TriageBucket }) {
       {b.items.length === 0 ? (
         <p className={s.sub}>{plural(b.count, 'thread')}, counted only.</p>
       ) : (
-        <ul>
+        <ul data-rows>
           {b.items.map((it, i) => (
             <li key={i} className={s.thread}>
               <span className={s.who}>

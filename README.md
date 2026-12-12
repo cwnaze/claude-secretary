@@ -373,6 +373,32 @@ invites or messages anyone. The upload command and the tools a scheduled briefin
 changed from the page; edit those in Obsidian. Calendar feed links are shown shortened, because they
 often contain private keys. Four palettes, light or dark, from the dots in the top bar.
 
+### Talk to your secretary
+
+The round button in the bottom-right corner of every page opens a chat with your secretary. Type,
+or turn on **Voice** in Settings and talk: hold the mic (or press Space) to speak, tap it to start
+and stop, or switch on **Hands-free** to keep the conversation going after each reply. Speaking
+over a reply stops it. Ask what's on today, tell it about a change of plans, have it note a
+follow-up. Replies are short and read aloud in the voice and speed you pick.
+
+How it works: the dashboard runs your own Claude Code on this computer (`claude -p` with the
+Secretary plugin, one conversation per browser tab, **New session** to start over). No API key or
+hosted service. That session may only use `sec` and your connectors' read and draft tools. It can't
+send email, invites or messages, and it never changes your calendar itself: it proposes the change,
+and the dashboard applies your **Change your calendar** permission. On *Ask* you get a card with
+**Confirm** and **Cancel** (or say "yes" or "no"), and nothing changes until you confirm. *Auto*
+makes the change at once, *Off* refuses. Each change is logged to `Log.md` with "(via voice)". Only
+events the secretary made can be changed from here, on the calendar-file backend.
+
+Privacy: speech is turned into text by your browser. Chrome sends the audio to Google's speech
+service; Safari uses Apple's (partly on the device). The dashboard never records or saves audio, and
+the conversation is kept only in that tab and in Claude Code's own session history on this computer.
+Nothing goes into your vault except the log rows of actions.
+
+Requirements: Claude Code installed and logged in on this computer (`claude` on your PATH, or
+`SECRETARY_CLAUDE=/path/to/claude`), and for voice a browser with speech recognition (Chrome, Edge,
+Safari). In other browsers you can still type.
+
 ## Development
 
 ```bash

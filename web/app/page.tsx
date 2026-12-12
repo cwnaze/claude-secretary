@@ -11,6 +11,7 @@ import { useApi } from '@/lib/useApi';
 import { type Placed, type TrackAction, readDay, hhmm } from '@/lib/day';
 import type { CalEvent } from '@/lib/types';
 import type { StudyData } from '@/lib/study';
+import { burst, pressed } from '@/lib/sky';
 import s from './page.module.css';
 
 // The selected day lives in ?date= so a reload or a bookmark keeps it.
@@ -69,6 +70,7 @@ export default function Home() {
       } catch { throw new Error('The time was not logged: the dashboard server stopped answering.'); }
       const body = await res.json().catch(() => null);
       setRefresh((n) => n + 1);
+      if (res.ok) burst(pressed(), action === 'finish' ? 'ok' : 'accent');
       if (!res.ok) throw new Error(body?.message || 'The time was not logged.');
     } catch (err) {
       setTrackError(err instanceof Error ? err.message : 'The time was not logged.');

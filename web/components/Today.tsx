@@ -139,11 +139,11 @@ export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
   const shown = rows.slice(0, waiting > 0 ? 4 : 5);
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
-      <h2 id="held-h" className="plabel"><span>held for you</span><b>{rows.length}</b></h2>
+      <h2 id="held-h" className="plabel"><span>held for you</span><b><Ticker value={rows.length} format={String} /></b></h2>
       {rows.length === 0 && !waiting ? (
         <p className={`empty ${s.gapTop}`}>Nothing held: no drafts, nothing due{data.date === today ? ' today' : ''}, nothing blocked.</p>
       ) : (
-        <ul className={`rows ${s.gapTop}`}>
+        <ul className={`rows ${s.gapTop}`} data-rows>
           {shown.map((r) => (
             <li key={r.key}>
               <span>
@@ -192,7 +192,7 @@ export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<St
       <h2 id="ledger-h" className="plabel"><span>ledger</span><Link href="/expenses">{monthName(data.spend.month)}</Link></h2>
       <p className={s.fig}><Ticker value={limit > 0 ? spentIn : total} format={whole} />{limit > 0 ? <em> of {whole(limit)}</em> : <em> so far</em>}</p>
       {limit > 0 && (
-        <div className={s.swatches} role="img" aria-label={`${money(spentIn, cur)} of ${money(limit, cur)} budget used${ratio > 1 ? ', over budget' : ''}`}>
+        <div className={s.swatches} data-strip role="img" aria-label={`${money(spentIn, cur)} of ${money(limit, cur)} budget used${ratio > 1 ? ', over budget' : ''}`}>
           {Array.from({ length: 10 }, (_, i) => <i key={i} data-on={i < Math.round(Math.min(ratio, 1) * 10) || undefined} data-over={ratio > 1 || undefined} />)}
         </div>
       )}
@@ -203,7 +203,7 @@ export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<St
         <div className={s.study}>
           <h2 className="plabel"><span>study</span><Link href="/study">{exam ? exam.course : 'courses'}</Link></h2>
           {exam ? (
-            <p className={s.bigFig}>{exam.days}<em> {exam.days === 1 ? 'day' : 'days'} to {exam.title.startsWith(exam.course) ? exam.title.slice(exam.course.length).trim() || exam.title : exam.title}</em></p>
+            <p className={s.bigFig}><Ticker value={exam.days} format={(n) => String(Math.round(n))} /><em> {exam.days === 1 ? 'day' : 'days'} to {exam.title.startsWith(exam.course) ? exam.title.slice(exam.course.length).trim() || exam.title : exam.title}</em></p>
           ) : <p className={`empty ${s.gapTop}`}>No exams in the next 30 days.</p>}
           {n && <p className="sub">{n.now ? 'Studying now' : `Next session ${relativeDay(n.start.slice(0, 10), study.today)} ${n.start.slice(11, 16)}`} · {n.title}</p>}
         </div>
@@ -240,7 +240,7 @@ export function InboxLine({ data, today }: { data: HomeData; today: string }) {
       </h2>
       <p className={s.line}>{parts.length ? `${parts.join(', ')}.` : 'nothing waiting.'}</p>
       {listed.length > 0 && (
-        <ul className={`rows ${s.gapTop}`}>
+        <ul className={`rows ${s.gapTop}`} data-rows>
           {listed.map((it, i) => (
             <li key={i}>
               <span><b>{it.subject || it.summary || 'Untitled'}</b><span className="sub">{[it.from, it.subject && it.summary].filter(Boolean).join(' · ')}</span></span>
@@ -419,7 +419,7 @@ export function PeoplePanel({ data }: { data: HomeData }) {
   return (
     <section className="panel" aria-labelledby="people-h">
       <h2 id="people-h" className="plabel"><span>people</span><Link href="/contacts">{people.length} this week</Link></h2>
-      <ul className={`rows ${s.gapTop}`}>
+      <ul className={`rows ${s.gapTop}`} data-rows>
         {people.slice(0, 4).map((p) => (
           <li key={p.key}>
             <span><a href={obsidian(data.vault, p.path)}><b>{p.name}</b></a><span className="sub">{p.line}</span></span>

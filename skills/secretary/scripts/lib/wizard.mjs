@@ -134,8 +134,23 @@ export function validateSettings(s) {
   errs.push(...validateStudySettings(s));
   errs.push(...validatePlaidSettings(s));
   errs.push(...validateDuetSettings(s));
+  errs.push(...validateVoiceSettings(s));
   return errs;
 }
+
+// Dashboard voice chat (#52): read by the page, never by a shell.
+export function validateVoiceSettings(s) {
+  const errs = [];
+  if (!['on', 'off'].includes(String(s.voice ?? 'off'))) errs.push('voice must be on or off');
+  const name = String(s.voice_name ?? '');
+  if (name.length > 100 || /[\u0000-\u001f\u007f]/.test(name)) errs.push('voice_name must be a voice name up to 100 characters (blank for the system voice)');
+  const r = Number(s.voice_rate ?? 1);
+  if (!Number.isFinite(r) || r < 0.8 || r > 1.4) errs.push('voice_rate must be a number from 0.8 to 1.4');
+  const h = s.voice_handsfree ?? false;
+  if (typeof h !== 'boolean' && !/^(true|false|yes|no)$/i.test(String(h))) errs.push('voice_handsfree must be true or false');
+  return errs;
+}
+
 
 export function validatePlaidSettings(s) {
   const errs = [];

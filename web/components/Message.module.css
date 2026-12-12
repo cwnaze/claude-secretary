@@ -4,11 +4,10 @@
 .body p + p { margin-top: 12px; }
 .body a { color: var(--accent); }
 
-.skeleton { display: grid; gap: var(--gap); }
-.skeleton :global(.panel) { min-height: 360px; animation: breathe 1.6s ease-in-out infinite alternate; }
-.skeleton i { display: block; height: 12px; margin-top: 22px; border-radius: 6px; background: var(--seam); width: 70%; }
-.skeleton i + i { width: 48%; }
-.skeleton i + i + i { width: 58%; }
+.skeleton { position: relative; display: grid; gap: var(--gap); }
+.skeleton :global(.panel) { min-height: 360px; animation: shell 400ms 140ms var(--ease) both; }
+.field { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+@keyframes shell { from { opacity: 0; } }
 
 @media (max-width: 760px) {
   .panel { padding: 24px 20px; }

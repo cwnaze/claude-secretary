@@ -7,7 +7,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadConfig, permission, ACTIONS, pointerPath, writePointer, checkGate, GateError } from './lib/config.mjs';
 import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
-import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides } from './lib/vault.mjs';
+import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
+const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
 import { readMain, writeMain, backup, collectEvents, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
@@ -321,6 +322,8 @@ async function main() {
 
     case 'note': {
       if (sub === 'new') {
+        // A new note named like the settings note is refused too, whatever folder it would land in.
+        if (fold(String(flags.title ?? '').trim().replace(/\.md$/i, '')) === fold(path.basename(cfg.settingsPath || 'Settings.md', '.md'))) refuseSettingsNote(cfg, cfg.settingsPath);
         let body = flags.body && flags.body !== true ? String(flags.body) : '';
         if (flags['body-file']) body = fs.readFileSync(String(flags['body-file']), 'utf8');
         if (flags.stdin) body = readStdin();
