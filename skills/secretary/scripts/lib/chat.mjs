@@ -549,6 +549,7 @@ export function createChatManager({
     const sess = getSession(b.session);
     if (sess.turn) throw new ChatError(409, 'busy', 'Still answering the last message.');
     if (sess.messages >= L.maxMessages) throw new ChatError(429, 'session_full', 'This conversation is long enough. Start a new session to keep going.');
+    if (b.confirm && (!sess.pending || sess.pending.id !== b.confirm.id)) throw new ChatError(409, 'no_proposal', 'There is no change waiting for an answer.');
     sess.messages += 1;
     touch(sess);
     emit({ type: 'session', session: sess.token });
@@ -556,7 +557,6 @@ export function createChatManager({
     let prompt;
     if (b.confirm) {
       const pend = sess.pending;
-      if (!pend || pend.id !== b.confirm.id) throw new ChatError(409, 'no_proposal', 'There is no change waiting for an answer.');
       sess.pending = null;
       if (b.confirm.answer === 'no') {
         try { logAction(cfg, { action: `calendar_${pend.proposal.action}`, target: pend.proposal.summary || pend.proposal.uid, summary: 'declined', status: 'cancelled', source: SOURCE }); } catch { /* best effort */ }
