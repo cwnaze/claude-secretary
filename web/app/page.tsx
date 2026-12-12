@@ -29,11 +29,11 @@ function useStudy(): Extract<StudyData, { enabled: true }> | null {
   return st.status === 'ready' && st.data.enabled ? st.data : null;
 }
 
-// One column below 1080px: the agenda then sits after the inbox line instead of under the dial.
+// One column below 1360px: the agenda then sits after the inbox line instead of under the dial.
 function useNarrow(): boolean {
   const [n, setN] = useState(false);
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 1080px)');
+    const mq = window.matchMedia('(max-width: 1359px)');
     const on = () => setN(mq.matches); on();
     mq.addEventListener('change', on);
     return () => mq.removeEventListener('change', on);

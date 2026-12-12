@@ -66,7 +66,7 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
 
   useEffect(() => {
     const el = wrap.current; if (!el) return;
-    const ro = new ResizeObserver(([e]) => setSize(Math.floor(Math.min(e.contentRect.width, 560))));
+    const ro = new ResizeObserver(([e]) => setSize(Math.floor(Math.min(e.contentRect.width, 720))));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);

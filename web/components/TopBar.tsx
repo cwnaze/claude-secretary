@@ -91,8 +91,15 @@ export function TopBar({ current, counts = {}, vault, now }: { current: string; 
   // On a phone the tabs scroll sideways: keep the current one in view.
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
-    const n = nav.current; const a = n?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (n && a && n.scrollWidth > n.clientWidth) n.scrollLeft += a.getBoundingClientRect().left - n.getBoundingClientRect().left - n.clientWidth / 2 + a.offsetWidth / 2;
+    const n = nav.current; if (!n) return;
+    const a = n.querySelector<HTMLElement>('[aria-current="page"]');
+    if (a && n.scrollWidth > n.clientWidth) n.scrollLeft += a.getBoundingClientRect().left - n.getBoundingClientRect().left - n.clientWidth / 2 + a.offsetWidth / 2;
+    // Fade the edge only while tabs are hidden past it.
+    const mark = () => { const more = n.scrollWidth - n.clientWidth - n.scrollLeft > 2; if (more) n.setAttribute('data-more', ''); else n.removeAttribute('data-more'); };
+    mark();
+    const ro = new ResizeObserver(mark); ro.observe(n);
+    n.addEventListener('scroll', mark, { passive: true });
+    return () => { ro.disconnect(); n.removeEventListener('scroll', mark); };
   }, [study, current]);
   return (
     <header className={s.bar}>

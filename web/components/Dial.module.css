@@ -1,5 +1,5 @@
 .wrap { display: grid; place-items: center; width: 100%; }
-.sky { position: relative; border-radius: 50%; aspect-ratio: 1; width: 100%; max-width: 560px; }
+.sky { position: relative; border-radius: 50%; aspect-ratio: 1; width: 100%; max-width: 720px; }
 .sky:focus-visible { outline-offset: 6px; border-radius: 50%; }
 .canvas { display: block; touch-action: manipulation; }
 .canvas[data-pointer] { cursor: pointer; }

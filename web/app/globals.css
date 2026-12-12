@@ -17,6 +17,7 @@
   --radius-sm: 12px;
   --gap: 20px;
   --gutter: 40px;
+  --frame: 1600px;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* Bronze, dark: the default before the theme script runs. */
@@ -144,7 +145,8 @@ html { scrollbar-color: var(--seam) transparent; }
   display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
   font: 400 11px/1.5 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted);
 }
-.plabel { flex-wrap: wrap; row-gap: 2px; }
+.plabel { flex-wrap: nowrap; }
+.plabel > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plabel > :first-child::before, .spark::before {
   content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; vertical-align: -1px;
   background: var(--headline); -webkit-mask: var(--sparkle) center / contain no-repeat; mask: var(--sparkle) center / contain no-repeat;
@@ -229,15 +231,20 @@ h2.plabel, h3.plabel { font-weight: 400; }
 .rows a:hover b, .rows a:hover { text-decoration: underline; }
 
 /* Page frame shared by every view. */
-.frame { max-width: 1600px; margin: 0 auto; padding: 24px var(--gutter) 112px; }
+.frame { max-width: var(--frame); margin: 0 auto; padding: 24px var(--gutter) 112px; }
 .page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px 20px; margin: 8px 4px 24px; }
 .page-head .meta { margin-left: auto; font: 400 11px/1.5 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
 .page-head .meta a { color: var(--headline); }
 
 @keyframes breathe { from { opacity: 0.45; } to { opacity: 1; } }
 
+/* Wide screens: the frame and the dial grow, but rows of text never stretch past a readable width. */
+@media (min-width: 1760px) { :root { --frame: 1840px; } }
+
 @media (max-width: 760px) {
   :root { --gutter: 16px; --gap: 14px; --radius: 20px; }
+  .plabel { flex-wrap: wrap; row-gap: 2px; }
+  .plabel > span { white-space: normal; }
   .panel { padding: 20px; }
 }
 

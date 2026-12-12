@@ -134,7 +134,7 @@ export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
     })),
   ];
   const waiting = data.followups.waiting_on_others;
-  const shown = rows.slice(0, waiting > 0 ? 3 : 4);
+  const shown = rows.slice(0, waiting > 0 ? 4 : 5);
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
       <h2 id="held-h" className="plabel"><span>held for you</span><b>{rows.length}</b></h2>
@@ -403,7 +403,7 @@ export function PeoplePanel({ data }: { data: HomeData }) {
   if (!people.length) return null;
   return (
     <section className="panel" aria-labelledby="people-h">
-      <h2 id="people-h" className="plabel"><span>people this week</span><Link href="/contacts">contacts</Link></h2>
+      <h2 id="people-h" className="plabel"><span>people</span><Link href="/contacts">{people.length} this week</Link></h2>
       <ul className={`rows ${s.gapTop}`}>
         {people.slice(0, 4).map((p) => (
           <li key={p.key}>
