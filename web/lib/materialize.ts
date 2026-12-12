@@ -14,7 +14,7 @@ const TAU = Math.PI * 2;
 
 // Elements that resolve as one piece (not descended into). Panels are outlines and are descended.
 const UNIT = 'h1,h2,h3,h4,h5,p,li,tr,dt,dd,label,button,a,input,select,textarea,summary,canvas,svg,img,.btn,.chip,.plabel,[data-meter]';
-const MAX_UNITS = 180;
+const MAX_UNITS = 400; // elements past the star budget still grow in from their centre, so nothing shows early
 
 type Unit = { el: Element; box: DOMRect; panel: boolean; pts: [number, number, Role, number][]; want: number };
 
@@ -108,6 +108,14 @@ function sample(el: Element, box: DOMRect, panel: boolean): Unit {
   return { el, box, panel, pts, want: pts.length };
 }
 
+const CLEAR = /^(transparent|rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0\s*\))$/;
+function boxy(el: Element) {
+  const cs = getComputedStyle(el);
+  const filled = !CLEAR.test(cs.backgroundColor) || cs.backgroundImage !== 'none';
+  const bordered = ['Top', 'Right', 'Bottom', 'Left'].some((k) => parseFloat((cs as any)[`border${k}Width`]) > 0 && !CLEAR.test((cs as any)[`border${k}Color`]));
+  return filled || bordered || cs.boxShadow !== 'none';
+}
+
 // Visible units inside a root, in document order: panels first, then their contents.
 function collect(root: Element): Unit[] {
   const units: Unit[] = [];
@@ -117,7 +125,9 @@ function collect(root: Element): Unit[] {
       if ((c as HTMLElement).dataset?.ghost !== undefined || c.matches('canvas[data-drift],canvas[data-sky],.visually-hidden')) continue;
       const box = c.getBoundingClientRect();
       if (!inView(box)) continue;
-      if (c.matches('.panel')) { units.push(sample(c, box, true)); walk(c); continue; }
+      // Containers are built too: a panel, or any box with its own fill, border or shadow, is made by
+      // stars along its outline (and its contents walked), so no container shows before its stars.
+      if (c.matches('.panel') || boxy(c)) { units.push(sample(c, box, true)); walk(c); continue; }
       const text = Array.from(c.childNodes).some((n) => n.nodeType === 3 && n.nodeValue?.trim());
       if (c.matches(UNIT) || text) { units.push(sample(c, box, false)); continue; }
       walk(c);
