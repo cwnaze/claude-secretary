@@ -1,6 +1,9 @@
 /* Today: the dial and its agenda on the left; what needs you, the inbox and the briefing on the right. */
-.main { display: grid; grid-template-columns: minmax(0, 620px) minmax(0, 1fr); gap: var(--gap); align-items: start; }
-.left, .right { display: grid; gap: var(--gap); align-content: start; min-width: 0; }
+.main { display: grid; grid-template-columns: minmax(0, 620px) minmax(0, 1fr); gap: var(--gap); align-items: stretch; }
+.left, .right { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+/* Both columns end level for any data: the last panel in each takes the remaining height
+   (its rows stay at the top, on the panel tint). */
+.left > :last-child, .right > :last-child { flex: 1 1 auto; }
 
 .dial { display: flex; flex-direction: column; gap: 12px; min-height: 784px; }
 .dial > :global(.plabel) { flex: none; }
@@ -9,28 +12,39 @@
 .dayTitle { font: 900 clamp(38px, 3.8vw, 54px)/0.95 var(--sans); letter-spacing: -0.03em; color: var(--headline); }
 .dayTitle em { display: block; font: 400 italic 0.97em/1 var(--serif); letter-spacing: 0; color: var(--body); }
 
-.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); align-items: start; }
+/* Pairs end level whatever the data: the shorter panel stretches, its rows stay at the top. */
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); align-items: stretch; }
 .pair > :only-child { grid-column: 1 / -1; }
 .notes { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-/* Pairs end level whatever the data: the shorter panel stretches, its rows stay at the top. */
-.pair { align-items: stretch; }
 
 @media (min-width: 1760px) {
   .main { grid-template-columns: minmax(0, 760px) minmax(0, 1fr); }
   .dial { min-height: 900px; }
 }
-/* Below 1360px the right column gets too narrow for its paired panels (~320px each), so the page
-   goes to one column. The dial panel then sets the dial beside the day title instead of above it. */
+
+/* Below 1360px the right column gets too narrow for its paired panels (~320px each). From 1000px
+   the dial (about 450px) shares the first row with Now and the inbox line, so Finish stays above
+   the fold; the pairs, agenda and notes then run full width. */
 @media (max-width: 1359px) {
   .main { grid-template-columns: minmax(0, 1fr); }
+  .left > :last-child, .right > :last-child { flex: none; }
+}
+@media (min-width: 1000px) and (max-width: 1359px) {
+  .main { grid-template-columns: minmax(0, 500px) minmax(0, 1fr); }
+  .left, .right { display: contents; }
+  .dial { grid-column: 1; grid-row: 1 / span 2; min-height: 0; }
+  .right > * { grid-column: 2; }
+  .right > :nth-child(n + 3) { grid-column: 1 / -1; }
+}
+/* 700–999px: one column, the dial beside the day title. */
+@media (min-width: 700px) and (max-width: 999px) {
   .dial { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, auto); grid-template-rows: auto 1fr; column-gap: 24px; }
   .dial > :global(.plabel) { grid-column: 1 / -1; }
   .dial > div:nth-child(2) { grid-row: 2; grid-column: 1; }
   .dialFoot { grid-row: 2; grid-column: 2; flex-direction: column; align-items: flex-start; justify-content: flex-end; }
 }
-@media (max-width: 700px) {
-  .dial { display: flex; flex-direction: column; }
-  .dialFoot { flex-direction: row; align-items: flex-end; justify-content: space-between; }
+@media (max-width: 699px) {
+  .dial { min-height: 0; }
 }
 @media (max-width: 640px) {
   .pair, .notes { grid-template-columns: minmax(0, 1fr); }

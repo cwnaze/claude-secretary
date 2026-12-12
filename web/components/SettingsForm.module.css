@@ -112,6 +112,14 @@
 .errs { margin-top: 4px; padding-left: 18px; list-style: disc; font-weight: 500; }
 .actions { display: flex; gap: 10px; flex: none; }
 
+/* Narrow: each choice is its own chip, so a long set never wraps inside one pill. */
+@media (max-width: 899px) {
+  .segment { border: 0; padding: 0; gap: 6px; background: none; }
+  .seg span { border: 1px solid var(--line); }
+  .seg input:checked + span { border-color: var(--headline); }
+  .seg[data-level='auto'] input:checked + span { border-color: var(--alert); }
+}
+
 @media (max-width: 760px) {
   .section { padding: 20px 20px 4px; }
   .row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
