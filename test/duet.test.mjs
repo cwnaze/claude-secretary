@@ -1,0 +1,215 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
+import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
+import { duetRoutines, triageTimes, bankTimes, describeDays, standingRule, validateDuetSettings, allLogRows } from '../skills/secretary/scripts/lib/duet.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
+
+function sandbox() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-duet-'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'),
+    XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', CLAUDE_CONFIG_DIR: path.join(home, '.claude') };
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [SEC, ...args], { env, encoding: 'utf8' });
+    let json = null; try { json = JSON.parse(r.stdout); } catch { /* not json */ }
+    return { code: r.status, out: r.stdout, err: r.stderr, json };
+  };
+  const init = (...sets) => {
+    const r = run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'timezone=UTC', ...sets.flatMap((s) => ['--set', s]));
+    assert.equal(r.code, 0, r.err);
+  };
+  const linkBank = () => fs.writeFileSync(path.join(home, '.claude-secretary.plaid.json'),
+    JSON.stringify({ items: [{ institution: 'First Platypus Bank', item_id: 'item-1', env: 'sandbox', last_sync: '2026-12-11T08:00:00Z' }] }));
+  const installPlugin = (enabled = true) => {
+    fs.mkdirSync(path.join(home, '.claude', 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+      JSON.stringify({ version: 2, plugins: { 'secretary@cwnaze': [{ scope: 'user', version: '1.0.0' }] } }));
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'secretary@cwnaze': enabled } }));
+  };
+  return { home, run, init, linkBank, installPlugin };
+}
+
+test('duet settings: defaults, validation and wizard --set coercion', () => {
+  const d = defaultSettings();
+  assert.equal(d.duet, 'off');
+  assert.equal(d.duet_session_name, 'Secretary');
+  assert.equal(d.duet_triage_every_hours, 3);
+  assert.deepEqual(validateSettings(d), []);
+  assert.deepEqual(validateDuetSettings({ ...d, duet: 'on', duet_session_name: 'My Secretary 2', duet_triage_every_hours: 0 }), []);
+  for (const bad of [{ duet: 'maybe' }, { duet_session_name: 'Sec"; rm -rf ~' }, { duet_session_name: '$(x)' }, { duet_session_name: 'x'.repeat(61) },
+    { duet_triage_every_hours: -1 }, { duet_triage_every_hours: 13 }, { duet_triage_every_hours: 1.5 }, { duet_triage_every_hours: 'often' }]) {
+    assert.ok(validateSettings({ ...d, ...bad }).some((e) => /duet/.test(e)), JSON.stringify(bad));
+  }
+  const { run, init } = sandbox();
+  init('duet=on', 'duet_triage_every_hours=2', 'duet_session_name=Office');
+  const s = run('config').json.settings;
+  assert.equal(s.duet, 'on');
+  assert.equal(s.duet_triage_every_hours, 2);
+  assert.equal(s.duet_session_name, 'Office');
+  const bad = run('init', '--non-interactive', '--set', 'duet_session_name=a`b`');
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /duet_session_name/);
+});
+
+test('duet routines: only enabled features, times and days from settings', () => {
+  const base = { ...defaultSettings(), duet: 'on', work_start: '09:00', work_end: '17:00', hard_stop: '21:30' };
+  // Defaults: one connector inbox, briefs at 07:30 and 18:00 on weekdays, triage every 3 h.
+  let r = duetRoutines(base);
+  assert.deepEqual(r.map((x) => x.id), ['morning', 'evening', 'triage']);
+  assert.deepEqual(r[0].times, ['07:30']);
+  assert.equal(r[0].message, '/secretary:briefing morning duet');
+  assert.equal(r[1].message, '/secretary:briefing evening duet');
+  assert.deepEqual(r[2].times, ['09:00', '12:00', '15:00']);
+  assert.equal(r[2].message, '/secretary:inbox triage duet');
+  assert.match(r[0].duet_text, /^Every weekday at 07:30, send my Claude Code session "Secretary" this exact message.*: \/secretary:briefing morning duet$/);
+
+  // No inbox: no triage routine, and the briefs don't claim to triage.
+  r = duetRoutines({ ...base, email_backend: 'none' });
+  assert.deepEqual(r.map((x) => x.id), ['morning', 'evening']);
+  assert.doesNotMatch(r[0].does, /triage/);
+
+  // Triage only with the briefs (0), evening off, custom days and time.
+  r = duetRoutines({ ...base, duet_triage_every_hours: 0, briefing_evening: '', briefing_morning: '06:45', briefing_days: ['sat', 'Mon', 'wed'] });
+  assert.deepEqual(r.map((x) => x.id), ['morning']);
+  assert.deepEqual(r[0].days, ['mon', 'wed', 'sat']);
+  assert.match(r[0].duet_text, /^Every Mon, Wed and Sat at 06:45/);
+
+  // Bank sync only when a bank is linked; study only for students with a scan time.
+  r = duetRoutines({ ...base, study_support: 'on', study_scan_time: '05:15' }, { plaidLinked: 2 });
+  assert.deepEqual(r.map((x) => x.id), ['morning', 'evening', 'triage', 'bank', 'study']);
+  const bank = r.find((x) => x.id === 'bank');
+  assert.equal(bank.message, '/secretary:expenses sync duet');
+  assert.deepEqual(bank.times, ['09:00', '13:00', '17:00', '21:00']);
+  assert.equal(bank.days.length, 7);
+  const study = r.find((x) => x.id === 'study');
+  assert.deepEqual(study.times, ['05:15']);
+  assert.equal(study.message, '/secretary:study scan duet');
+  assert.match(study.duet_text, /^Every day at 05:15/);
+  assert.equal(duetRoutines({ ...base, study_support: 'on', study_scan_time: '' }).some((x) => x.id === 'study'), false);
+
+  // Session name flows into every routine and the standing rule.
+  const named = { ...base, duet_session_name: 'Desk' };
+  assert.ok(duetRoutines(named).every((x) => x.duet_text.includes('session "Desk"')));
+  assert.equal(standingRule(named), 'You may message my Claude Code session "Desk" without asking; it only drafts and never sends without my approval.');
+});
+
+test('duet triage and bank times', () => {
+  const s = { ...defaultSettings(), work_start: '08:00', work_end: '18:00', briefing_morning: '08:30', briefing_evening: '18:00', duet_triage_every_hours: 2 };
+  // 08:00 is within an hour of the 08:30 brief and 18:00 is the evening brief.
+  assert.deepEqual(triageTimes(s), ['10:00', '12:00', '14:00', '16:00']);
+  assert.deepEqual(triageTimes({ ...s, duet_triage_every_hours: 0 }), []);
+  assert.deepEqual(triageTimes({ ...s, briefing_morning: '', briefing_evening: '', duet_triage_every_hours: 5 }), ['08:00', '13:00', '18:00']);
+  assert.deepEqual(bankTimes({ ...s, hard_stop: '16:00' }), ['08:00', '12:00', '16:00']);
+  assert.equal(describeDays(['sun', 'sat']), 'every weekend day');
+  assert.equal(describeDays(['tue']), 'every Tue');
+});
+
+test('CLI duet setup: checks, Remote Control steps, standing rule, routines per feature', () => {
+  const sb = sandbox();
+  // Before setup: a clear problem, exit 0, no crash.
+  const pre = sb.run('duet', 'setup');
+  assert.equal(pre.code, 0, pre.err);
+  assert.equal(pre.json.ready, false);
+  assert.match(pre.json.problems[0], /not set up/);
+
+  sb.init();
+  let r = sb.run('duet', 'setup').json;
+  assert.equal(r.duet, 'off');
+  assert.equal(r.ready, false);
+  assert.ok(r.problems.some((p) => /duet is off/.test(p)));
+  assert.ok(r.problems.some((p) => /plugin is not installed/.test(p)));
+  assert.equal(r.plugin.installed, false);
+
+  sb.init('duet=on', 'duet_session_name=Front Desk', 'briefing_morning=07:00', 'briefing_evening=off', 'duet_triage_every_hours=4', 'work_start=09:00', 'work_end=17:00');
+  sb.installPlugin();
+  r = sb.run('duet', 'setup').json;
+  assert.equal(r.ready, true, JSON.stringify(r.problems));
+  assert.deepEqual(r.plugin, { installed: true, id: 'secretary@cwnaze', scope: 'user', version: '1.0.0', enabled: true });
+  assert.equal(r.session_name, 'Front Desk');
+  assert.equal(r.remote_control.command, 'claude remote-control --name "Front Desk"');
+  assert.equal(r.remote_control.dir, path.join(sb.home, 'V'));
+  assert.ok(r.remote_control.start.startsWith(`cd '${path.join(sb.home, 'V')}' && claude remote-control`));
+  assert.match(r.remote_control.resume, /claude remote-control --continue$/);
+  assert.match(r.standing_rule, /session "Front Desk" without asking; it only drafts and never sends/);
+  assert.deepEqual(r.routines.map((x) => [x.id, x.times]), [['morning', ['07:00']], ['triage', ['09:00', '13:00', '17:00']]]);
+  assert.equal(r.features.bank_sync, 'off (no bank linked)');
+  assert.equal(r.features.study_support, 'off');
+  assert.ok(r.session_tools.includes('Bash(sec *)'));
+  assert.ok(r.text.includes('claude remote-control --name "Front Desk"'));
+  assert.ok(r.text.includes('/secretary:briefing morning duet'));
+  assert.ok(!r.text.includes('/secretary:briefing evening duet'));
+
+  // Bank linked + student: bank and study routines appear, in the text too.
+  sb.linkBank();
+  sb.init('study_support=on', 'study_scan_time=06:15');
+  r = sb.run('duet', 'setup').json;
+  assert.deepEqual(r.routines.map((x) => x.id), ['morning', 'triage', 'bank', 'study']);
+  assert.equal(r.features.bank_sync.linked, 1);
+  assert.deepEqual(r.routines.find((x) => x.id === 'study').times, ['06:15']);
+  const txt = sb.run('duet', 'setup', '--text');
+  assert.equal(txt.code, 0);
+  assert.equal(txt.json, null); // plain text, not JSON
+  assert.match(txt.out, /\/secretary:expenses sync duet/);
+  assert.match(txt.out, /\/secretary:study scan duet/);
+  assert.match(txt.out, /Every day at 06:15/);
+  assert.match(txt.out, /read-only access to your Secretary folder/);
+
+  // A disabled plugin is reported.
+  sb.installPlugin(false);
+  r = sb.run('duet', 'setup').json;
+  assert.ok(r.problems.some((p) => /disabled/.test(p)));
+});
+
+test('CLI duet status and duet-mode logging', () => {
+  const sb = sandbox();
+  sb.init('duet=on');
+  let st = sb.run('duet', 'status').json;
+  assert.equal(st.duet, 'on');
+  assert.deepEqual(st.routines.map((x) => x.id), ['morning', 'evening', 'triage']);
+  assert.ok(st.routines.every((x) => x.last_run === null));
+  assert.deepEqual(st.recent_runs, []);
+
+  assert.equal(sb.run('duet', 'log', 'morning', '--summary', 'Brief written | 2 urgent').code, 0);
+  assert.equal(sb.run('duet', 'log', 'triage', '--summary', '14 threads, 1 draft').code, 0);
+  assert.equal(sb.run('duet', 'log', 'bank', '--status', 'failed: ITEM_LOGIN_REQUIRED').code, 0);
+  assert.equal(sb.run('log', '--action', 'send_email', '--target', 'a@b.co').code, 0); // not a Duet run
+  const bad = sb.run('duet', 'log', 'sendall');
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /Usage: duet log/);
+
+  st = sb.run('duet', 'status').json;
+  assert.deepEqual(st.recent_runs.map((x) => [x.job, x.status]), [['bank', 'failed: ITEM_LOGIN_REQUIRED'], ['triage', 'done'], ['morning', 'done']]);
+  assert.equal(st.recent_runs[2].summary, 'Brief written | 2 urgent');
+  assert.ok(st.routines.find((x) => x.id === 'morning').last_run);
+  assert.equal(st.routines.find((x) => x.id === 'evening').last_run, null);
+  const log = fs.readFileSync(path.join(sb.home, 'V', 'Secretary', 'Log.md'), 'utf8');
+  assert.match(log, /\| duet_run \| morning \| Brief written \\\| 2 urgent \| done \|/);
+  const rows = allLogRows({ rootDir: path.join(sb.home, 'V', 'Secretary') });
+  assert.equal(rows.length, 4);
+
+  // Off: status says how to turn it on.
+  sb.init('duet=off');
+  st = sb.run('duet', 'status').json;
+  assert.equal(st.duet, 'off');
+  assert.match(st.note, /duet=on/);
+});
+
+test('skills: duet mode in the core, briefing, inbox, expenses and study skills', () => {
+  const skill = (n) => fs.readFileSync(path.join(here, '..', 'skills', n, 'SKILL.md'), 'utf8');
+  assert.match(skill('secretary'), /## Duet mode/);
+  assert.match(skill('secretary'), /Never pass `--confirmed`/);
+  for (const [n, job] of [['briefing', 'morning'], ['inbox', 'triage'], ['expenses', 'bank'], ['study', 'study']]) {
+    assert.match(skill(n), new RegExp(`sec duet log ${job === 'morning' ? '<kind>' : job}`), n);
+  }
+  assert.match(skill('setup'), /Do you use Claude Duet\?/);
+  const help = spawnSync(process.execPath, [SEC, 'help'], { encoding: 'utf8' }).stdout;
+  assert.match(help, /duet setup/);
+  assert.match(help, /Legacy local scheduler/);
+});

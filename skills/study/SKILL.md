@@ -13,11 +13,18 @@ command (on PATH while the plugin is enabled; if it isn't found, run
 `node "${CLAUDE_SKILL_DIR}/../secretary/scripts/sec.mjs"` instead).
 
 **Scheduled mode.** When invoked as `/secretary:study scan scheduled` (the
-daily job from `sec schedule install`, at `study_scan_time`), nobody is there
+daily job from the legacy `sec schedule install`, at `study_scan_time`), nobody is there
 to answer: run `sec study scan`, then record one line with
 `sec log --action study_scan --summary "<n new, n moved, n due for a plan, n missed>"`
 and stop. Never book, reschedule, change settings or ask questions in this
 mode; the next briefing reports what the scan found.
+
+**Duet mode.** `/secretary:study scan duet` comes from Claude Duet at
+`study_scan_time`. Same as scheduled mode, following the core skill's **Duet
+mode**: `sec study scan`, then `sec duet log study --summary "<n new, n moved,
+n due for a plan, n missed>"` (not `sec log`), and reply in at most 5 plain
+lines: new or moved exams, exams due for a plan, units still unknown. Never
+book or reschedule from a Duet run; the user does that in a normal session.
 
 Start with `sec config`. If `study_support` is not `on`, every `sec study`
 command exits 1: ask whether the user is a student and offer to turn it on
