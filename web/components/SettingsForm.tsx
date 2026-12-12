@@ -267,7 +267,7 @@ export function SettingsForm() {
     return (<><TopBar current="/settings" /><Message title="Secretary isn't set up yet"><p>Run <code>/secretary:setup</code> in Claude Code, or <code>npx claude-secretary init</code> in a terminal, then reload this page.</p></Message></>);
   }
   if (load.status === 'offline') {
-    return (<><TopBar current="/settings" /><Message title="Can't reach your vault" label="offline"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>);
+    return (<><TopBar current="/settings" /><Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>);
   }
   if (!view) {
     return (<><TopBar current="/settings" /><Loading label="Loading your settings" columns="1fr" /></>);

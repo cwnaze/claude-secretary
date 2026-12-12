@@ -1,5 +1,5 @@
 .panel { max-width: 860px; padding: 32px 36px 36px; }
-.h { margin-top: 28px; max-width: 16ch; }
+.h { max-width: 16ch; }
 .body { margin-top: 20px; max-width: 62ch; font-size: 16px; line-height: 1.6; color: var(--body); }
 .body p + p { margin-top: 12px; }
 .body a { color: var(--accent); }

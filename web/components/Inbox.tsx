@@ -59,7 +59,7 @@ export function Inbox() {
     return (
       <>
         <TopBar current="/inbox" />
-        <Message title="Can't reach your vault" label="offline">
+        <Message title="Can't reach your vault">
           <p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p>
         </Message>
       </>
@@ -88,7 +88,7 @@ export function Inbox() {
     return (
       <>
         <TopBar current="/inbox" counts={counts} vault={`${vault} / ${data.root}`} />
-        <Message title="Nothing from your inbox yet" label="inbox">
+        <Message title="Nothing from your inbox yet">
           <p>This page fills in when Claude goes through your mail. Ask it to &ldquo;go through my inbox&rdquo; and the triage, drafted replies and the threads you&rsquo;re waiting on will show up here.</p>
           <p>{send.line}</p>
           <p><a href="/">Back to today&rsquo;s briefing</a></p>

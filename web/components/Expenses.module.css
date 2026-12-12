@@ -100,6 +100,19 @@ p.sub { margin-top: 8px; }
 
 @media (max-width: 760px) {
   .opt { display: none; }
-  .who .sub { display: block; white-space: normal; }
+  /* Phones: each expense as a two-line row; the day headings stay. */
+  .table, .table tbody, .table tr, .table td, .table th { display: block; }
+  .table .opt { display: none !important; }
+  .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table tr:not(.dayRow) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; padding: 11px 0; border-top: 1px solid var(--seam); }
+  .table tr:not(.dayRow) td { padding: 0; border: 0; }
+  .table tr:not(.dayRow) td.who { grid-column: 1; grid-row: 1; }
+  .table tr:not(.dayRow) td.amt { grid-column: 2; grid-row: 1; text-align: right; }
+  .table tr:not(.dayRow) td:nth-child(4) { grid-column: 1 / -1; grid-row: 2; }
+  .table tr:not(.dayRow) td:nth-child(4):empty { display: none; }
+  .table tr:not(.dayRow) td:nth-child(4) .pill { margin-top: 6px; }
+  .dayRow { display: flex !important; justify-content: space-between; align-items: baseline; }
+  .dayRow th, .dayRow td { padding: 20px 0 4px !important; }
+  .who .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .switcher { margin-left: 0; }
 }

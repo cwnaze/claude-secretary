@@ -10,8 +10,6 @@
 .now[data-live] .nowH em { color: var(--accent); }
 .nowSub { margin-top: 12px; color: var(--muted); max-width: 70ch; }
 
-.held { display: flex; flex-direction: column; }
-.held .more { margin-top: auto; padding-top: 14px; }
 
 /* Ledger: a figure, a ten-step budget strip, then the few lines that matter. */
 .fig { margin-top: 16px; font: 900 clamp(40px, 3.6vw, 56px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); overflow-wrap: anywhere; }
@@ -24,7 +22,7 @@
 .lines { margin-top: 14px; font-size: 13.5px; color: var(--muted); }
 .lines li + li { margin-top: 4px; }
 .ledger { display: flex; flex-direction: column; }
-.study { margin-top: auto; padding-top: 20px; border-top: 1px solid var(--seam); }
+.study { margin-top: 4px; padding-top: 20px; border-top: 1px solid var(--seam); }
 .lines { margin-bottom: 22px; }
 /* The one oversized editorial numeral: days to the next exam. */
 .bigFig { margin-top: 6px; font: 900 clamp(88px, 8vw, 132px)/0.82 var(--sans); letter-spacing: -0.04em; color: var(--headline); }

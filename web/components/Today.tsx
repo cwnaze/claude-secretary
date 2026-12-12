@@ -282,7 +282,7 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
           </button>
           {state === 'now' && !t?.action && <span className="tag" data-tone="accent">now</span>}
           {t?.action && (
-            <button type="button" className="btn" data-small data-press data-primary={t.action === 'finish' || undefined}
+            <button type="button" className="btn" data-small
               disabled={pending === p.key} aria-busy={pending === p.key || undefined}
               aria-label={`${t.action === 'start' ? 'Start' : 'Finish'} ${e.summary || 'Untitled'}`} onClick={() => onTrack(p, t.action!)}>
               {t.action === 'start' ? 'Start' : 'Finish'}

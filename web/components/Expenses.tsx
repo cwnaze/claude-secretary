@@ -64,7 +64,7 @@ export function Expenses() {
     return (
       <>
         <TopBar current="/expenses" />
-        <Message title="Can't reach your vault" label="offline">
+        <Message title="Can't reach your vault">
           <p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p>
         </Message>
       </>
@@ -92,7 +92,7 @@ export function Expenses() {
     return (
       <>
         <TopBar current="/expenses" counts={counts} vault={vault} />
-        <Message title="No expenses yet" label="expenses">
+        <Message title="No expenses yet">
           <p>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is {example} a month&rdquo;) and they&rsquo;ll show up here.</p>
           <p><a href="/">Back to today&rsquo;s briefing</a></p>
         </Message>
@@ -231,7 +231,7 @@ export function Expenses() {
                       <tr key={e.path}>
                         <td className={s.who}>
                           <a href={obsidian(d.vault, e.path)}><b>{e.vendor}</b></a>
-                          <span className={s.sub}>{[cap(e.category), e.payment, e.receipt ? 'Receipt attached' : null].filter(Boolean).join(' · ')}</span>
+                          <span className={s.sub}>{[cap(e.category), e.payment, e.date && shortDate(e.date), e.receipt ? 'receipt' : null].filter(Boolean).join(' · ')}</span>
                         </td>
                         <td className={s.opt}>{cap(e.category)}</td>
                         <td className={s.opt}>{e.payment || '—'}{e.receipt ? <span className={s.sub}>Receipt attached</span> : null}</td>

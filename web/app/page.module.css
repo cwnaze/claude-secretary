@@ -2,14 +2,16 @@
 .main { display: grid; grid-template-columns: minmax(0, 620px) minmax(0, 1fr); gap: var(--gap); align-items: start; }
 .left, .right { display: grid; gap: var(--gap); align-content: start; min-width: 0; }
 
-.dial { display: flex; flex-direction: column; gap: 12px; min-height: 760px; }
+.dial { display: flex; flex-direction: column; gap: 12px; min-height: 784px; }
 .dial > :global(.plabel) { flex: none; }
 .dial > div:nth-child(2) { flex: 1 1 auto; display: grid; place-items: center; }
 .dialFoot { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .dayTitle { font: 900 clamp(38px, 3.8vw, 54px)/0.95 var(--sans); letter-spacing: -0.03em; color: var(--headline); }
 .dayTitle em { display: block; font: 400 italic 0.97em/1 var(--serif); letter-spacing: 0; color: var(--body); }
 
-.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); align-items: stretch; }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); align-items: start; }
+.pair > :only-child { grid-column: 1 / -1; }
+.notes { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 
 @media (max-width: 1280px) {
   .main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -20,5 +22,5 @@
   .main { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
-  .pair { grid-template-columns: minmax(0, 1fr); }
+  .pair, .notes { grid-template-columns: minmax(0, 1fr); }
 }

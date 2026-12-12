@@ -10,11 +10,10 @@ export function Headline({ text, className }: { text: string; className?: string
 }
 
 // A full-page state: setup needed, server down, nothing recorded yet.
-export function Message({ title, label = 'secretary', children }: { title: string; label?: string; children: React.ReactNode }) {
+export function Message({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <main className="frame">
       <section className={`panel ${s.panel}`}>
-        <p className="plabel"><span>{label}</span></p>
         <Headline text={title} className={`display ${s.h}`} />
         <div className={s.body}>{children}</div>
       </section>

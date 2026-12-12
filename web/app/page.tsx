@@ -89,7 +89,7 @@ export default function Home() {
     return (<><TopBar current="/" /><Message title="Secretary isn't set up yet"><p>Run <code>/secretary:setup</code> in Claude Code, or <code>npx claude-secretary init</code> in a terminal, then reload this page.</p></Message></>);
   }
   if (state.status === 'offline') {
-    return (<><TopBar current="/" /><Message title="Can't reach your vault" label="offline"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>);
+    return (<><TopBar current="/" /><Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>);
   }
   if (!data || !day) return (<><TopBar current="/" /><Loading label="Loading your day" columns="minmax(0, 620px) minmax(0, 1fr)" /></>);
 
@@ -118,7 +118,6 @@ export default function Home() {
             </div>
           </section>
           {!narrow && agenda}
-          {!narrow && <PeoplePanel data={data} />}
         </div>
 
         <div className={s.right}>
@@ -129,8 +128,10 @@ export default function Home() {
             <LedgerPanel data={data} study={study} />
           </div>
           {narrow && agenda}
-          <BriefingPanel data={data} today={today} />
-          {narrow && <PeoplePanel data={data} />}
+          <div className={`${s.pair} ${s.notes}`}>
+            <BriefingPanel data={data} today={today} />
+            <PeoplePanel data={data} />
+          </div>
         </div>
       </main>
       <EventDetails event={open} vault={data.vault} today={today} onClose={() => setOpen(null)} />

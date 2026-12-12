@@ -88,7 +88,7 @@ export function Contacts() {
     return (
       <>
         <TopBar current="/contacts" />
-        <Message title="Can't reach your vault" label="offline">
+        <Message title="Can't reach your vault">
           <p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p>
         </Message>
       </>
@@ -111,7 +111,7 @@ export function Contacts() {
     return (
       <>
         <TopBar current="/contacts" counts={counts} vault={vault} />
-        <Message title="No contacts yet" label="contacts">
+        <Message title="No contacts yet">
           <p>Contacts are person notes in your vault. Tell Claude about someone (&ldquo;remember that Jane Doe runs ops at Acme, birthday May 4&rdquo;) and they&rsquo;ll show up here.</p>
           <p><a href="/">Back to today&rsquo;s briefing</a></p>
         </Message>

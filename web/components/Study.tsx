@@ -251,14 +251,14 @@ export function Study() {
     return <>{bar}<Message title="Secretary isn't set up yet"><p>Run <code>/secretary:setup</code> in Claude Code, or <code>npx claude-secretary init</code> in a terminal, then reload this page.</p></Message></>;
   }
   if (state.status === 'offline') {
-    return <>{bar}<Message title="Can't reach your vault" label="offline"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>;
+    return <>{bar}<Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>;
   }
   if (state.status === 'loading') return <>{bar}<Loading label="Loading your studies" columns="7fr 5fr" /></>;
   const d = state.data;
   if (!d.enabled) {
     return (
       <>{bar}
-        <Message title="Study support is off" label="study">
+        <Message title="Study support is off">
           <p>For students: exams and assignments from your calendar and school feeds, study plans booked before each exam, and this page. Turn it on with <code>/secretary:setup</code> (&ldquo;Are you a student?&rdquo;), or <code>sec init --non-interactive --set study_support=on</code>.</p>
           <p><a href="/">Back to today&rsquo;s briefing</a></p>
         </Message>
