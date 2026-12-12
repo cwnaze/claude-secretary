@@ -6,13 +6,14 @@ import { Loading, Message } from './Message';
 import { FeaturesPanel, InboxKey, ScheduleRow } from './Features';
 import { BankPanel } from './Bank';
 import { DuetNote, DuetSetup } from './Duet';
+import { VoicePicker } from './VoicePicker';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
 import s from './SettingsForm.module.css';
 
 type Option = { value: string; label: string; hint?: string; swatch?: readonly [string, string] };
 type Field =
-  | { key: string; label: string; hint?: string; kind: 'text' | 'time' | 'tz' | 'list' | 'days' | 'bool'; placeholder?: string; clearable?: boolean }
+  | { key: string; label: string; hint?: string; kind: 'text' | 'time' | 'tz' | 'list' | 'days' | 'bool' | 'voice' | 'rate'; placeholder?: string; clearable?: boolean }
   | { key: string; label: string; hint?: string; kind: 'number'; unit: string }
   | { key: string; label: string; hint?: string; kind: 'choice'; options: Option[] };
 
@@ -131,7 +132,19 @@ const LOOK: Field[] = [
   { key: 'ui_mode', label: 'Light or dark', kind: 'choice', options: MODES.map((m) => ({ value: m.id, label: m.id === 'system' ? 'System' : m.label, hint: m.id === 'system' ? 'Follows your computer’s light or dark setting.' : undefined })) },
 ];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, DUET, ...DUET_MORE, ...TIME, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const VOICE: Field = {
+  key: 'voice', label: 'Talk to your secretary', kind: 'choice', options: [
+    { value: 'off', label: 'Off', hint: 'The chat button still works by typing.' },
+    { value: 'on', label: 'On', hint: 'Talk and hear replies in the chat. Your browser turns speech into text: Chrome sends audio to Google, Safari to Apple. Nothing is recorded.' },
+  ],
+};
+const VOICE_MORE: Field[] = [
+  { key: 'voice_name', label: 'Voice', hint: 'The voices this browser has. Other browsers use their default.', kind: 'voice' },
+  { key: 'voice_rate', label: 'Speaking speed', kind: 'rate' },
+  { key: 'voice_handsfree', label: 'Hands-free', hint: 'Keeps listening after each reply, so you can just keep talking.', kind: 'bool' },
+];
+
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, DUET, ...DUET_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 LABEL.calendar_feeds = 'Other calendars';
 LABEL.email_inboxes = 'Email inboxes';
@@ -372,6 +385,11 @@ export function SettingsForm() {
             <DuetSetup on={String(view.values.duet) === 'on'} version={view.version} />
           </Section>
 
+          <Section id="voice" title="Voice" aside="Talk with the secretary from the chat button">
+            {rows([VOICE])}
+            {String(draft.voice) === 'on' && rows(VOICE_MORE)}
+          </Section>
+
           <Section id="time" title="Time tracking" aside="Used to size new blocks">
             {rows(TIME)}
             <div className={s.row}>
@@ -604,6 +622,20 @@ function Row({ f, value, text, errors, changed, onValue, onText }: {
         </>
       );
       break;
+    case 'voice':
+      control = <VoicePicker id={id} className={s.input} describedBy={hintId} value={String(value ?? '')} onChange={(v) => onValue(f.key, v)} />;
+      break;
+    case 'rate': {
+      const r = Number(value) || 1;
+      control = (
+        <div className={s.inline}>
+          <input id={id} type="range" min={0.8} max={1.4} step={0.05} value={r} aria-describedby={hintId} aria-valuetext={`${r.toFixed(2)} times`}
+            onChange={(e) => onValue(f.key, Number(e.target.value))} style={{ accentColor: 'var(--accent)', flex: '1 1 auto' }} />
+          <output htmlFor={id} className={s.sub}>{r.toFixed(2)}×</output>
+        </div>
+      );
+      break;
+    }
     default:
       control = <input id={id} className={s.input} type="text" spellCheck={f.key === 'tone' || f.key === 'signature'} placeholder={f.placeholder} aria-describedby={hintId} aria-invalid={invalid}
         value={String(value ?? '')} onChange={(e) => onValue(f.key, e.target.value)} />;
