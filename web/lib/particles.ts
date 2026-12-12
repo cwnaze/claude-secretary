@@ -29,6 +29,7 @@ export interface Spec {
   /** seek: sideways swing, as a fraction of the distance (a curved path instead of a straight one) */ curl?: number;
   /** seek: fade out as it lands (arrivals vanish into what they bring) */ fade?: boolean;
   /** seek: keep twinkling at the target until released */ hold?: boolean;
+  /** seek: a control point the path swings out through (a spread, then a stream onto the target) */ via?: [number, number];
 }
 
 export interface FieldOptions {
@@ -71,7 +72,7 @@ export class Field {
   private tx: Float32Array; private ty: Float32Array; private vx: Float32Array; private vy: Float32Array;
   private t0: Float32Array; private life: Float32Array; private size: Float32Array; private alpha: Float32Array;
   private curl: Float32Array; private phase: Float32Array;
-  private mode: Uint8Array; private role: Uint8Array; private flags: Uint8Array; // 1 fade, 2 hold
+  private mode: Uint8Array; private role: Uint8Array; private flags: Uint8Array; // 1 fade, 2 hold, 4 via
   private colors: string[] = [];
   private raf = 0; private last = 0; private running = false;
   private visible = true; private page = true;
@@ -139,10 +140,10 @@ export class Field {
     const i = this.n++;
     const now = performance.now();
     this.mode[i] = p.hold && mode === SEEK ? SEEK : mode;
-    this.flags[i] = (p.fade ? 1 : 0) | (p.hold ? 2 : 0);
+    this.flags[i] = (p.fade ? 1 : 0) | (p.hold ? 2 : 0) | (p.via && mode === SEEK ? 4 : 0);
     this.sx[i] = p.x; this.sy[i] = p.y;
     this.tx[i] = p.tx ?? p.x; this.ty[i] = p.ty ?? p.y;
-    this.vx[i] = p.vx ?? 0; this.vy[i] = p.vy ?? 0;
+    this.vx[i] = p.via?.[0] ?? p.vx ?? 0; this.vy[i] = p.via?.[1] ?? p.vy ?? 0; // seek via: the control point
     this.t0[i] = now + (p.delay ?? 0);
     this.life[i] = p.life ?? 900;
     this.size[i] = p.size ?? 1.6;
@@ -254,6 +255,13 @@ export class Field {
         if (age < 0) { moving = true; continue; }
         const p = Math.min(1, age / this.life[i]);
         if (p >= 1 && !(this.flags[i] & 2)) { this.kill(i--); continue; }
+        if (this.flags[i] & 4) {
+          // Quadratic path through the control point, decelerating onto the target.
+          const e = 1 - (1 - p) * (1 - p) * (1 - p); const u = 1 - e;
+          this.x[i] = u * u * this.sx[i] + 2 * u * e * this.vx[i] + e * e * this.tx[i];
+          this.y[i] = u * u * this.sy[i] + 2 * u * e * this.vy[i] + e * e * this.ty[i];
+          moving = true; continue;
+        }
         const e = easeOut(p);
         const dx = this.tx[i] - this.sx[i]; const dy = this.ty[i] - this.sy[i];
         const swing = Math.sin(Math.PI * e) * this.curl[i];

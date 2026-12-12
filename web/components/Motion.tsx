@@ -2,11 +2,14 @@
 
 import { useEffect } from 'react';
 import { Field } from '@/lib/particles';
-import { arrive, burst, disperse, notePress, pressed } from '@/lib/sky';
+import { burst, disperse, notePress, pressed } from '@/lib/sky';
+import { materializePage, morph } from '@/lib/materialize';
 
 // The page-wide motion layer, mounted once in the layout. It watches the DOM instead of every
 // component, so each list, fold and outcome on every page moves by the same grammar:
-//   - lists marked [data-rows]: rows that arrive settle in as stars, rows that leave come apart,
+//   - a page that arrives (data landed, a tab or route changed) is made by stars: its elements
+//     materialize where they land (lib/materialize.ts);
+//   - lists marked [data-rows]: rows that arrive are made by stars the same way, rows that leave come apart,
 //     rows that move glide to their new place (FLIP);
 //   - <details> folds open and close with a short reveal instead of a jump;
 //   - an "ok" outcome bursts stars from the control that caused it;
@@ -74,13 +77,12 @@ function settle(c: HTMLElement, added: Set<Element>, removed: Set<Element>) {
     track(el, el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 420, easing: EASE }));
   }
 
-  came.forEach((el, i) => {
-    if (!big) arrive(el, 'headline');
-    track(el, el.animate(
-      [{ opacity: 0, transform: 'translateY(6px)', filter: 'blur(3px)' }, { opacity: 1, transform: 'none', filter: 'blur(0)' }],
-      { duration: big ? 320 : 460, delay: big ? Math.min(i, 8) * 24 : 240 + i * 40, easing: EASE, fill: 'backwards' },
-    ));
-  });
+  // Arrivals are made by stars gathered nearby (a whole new list, as on a day change, just fades).
+  if (!big) { morph(came); return; }
+  came.forEach((el, i) => track(el, el.animate(
+    [{ opacity: 0, transform: 'translateY(6px)', filter: 'blur(3px)' }, { opacity: 1, transform: 'none', filter: 'blur(0)' }],
+    { duration: 320, delay: Math.min(i, 8) * 24, easing: EASE, fill: 'backwards' },
+  )));
 }
 
 // Empty states: a few slow stars drift behind the sentence. They drift for 20 s after the state
@@ -111,12 +113,17 @@ export function Motion() {
     const adopt = (c: HTMLElement) => { if (lists.has(c)) return; lists.add(c); cache.set(c, measure(c)); ro.observe(c); };
     document.querySelectorAll<HTMLElement>('[data-rows]').forEach(adopt);
     document.querySelectorAll<HTMLElement>('main .empty').forEach(drift);
+    const first = document.querySelector('main.frame:not([aria-busy="true"])');
+    if (first) materializePage(first);
 
     const mo = new MutationObserver((records) => {
       const touched = new Map<HTMLElement, { added: Set<Element>; removed: Set<Element> }>();
       let ok: Element | null = null;
+      let page: Element | null = null;
+      const PAGE = 'main.frame:not([aria-busy="true"])';
       for (const r of records) {
         const t = r.target as HTMLElement;
+        if (r.type === 'attributes') { if (t.matches(PAGE)) page = t; continue; }
         if (t.nodeType === 1 && t.hasAttribute('data-rows')) {
           let e = touched.get(t); if (!e) touched.set(t, e = { added: new Set(), removed: new Set() });
           r.addedNodes.forEach((n) => { if (n.nodeType === 1) e!.added.add(n as Element); });
@@ -126,6 +133,7 @@ export function Motion() {
           if (n.nodeType !== 1) return;
           const el = n as HTMLElement;
           if (el.dataset.ghost !== undefined) return;
+          if (!page) page = el.matches(PAGE) ? el : el.querySelector(PAGE);
           if (el.hasAttribute('data-rows')) adopt(el);
           el.querySelectorAll?.<HTMLElement>('[data-rows]').forEach(adopt);
           if (!ok) ok = el.matches(OK) ? el : el.querySelector(OK);
@@ -134,10 +142,12 @@ export function Motion() {
       }
       sweep();
       for (const c of lists) if (!c.isConnected) { lists.delete(c); ro.unobserve(c); }
-      for (const [c, { added, removed }] of touched) if (c.isConnected) settle(c, added, removed);
+      // A whole page arriving is materialized as one; its lists just remember their layout.
+      if (page?.isConnected) { materializePage(page); for (const c of touched.keys()) if (c.isConnected) cache.set(c, measure(c)); }
+      else for (const [c, { added, removed }] of touched) if (c.isConnected) settle(c, added, removed);
       if (ok && !still()) burst(pressed() ?? ok, 'ok');
     });
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy'] });
 
     // Remember what was pressed: bursts start there and the palette wash spreads from it.
     const onDown = (e: PointerEvent) => {
