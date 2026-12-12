@@ -20,6 +20,11 @@ type Unit = { el: Element; box: DOMRect; panel: boolean; pts: [number, number, R
 
 let handoff: { pts: [number, number][]; at: number } | null = null;
 let lastRun = 0;
+// Runs in flight hold data-mz on the root; the last to finish removes it.
+let active = 0;
+const timers = new Set<number>();
+/** Stop pending bookkeeping (on unmount): clears timers and the data-mz marker. */
+export function stopMaterialize() { for (const t of timers) clearTimeout(t); timers.clear(); active = 0; document.documentElement.removeAttribute('data-mz'); }
 
 /** The loader's stars, in viewport coordinates, for the next materialize to start from. */
 export function handOff(pts: [number, number][]) { handoff = { pts, at: performance.now() }; }
@@ -151,13 +156,22 @@ function run(units: Unit[], { light = false, from = 'centre' }: MorphOptions) {
   const f = sky(); if (!f || f.still) return;
   f.repaint();
   const root = document.documentElement;
-  root.setAttribute('data-mz', '');
+  root.setAttribute('data-mz', ''); active++;
 
   // Reading order: top-to-bottom in 12px bands, then left-to-right; a panel leads its contents.
   units.sort((a, b) => (Math.round(a.box.top / 12) - Math.round(b.box.top / 12)) || (a.box.left - b.box.left) || (a.panel ? -1 : 0));
   const budget = light ? 450 : 1200;
-  const want = units.reduce((s, u) => s + u.want, 0);
-  const k = Math.min(1, budget / Math.max(1, want));
+  // Stars per unit within the budget: a minimum of up to 3 each (the smallest units go without
+  // stars when even the minimums don't fit), the rest shared out by each unit's wanted count.
+  const counts = units.map((u) => Math.min(3, u.pts.length));
+  let floor = counts.reduce((s, c) => s + c, 0);
+  if (floor > budget) {
+    const bySize = units.map((u, i) => i).sort((a, b) => units[a].want - units[b].want);
+    for (const i of bySize) { if (floor <= budget) break; floor -= counts[i]; counts[i] = 0; }
+  }
+  const extra = units.reduce((s, u, i) => s + (counts[i] ? u.pts.length - counts[i] : 0), 0);
+  const k = extra > 0 ? Math.min(1, (budget - floor) / extra) : 0;
+  units.forEach((u, i) => { if (counts[i]) counts[i] += Math.floor((u.pts.length - counts[i]) * k); });
   const BASE = light ? 200 : 380; const SPAN = light ? 280 : 520; const REVEAL = light ? 260 : 360;
 
   // The elements are hidden now, before the first paint; their stars leave on the next frame,
@@ -167,20 +181,24 @@ function run(units: Unit[], { light = false, from = 'centre' }: MorphOptions) {
   units.forEach((u, i) => {
     // The element itself resolves where its stars land. Table rows can't blur; they only fade.
     const el = u.el as HTMLElement;
+    // No end opacity: each element returns to its own computed opacity (muted, disabled).
     const kf: Keyframe[] = u.panel || el.tagName === 'TR'
-      ? [{ opacity: 0 }, { opacity: 1 }]
-      : [{ opacity: 0, filter: 'blur(6px)', transform: 'scale(0.985)' }, { opacity: 1, filter: 'blur(0)', transform: 'none' }];
+      ? [{ opacity: 0 }]
+      : [{ opacity: 0, filter: 'blur(6px)', transform: 'scale(0.985)' }, { filter: 'blur(0)', transform: 'none' }];
     el.animate(kf, { duration: REVEAL, delay: Math.max(0, T[i] - (u.panel ? 220 : 160)), easing: EASE, fill: 'backwards' });
   });
-  window.setTimeout(() => root.removeAttribute('data-mz'), end + 60);
+  const timer = window.setTimeout(() => { timers.delete(timer); if (--active <= 0) { active = 0; root.removeAttribute('data-mz'); } }, end + 60);
+  timers.add(timer);
 
   requestAnimationFrame(() => {
     const W = window.innerWidth; const H = window.innerHeight;
     const src = handoff && now() - handoff.at < 800 && handoff.pts.length ? handoff.pts : null;
     handoff = null;
+    let left = budget;
     units.forEach((u, i) => {
-      // Thin the unit's points to its share of the budget.
-      const n = Math.max(Math.min(3, u.pts.length), Math.round(u.pts.length * k));
+      // Thin the unit's points to its share of the budget; never past the budget.
+      const n = Math.min(counts[i], left); left -= n;
+      if (!n) return;
       const step = u.pts.length / n;
       const ucx = u.box.left + u.box.width / 2; const ucy = u.box.top + u.box.height / 2;
       for (let j = 0; j < n; j++) {

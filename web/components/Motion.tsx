@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { Field } from '@/lib/particles';
 import { burst, disperse, notePress, pressed } from '@/lib/sky';
-import { materializePage, morph } from '@/lib/materialize';
+import { materializePage, morph, stopMaterialize } from '@/lib/materialize';
 
 // The page-wide motion layer, mounted once in the layout. It watches the DOM instead of every
 // component, so each list, fold and outcome on every page moves by the same grammar:
@@ -104,6 +104,10 @@ function drift(el: HTMLElement) {
 }
 function sweep() { for (const [el, f] of fields) if (!el.isConnected || !f.canvas.isConnected) { f.destroy(); fields.delete(el); } }
 
+// Page roots already made by stars: a refetch that flips aria-busy on the same page doesn't redo it.
+const arrived = new WeakSet<Element>();
+function arrive(page: Element) { if (arrived.has(page)) return; arrived.add(page); materializePage(page); }
+
 const OK = '.outcome[data-tone="ok"], [role="status"] > [data-tone="ok"]';
 
 export function Motion() {
@@ -114,7 +118,7 @@ export function Motion() {
     document.querySelectorAll<HTMLElement>('[data-rows]').forEach(adopt);
     document.querySelectorAll<HTMLElement>('main .empty').forEach(drift);
     const first = document.querySelector('main.frame:not([aria-busy="true"])');
-    if (first) materializePage(first);
+    if (first) arrive(first);
 
     const mo = new MutationObserver((records) => {
       const touched = new Map<HTMLElement, { added: Set<Element>; removed: Set<Element> }>();
@@ -143,7 +147,8 @@ export function Motion() {
       sweep();
       for (const c of lists) if (!c.isConnected) { lists.delete(c); ro.unobserve(c); }
       // A whole page arriving is materialized as one; its lists just remember their layout.
-      if (page?.isConnected) { materializePage(page); for (const c of touched.keys()) if (c.isConnected) cache.set(c, measure(c)); }
+      if (page && arrived.has(page)) page = null; // already arrived: a refetch, not an arrival
+      if (page?.isConnected) { arrive(page); for (const c of touched.keys()) if (c.isConnected) cache.set(c, measure(c)); }
       else for (const [c, { added, removed }] of touched) if (c.isConnected) settle(c, added, removed);
       if (ok && !still()) burst(pressed() ?? ok, 'ok');
     });
@@ -190,7 +195,7 @@ export function Motion() {
     document.addEventListener('click', onSummary, true);
     document.addEventListener('toggle', onToggle, true);
     return () => {
-      mo.disconnect(); ro.disconnect();
+      mo.disconnect(); ro.disconnect(); stopMaterialize();
       for (const f of fields.values()) f.destroy(); fields.clear();
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('keydown', onKey, true);
