@@ -6,7 +6,8 @@ export type OrbState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 // A particle sphere in the palette's role colours. At rest it breathes; listening, it swells and
 // ripples with the mic level; thinking, it swirls; speaking, it pulses on each spoken word.
-// Reduced motion: one still frame plus a ring that shows the level. Paused while hidden; capped fps.
+// It only animates while listening, thinking or speaking (30fps cap, paused when hidden or off
+// screen); idle it draws one frame and requests none. Reduced motion: one still frame per state.
 export function VoiceOrb({ state, level, pulse, size, count = 360, label }: {
   state: OrbState;
   level: MutableRefObject<number>;
@@ -18,6 +19,8 @@ export function VoiceOrb({ state, level, pulse, size, count = 360, label }: {
   const ref = useRef<HTMLCanvasElement>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const wakeRef = useRef<() => void>(() => {});
+  useEffect(() => { wakeRef.current(); }, [state]);
 
   useEffect(() => {
     const canvas = ref.current;
@@ -53,7 +56,7 @@ export function VoiceOrb({ state, level, pulse, size, count = 360, label }: {
 
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
     const fps = size > 80 ? 30 : 20;
-    let raf = 0; let last = 0; let spin = 0; let swirl = 0; let swell = 0; let beat = 0; let visible = true;
+    let raf = 0; let spin = 0; let swirl = 0; let swell = 0; let beat = 0; let visible = true;
     const start = performance.now();
 
     function draw(t: number, still: boolean) {
@@ -93,26 +96,34 @@ export function VoiceOrb({ state, level, pulse, size, count = 360, label }: {
       }
       ctx!.globalAlpha = 1;
       if (still && st === 'listening') {
-        // reduced motion: the level as a ring instead of motion
+        // reduced motion: a still ring marks listening instead of motion
         ctx!.strokeStyle = colors.accent; ctx!.lineWidth = Math.max(1.5, size / 80);
-        ctx!.beginPath(); ctx!.arc(cx, cy, R * (1.12 + level.current * 0.3), 0, Math.PI * 2); ctx!.stroke();
+        ctx!.beginPath(); ctx!.arc(cx, cy, R * 1.12, 0, Math.PI * 2); ctx!.stroke();
       }
     }
 
+    let timer = 0; let running = false;
+    const active = () => stateRef.current !== 'idle' && !reduce.matches && visible && !document.hidden;
     function loop(now: number) {
-      raf = requestAnimationFrame(loop);
-      if (!visible || document.hidden) return;
-      const still = reduce.matches;
-      if (still && stateRef.current !== 'listening') { if (now - last > 500) { last = now; draw(0, true); } return; }
-      if (now - last < 1000 / (still ? 10 : fps)) return;
-      last = now;
-      draw((now - start) / 1000, still);
+      if (!active()) { running = false; draw((now - start) / 1000, reduce.matches); return; } // settle into one frame and sleep
+      draw((now - start) / 1000, false);
+      timer = window.setTimeout(() => { raf = requestAnimationFrame(loop); }, Math.max(0, 1000 / fps - (performance.now() - now) - 2));
     }
+    const wake = () => {
+      if (running) return;
+      if (active()) { running = true; raf = requestAnimationFrame(loop); }
+      else draw((performance.now() - start) / 1000, reduce.matches);
+    };
+    wakeRef.current = wake;
     draw(0, reduce.matches);
-    raf = requestAnimationFrame(loop);
-    const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; });
+    wake();
+    const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; wake(); });
     io.observe(canvas);
-    return () => { cancelAnimationFrame(raf); io.disconnect(); mo.disconnect(); scheme.removeEventListener?.('change', readColors); };
+    document.addEventListener('visibilitychange', wake);
+    reduce.addEventListener?.('change', wake);
+    return () => {
+      cancelAnimationFrame(raf); clearTimeout(timer); running = false; wakeRef.current = () => {};
+      document.removeEventListener('visibilitychange', wake); reduce.removeEventListener?.('change', wake); io.disconnect(); mo.disconnect(); scheme.removeEventListener?.('change', readColors); };
   }, [size, count, level, pulse]);
 
   return <canvas ref={ref} style={{ width: size, height: size, display: 'block' }} role="img" aria-label={label ?? `Secretary is ${state === 'idle' ? 'ready' : state}`} />;

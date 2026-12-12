@@ -279,15 +279,8 @@ h2.plabel, h3.plabel { font-weight: 400; }
 
 /* ---------- Motion (#47): calm, once, and never under reduced motion ---------- */
 @media (prefers-reduced-motion: no-preference) {
-  /* Panels rise into place in a short stagger when a page's data arrives. */
-  main.frame > :not(.stagger), .stagger > * { animation: rise 520ms var(--ease) both; }
-  main.frame > :nth-child(2), .stagger > :nth-child(2) { animation-delay: 50ms; }
-  main.frame > :nth-child(3), .stagger > :nth-child(3) { animation-delay: 100ms; }
-  main.frame > :nth-child(4), .stagger > :nth-child(4) { animation-delay: 150ms; }
-  main.frame > :nth-child(5), .stagger > :nth-child(5) { animation-delay: 200ms; }
-  main.frame > :nth-child(6), .stagger > :nth-child(6) { animation-delay: 250ms; }
-  main.frame > :nth-child(n+7), .stagger > :nth-child(n+7) { animation-delay: 300ms; }
-  main.frame[aria-busy='true'] > *, main.frame[aria-busy='true'] .stagger > * { animation: none; }
+  /* A page's elements are made by stars when its data arrives (lib/materialize.ts, run from
+     components/Motion.tsx); nothing rises in CSS, so a hidden tab or reduced motion shows it at once. */
 
   /* Rows that arrive, leave and move are animated by components/Motion.tsx (stars + FLIP); a row
      marked leaving by its component fades before it goes. */
@@ -326,7 +319,6 @@ h2.plabel, h3.plabel { font-weight: 400; }
 }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes meter { from { transform: scaleX(0); } }
-@keyframes glint { 40% { background-color: var(--accent); transform: scale(1.7) rotate(45deg); } }
 @keyframes ring-in { from { outline-offset: 7px; outline-color: transparent; } }
 @keyframes pop { 50% { transform: scale(1.06); } }
 @keyframes outcome-in { from { opacity: 0; clip-path: inset(0 100% 0 0); transform: translateX(-4px); } to { opacity: 1; clip-path: inset(0); transform: none; } }
@@ -349,9 +341,6 @@ canvas[data-drift] { position: absolute; inset: -18px -12px; width: calc(100% + 
   [data-strip] > i:nth-child(6) { animation-delay: 200ms; } [data-strip] > i:nth-child(7) { animation-delay: 240ms; }
   [data-strip] > i:nth-child(8) { animation-delay: 280ms; } [data-strip] > i:nth-child(9) { animation-delay: 320ms; }
   [data-strip] > i:nth-child(10) { animation-delay: 360ms; }
-
-  /* Stars from the loader land on each panel's sparkle, which glints. */
-  :root[data-glint] main .plabel > :first-child::before { animation: glint 900ms var(--ease); }
 
   /* Focus rings draw in instead of appearing. */
   :focus-visible { animation: ring-in 260ms var(--settle); }
