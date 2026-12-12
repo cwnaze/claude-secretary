@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Confirm, Outcome, RunButton, useAction } from './Action';
 import { useApi } from '@/lib/useApi';
 import { shortDate } from '@/lib/time';
+import { HEALTH, jobLabel, useDuet, when, type DuetView } from './Duet';
 import s from './SettingsForm.module.css';
 
 // GET /api/features (featuresView in lib/dashboard-actions.mjs).
@@ -22,7 +23,7 @@ type Tone = 'ok' | 'muted' | 'waiting' | 'alert';
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const JOB: Record<string, string> = { morning: 'morning brief', evening: 'evening recap', study: 'study scan' };
 
-function rows(f: Features): { name: string; state: string; tone: Tone; what: string; href: string; go: string }[] {
+function rows(f: Features, d: DuetView | null): { name: string; state: string; tone: Tone; what: string; href: string; go: string }[] {
   const keyless = f.email.inboxes.filter((i) => i.key === 'missing').map((i) => i.name);
   const wanted = f.schedule.wanted.length; const inst = f.schedule.installed.length;
   return [
@@ -56,11 +57,21 @@ function rows(f: Features): { name: string; state: string; tone: Tone; what: str
       state: f.time.status, tone: f.time.status === 'on' ? 'ok' : 'muted',
       what: f.time.status === 'on' ? `${plural(f.time.finished, 'finished block')} logged · Start and Finish on Today` : 'Start and Finish on the block you are in, to size future blocks',
     },
+    ...(d ? [{
+      name: 'Claude Duet', href: '#duet', go: 'Claude Duet',
+      state: HEALTH[d.health].word, tone: (d.health === 'running' ? 'ok' : d.health === 'stale' ? 'alert' : d.health === 'set_up' ? 'waiting' : 'muted') as Tone,
+      what: d.duet !== 'on'
+        ? 'Runs briefs, inbox triage, bank sync and the study scan on a schedule. Without it, run them yourself.'
+        : d.health === 'stale'
+          ? `${d.routines.filter((r) => r.state === 'missed' || r.state === 'failed').map((r) => `${r.name} ${r.state}`).filter((x, i, a) => a.indexOf(x) === i).join(', ')}`
+          : d.recent_runs[0] ? `Last run: ${jobLabel(d.recent_runs[0].job)}, ${when(d.recent_runs[0].when, d.now)} · ${plural(d.routines.length, 'routine')}` : `Session "${d.session_name}" · ${plural(d.routines.length, 'routine')} to create in Duet`,
+    }] : []),
     {
       name: 'Scheduled briefings', href: '#briefings', go: 'Automatic briefings',
-      state: !f.schedule.supported ? 'not here' : !wanted ? 'none set' : f.schedule.in_sync ? 'installed' : inst ? 'out of date' : 'not installed',
-      tone: !f.schedule.supported || !wanted ? 'muted' : f.schedule.in_sync ? 'ok' : 'waiting',
-      what: wanted ? f.schedule.wanted.map((j) => `${JOB[j.kind] ?? j.kind} ${j.time}`).join(', ') : 'Morning and evening briefings that run on their own',
+      state: !wanted ? 'none set' : d?.duet === 'on' ? 'with Duet' : !f.schedule.supported ? 'not here' : f.schedule.in_sync ? 'installed' : inst ? 'out of date' : 'not installed',
+      tone: !wanted ? 'muted' : d?.duet === 'on' || f.schedule.in_sync ? 'ok' : !f.schedule.supported ? 'muted' : 'waiting',
+      what: (wanted ? f.schedule.wanted.map((j) => `${JOB[j.kind] ?? j.kind} ${j.time}`).join(', ') : 'Morning and evening briefings that run on their own')
+        + (d?.duet === 'on' ? ' · runs with Claude Duet' : d && !f.schedule.in_sync ? ' · needs Claude Duet or the local scheduler' : ''),
     },
   ];
 }
@@ -68,12 +79,13 @@ function rows(f: Features): { name: string; state: string; tone: Tone; what: str
 // The first panel on Settings: every capability, whether it's on, and where it is set up.
 export function FeaturesPanel() {
   const st = useApi<Features>('/api/features');
+  const duet = useDuet();
   if (st.status !== 'ready') return null;
   return (
     <section className={s.section} aria-labelledby="features-h" id="features">
       <h2 id="features-h" className={s.h2}>Features<small>What the secretary can do here</small></h2>
       <ul className={s.features}>
-        {rows(st.data).map((r) => (
+        {rows(st.data, duet.status === 'ready' ? duet.data : null).map((r) => (
           <li key={r.name}>
             <div>
               <b>{r.name}</b>

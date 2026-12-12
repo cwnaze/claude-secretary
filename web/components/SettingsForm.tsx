@@ -5,6 +5,7 @@ import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
 import { FeaturesPanel, InboxKey, ScheduleRow } from './Features';
 import { BankPanel } from './Bank';
+import { DuetNote, DuetSetup } from './Duet';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
 import s from './SettingsForm.module.css';
@@ -76,6 +77,17 @@ const BRIEFINGS: Field[] = [
   { key: 'briefing_days', label: 'On these days', kind: 'days' },
 ];
 
+const DUET: Field = {
+  key: 'duet', label: 'Claude Duet', kind: 'choice', options: [
+    { value: 'off', label: 'Off', hint: 'Nothing runs on a schedule. Run briefings and triage yourself in Claude Code.' },
+    { value: 'on', label: 'On', hint: 'Duet messages your Claude Code session to run the routines below. Runs only draft; nothing is sent.' },
+  ],
+};
+const DUET_MORE: Field[] = [
+  { key: 'duet_session_name', label: 'Session name', hint: 'The Claude Code session Duet messages. Letters, numbers, spaces and . _ - only.', kind: 'text', placeholder: 'Secretary' },
+  { key: 'duet_triage_every_hours', label: 'Triage the inbox every', hint: 'During work hours. 0 triages only with the morning and evening briefs.', kind: 'number', unit: 'hours' },
+];
+
 const TIME: Field[] = [
   { key: 'time_tracking', label: 'Track start and finish', hint: 'Shows Start and Finish on the block you are in, and logs the times in your vault.', kind: 'bool' },
   {
@@ -119,7 +131,7 @@ const LOOK: Field[] = [
   { key: 'ui_mode', label: 'Light or dark', kind: 'choice', options: MODES.map((m) => ({ value: m.id, label: m.id === 'system' ? 'System' : m.label, hint: m.id === 'system' ? 'Follows your computer’s light or dark setting.' : undefined })) },
 ];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...TIME, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, DUET, ...DUET_MORE, ...TIME, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 LABEL.calendar_feeds = 'Other calendars';
 LABEL.email_inboxes = 'Email inboxes';
@@ -341,12 +353,23 @@ export function SettingsForm() {
             {apple && rows([APPLE_NAMES])}
           </Section>
 
-          <Section id="briefings" title="Automatic briefings" aside="Save, then install them on this computer">
+          <Section id="briefings" title="Automatic briefings" aside="Times for the morning and evening briefs">
             {rows(BRIEFINGS)}
+            <div className={s.row}>
+              <div className={s.label}><span>On a schedule</span><small>Claude Duet is the recommended way to run them. The local scheduler below still works without it.</small></div>
+              <div className={s.control}><DuetNote job="morning">Or install the local scheduler below.</DuetNote></div>
+            </div>
             <ScheduleRow dirty={dirty.length > 0} />
             <ReadOnly label="Tools a scheduled run may use" hint="Edit in Settings.md. Kept off this page because it decides what an unattended run can do.">
               <ul className={s.tools}>{view.read_only.briefing_allowed_tools.map((t) => <li key={t}><code className={s.code}>{t}</code></li>)}</ul>
             </ReadOnly>
+          </Section>
+
+          <Section id="duet" title="Claude Duet" aside="Runs briefs, triage, bank sync and the study scan on a schedule">
+            {rows([DUET])}
+            {String(draft.duet) === 'on' && rows(DUET_MORE)}
+            {String(draft.duet) !== String(view.values.duet) && <p className={s.sub}>Save to {String(draft.duet) === 'on' ? 'see the setup steps' : 'turn Duet off'}.</p>}
+            <DuetSetup on={String(view.values.duet) === 'on'} version={view.version} />
           </Section>
 
           <Section id="time" title="Time tracking" aside="Used to size new blocks">
