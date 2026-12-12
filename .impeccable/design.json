@@ -1564,11 +1564,19 @@
         "value": "260ms",
         "purpose": "Dialog opens from opacity 0.2, translateY(8px)."
       },
-      {
-        "name": "breathe",
-        "value": "1.6s ease-in-out infinite alternate",
-        "purpose": "Loading skeleton panels, opacity 0.45 to 1."
-      },
+      {"name": "settle", "value": "linear() damped settle, 2% overshoot", "purpose": "Press, segment and chip give; tab mark and page-title morphs (420ms)."},
+      {"name": "loader", "value": "shells after 140ms; dots assemble 700-1100ms; twinkle 12fps", "purpose": "Loading: a dot field drifts in and forms each panel's label and lines, then flies to the new panels' sparkle marks."},
+      {"name": "first-load", "value": "900ms form + 380ms hold, once per session", "purpose": "Stars resolve into the sparkle mark at centre, then fly to every panel's sparkle, which glints (900ms)."},
+      {"name": "panel-resolve", "value": "520ms rise, blur 4px to 0, 50ms stagger", "purpose": "Panels focus into place when a page's data arrives."},
+      {"name": "arrival", "value": "520-760ms stars + 460ms row fade (240ms delay)", "purpose": "Rows new to a [data-rows] list: stars gather and land in the row."},
+      {"name": "leaving", "value": "260ms ghost fade + 500-800ms dispersal", "purpose": "Rows removed from a list float in place, blur out, and come apart into stars."},
+      {"name": "flip", "value": "420ms", "purpose": "Rows that move in a list glide from their old place."},
+      {"name": "burst", "value": "520-820ms, 26 stars in ok/accent", "purpose": "Confirm of a finished action (ok outcomes, Finish/Start, Save, Sync, Book), from where the control was pressed."},
+      {"name": "drift", "value": "12fps, rests after 20s idle", "purpose": "Empty states: slow stars behind the sentence; the pointer wakes them."},
+      {"name": "wash", "value": "900ms clip-path circle + accent star ring", "purpose": "Palette or mode change from a press: the new look spreads from the pressed control."},
+      {"name": "meter", "value": "900ms scaleX fill, 700ms change", "purpose": "Budget meters, study readiness, time-tracking bars; ledger strip steps light in a 40ms stagger."},
+      {"name": "dialog-exit", "value": "180ms", "purpose": "Event dialog sinks 8px and fades with its backdrop before closing."},
+      {"name": "sky-rest", "value": "45s", "purpose": "The dial stops twinkling 45s after the last pointer move or key and sleeps until woken or new events arrive."},
       {
         "name": "dial-settle",
         "value": "1600ms, ease 1 - 2^(-10p)",
@@ -1587,7 +1595,7 @@
       {
         "name": "reduced-motion",
         "value": "prefers-reduced-motion: reduce",
-        "purpose": "All animation and transition durations 0.01ms; the dial draws one still frame (twinkle 0.5, pulse 0.6, no settle) and stops its loop."
+        "purpose": "All animation and transition durations 0.01ms; the dial draws one still frame and stops its loop; particle fields draw a single still frame (drift and held stars at rest) and skip bursts, arrivals, the constellation and the wash; the palette swaps at once."
       }
     ],
     "breakpoints": [

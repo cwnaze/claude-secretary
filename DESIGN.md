@@ -286,7 +286,7 @@ The day is drawn as a dot-matrix sky. A 24-hour dial of six rings, 48 points eac
 
 The system is a pinned all-day tab, so it is dense but calm. It is dark-first with a real light mode: each of the four palettes (Bronze, Midnight, Aubergine, Deep Sea) ships a dark version and a light version derived from the same hue, and the mode follows the system unless the user forces dark or light (`ui_theme`, `ui_mode` in Settings.md; `data-theme` and `data-mode` on the root, applied before first paint from a cached copy). Palettes swap whole: every component reads the same eight role variables plus four state colours, so nothing is ever drawn in a literal colour.
 
-The world refuses the stat-tile card grid and the diary page. Depth comes from tint and seam, not shadow; motion is ambient and slow, and goes completely still under reduced motion.
+The world refuses the stat-tile card grid and the diary page. Depth comes from tint and seam, not shadow; motion is stars of the palette, calm and brief, and goes completely still under reduced motion.
 
 **Key Characteristics:**
 - Four palettes, each dark plus derived light, swapped by role variables only
@@ -422,16 +422,26 @@ Tracked mono 11px uppercase words at the right of a row; the tone colours them (
 A canvas sky inside a circle (max 720px): six rings of 48 half-hour points. Events light the three inner rings (overlaps split them by lane), the current block in accent, past events in dimmed headline, upcoming in body, events marked free (not busy) as hollow rings, cancelled in faint muted. The fourth ring shows the longest free stretch in ok; the fifth carries deadlines as alert diamonds; work hours brighten the outer ring. A radial penumbra glows at the core, the current block and now. Now is a 6px accent dot with a 13–19px halo pulsing on a 2.6s cycle. Hour labels 00/06/12/18 and the centre caption are mono in muted; the centre time is Archivo 900. Hovering or keyboard-focusing a constellation highlights the matching agenda row and vice versa; the agenda list is the accessible version of the dial. Colours are read from the role variables and re-read on theme or scheme change.
 
 ### Motion
-One easing, `cubic-bezier(0.16, 1, 0.3, 1)`: 160ms for colour and border, 120ms for the press, 200ms for the fold chevron, 240ms for the tab underline, 260ms for the dialog rise. The dial twinkles each star on its own 7–12s sine at 12fps, settles its intro and every newly arrived event over 1600ms as particles drifting into place, and pauses when the page or dial is hidden. Loading panels breathe (1.6s).
+One easing, `cubic-bezier(0.16, 1, 0.3, 1)`, plus a damped settle (`--settle`, a `linear()` curve with a 2% overshoot) for things the hand moves: 160ms colour and border, 120ms the raised press, 200ms the fold chevron, 240ms the tab underline, 260ms the dialog rise (180ms exit). The dial twinkles each star on its own 7–12s sine at 12fps, settles its intro and every newly arrived event over 1600ms, and rests 45s after the last pointer move or key (only a new event or a touch wakes it).
 
-Around the dial, motion is one-shot and calm (#47): panels rise 10px and fade in over 520ms in a 50ms stagger when a page's data arrives; tab changes cross-fade through the View Transitions API (the top bar holds still); figures (spend, counts) count to a new value over 600ms; the now-dot eases to its new minute and a hovered constellation blooms over about 200ms; ghost buttons scale to 0.97 on press; rows arriving in action lists (`[data-rows]`) slide up 6px; running actions show three slow dots. A hidden tab pauses every CSS animation.
+**The Star Grammar (#53).** Everything that comes, goes or succeeds moves as stars of the palette, drawn by one tiny engine (`web/lib/particles.ts`: pooled typed-array particles, DPR aware, 60fps while travelling and 12fps when only ambient, timer-paced, asleep when nothing moves, paused when hidden or off screen) on one overlay canvas (`web/lib/sky.ts`) or a small canvas per effect:
+- **Loading:** panel shells appear after 140ms; a dot field drifts in and assembles into each panel's label and lines, twinkling until data lands, then flies on to the new panels' ✦ marks while the panels rise and focus (520ms, blur 4px to 0, 50ms stagger). The first load of a session forms the sparkle mark from stars at the centre (900ms), holds a beat, and sends them to every panel's ✦, which glints.
+- **Lists** (`[data-rows]`, watched page-wide by `components/Motion.tsx`): arriving rows are gathered by stars and fade up; leaving rows float, blur out and come apart; moved rows glide (FLIP, 420ms). More than eight changes at once (a day change) is a plain fade.
+- **Bursts:** an ok outcome, Finish/Start, Save, Sync now or Book sessions throws 26 stars in ok and accent from where the control was pressed.
+- **Empty states:** a few stars drift behind the sentence at 12fps and rest after 20s; the pointer wakes them.
+- **Palette wash:** a pressed palette or mode change spreads the new look from the control in a widening circle (root view transition, 900ms) with a ring of stars in the new accent on its edge.
+- **Transitions:** tab changes cross-fade with the tab underline and the page title morphing as shared elements; folds reveal (320ms clip) and close after their content leaves (160ms); outcomes write in from the left; confirm strips rise.
+- **Data:** figures and tab counts count to new values (600ms); meters, readiness and time bars fill with scaleX (900ms) and glide on change; ledger strip steps light in a 40ms stagger.
+- **Hands:** buttons give to 0.96 and settle back; segments pop on select; focus rings draw in (outline offset 7px to 2px).
+
+Budget: transform, opacity, filter and clip only; measured in WebKit at 1440px, an idle Today tab uses about 1.5% CPU (a blank page 0.4%) with no animation frames requested; a hidden tab runs nothing.
 
 ### Action states
 - **Confirm step:** an inline strip on ground with a 1px accent border (alert for destructive), the exact consequence in body text, Cancel (ghost) and the yes (small primary). It replaces the action's button in place; nothing confirms on its own.
 - **Outcome line:** 13.5px 600 text under the action, ok or alert tone, muted for "can't from here".
 - **Field:** a tracked mono 11px label above a standard input (`.field`), in an auto-fit grid (`.fields`).
 
-**The Still Sky Rule.** Under `prefers-reduced-motion: reduce` every CSS animation and transition collapses to 0.01ms and the dial draws a single static frame (no twinkle, no pulse, no settle) and stops its loop.
+**The Still Sky Rule.** Under `prefers-reduced-motion: reduce` every CSS animation and transition collapses to 0.01ms, the dial and every particle field draw a single still frame and stop, bursts, arrivals, the constellation and the wash are skipped, and the palette swaps at once: state changes are instant.
 
 ## Do's and Don'ts
 
