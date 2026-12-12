@@ -179,7 +179,10 @@ export function findNotes(cfg, { type = null, where = {} } = {}) {
   return out;
 }
 
-export function logAction(cfg, { action, target = '', summary = '', status = 'done' }) {
+// `source` (or $SECRETARY_SOURCE, set for the dashboard's voice/chat sessions) tags the summary,
+// e.g. "added (via voice)", so the log shows what was asked for by voice. Lowercase words only.
+export function logAction(cfg, { action, target = '', summary = '', status = 'done', source = process.env.SECRETARY_SOURCE }) {
+  if (source && /^[a-z][a-z-]{0,19}$/.test(String(source))) summary = `${summary ? `${summary} ` : ''}(via ${source})`;
   const f = path.join(cfg.rootDir, 'Log.md');
   if (!fs.existsSync(f)) {
     fs.mkdirSync(cfg.rootDir, { recursive: true });

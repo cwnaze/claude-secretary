@@ -76,6 +76,11 @@ export function defaultSettings() {
     // Dashboard look (#11): one of four palettes, and light/dark or follow the system.
     ui_theme: 'bronze',
     ui_mode: 'system',
+    // Talking to the secretary from the dashboard (#52): browser speech in and out, off by default.
+    voice: 'off',
+    voice_name: '',
+    voice_rate: 1,
+    voice_handsfree: false,
     // Student support (off unless the user says they're a student). See references/settings.md.
     study_support: 'off',
     school: '',
@@ -319,6 +324,10 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
 ## Dashboard
 - **ui_theme** — the dashboard's palette: **bronze**, **midnight**, **aubergine** or **deepsea**.
 - **ui_mode** — **system** (follow the computer's light or dark setting), **dark** or **light**.
+- **voice** — **on** lets you talk to the secretary from the dashboard's chat (the browser's
+  speech recognition and speech; Chrome sends audio to Google, Safari to Apple). Typing works
+  either way. **voice_name** (blank: the system voice), **voice_rate** (0.8 to 1.4) and
+  **voice_handsfree** (keep listening after each reply) tune it.
 
 ## Study (students only)
 Off unless \`study_support: on\`. Then the secretary reads exams and assignments from your
