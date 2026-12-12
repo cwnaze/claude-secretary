@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Observatory — Secretary direction sketch</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;900&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#110e0b;--bronze:#1a1612;--gild:#241e18;--seam:#332a21;--mute:#8d806f;--sand:#d9c4a3;--ivory:#f1e8d8;--ember:#e9a177;
+--serif:"Instrument Serif",Georgia,serif;--sans:"Archivo",system-ui,sans-serif;--mono:"JetBrains Mono",monospace}
+*{box-sizing:border-box;margin:0}
+body{background:var(--ink);color:var(--ivory);font:15px/1.5 var(--sans);width:1440px;height:900px;overflow:hidden}
+nav{height:64px;display:flex;align-items:center;gap:40px;padding:0 40px;border-bottom:1px solid var(--seam)}
+.brand{font:900 22px var(--sans);letter-spacing:-.02em;color:var(--sand)}.brand sup{font:400 11px var(--mono);color:var(--mute)}
+.tabs{display:flex;gap:26px}.tabs a{color:var(--mute);font-weight:500}.tabs a.on{color:var(--ivory);box-shadow:0 2px 0 var(--ember)}
+.meta{margin-left:auto;font:11px var(--mono);letter-spacing:.16em;color:var(--mute);text-transform:uppercase}
+main{display:grid;grid-template-columns:620px 1fr;gap:20px;padding:24px 40px}
+.panel{background:linear-gradient(180deg,var(--gild),var(--bronze));border:1px solid var(--seam);border-radius:24px;padding:24px 28px;position:relative;overflow:hidden}
+.k{display:flex;justify-content:space-between;font:11px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--mute)}
+.k b{color:var(--sand);font-weight:400}
+.dial{height:760px}
+canvas{position:absolute;left:50%;top:52%;transform:translate(-50%,-50%);width:520px;height:520px}
+.dial h1{position:absolute;left:28px;bottom:26px;font:900 54px/0.95 var(--sans);letter-spacing:-.03em;color:var(--sand)}
+.dial h1 em{font:400 italic 52px var(--serif);letter-spacing:0;color:var(--ivory)}
+.right{display:grid;grid-template-rows:auto 1fr auto;gap:20px}
+.next h2{font:900 64px/0.9 var(--sans);letter-spacing:-.035em;color:var(--sand);margin-top:22px}
+.next h2 em{font:400 italic 60px var(--serif);color:var(--ivory);letter-spacing:0}
+.next p{color:var(--mute);margin-top:10px}
+.btn{display:inline-block;margin-top:16px;padding:10px 22px;border-radius:999px;background:var(--sand);color:var(--ink);font-weight:600}
+.btn.o{background:none;border:1px solid var(--seam);color:var(--ivory);margin-left:8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.list .r{display:flex;justify-content:space-between;padding:12px 0;border-top:1px solid var(--seam)}
+.list .r:first-of-type{margin-top:14px}
+.r small{color:var(--mute)} .r .em{color:var(--ember);font:11px var(--mono);letter-spacing:.1em;text-transform:uppercase}
+.fig{font:900 56px/1 var(--sans);color:var(--sand);letter-spacing:-.03em;margin-top:16px}.fig em{font:400 italic 22px var(--serif);color:var(--mute);letter-spacing:0}
+.swatches{display:flex;gap:6px;margin-top:14px}.swatches i{width:28px;height:6px;border-radius:3px;background:var(--seam)}.swatches i.f{background:var(--ember)}
+.chat{position:absolute;right:40px;bottom:32px;width:54px;height:54px;border-radius:50%;background:var(--sand)}
+</style></head><body>
+<nav><div class="brand">secretary<sup> °</sup></div><div class="tabs"><a class="on">Today</a><a>Inbox</a><a>Contacts</a><a>Expenses</a><a>Study</a><a>Settings</a></div><div class="meta">N° 345 · MMXXVI · 21:14</div></nav>
+<main>
+<section class="panel dial"><div class="k"><span>✦ the day, as a sky</span><b>24 h · 288 points</b></div><canvas id="c" width="1040" height="1040"></canvas>
+<h1>Thursday <em>the eleventh</em></h1></section>
+<div class="right">
+<section class="panel next"><div class="k"><span>✦ now</span><b>21:00 — 22:00</b></div>
+<h2>Weekly <em>review,</em> in progress.</h2><p>Started 21:02 · usually takes 50 minutes · next: COP3530 Learn (2/3) at 22:00</p>
+<a class="btn">Finish</a><a class="btn o">Open note</a></section>
+<div class="grid">
+<section class="panel list"><div class="k"><span>✦ held for you</span><b>3</b></div>
+<div class="r"><span>Re: Q3 sign-off<br><small>draft to Jane Doe</small></span><span class="em">ask</span></div>
+<div class="r"><span>Send Jane the deck<br><small>promised · 2 days late</small></span><span class="em">overdue</span></div>
+<div class="r"><span>Sam Lee — invoice<br><small>waiting on them</small></span><span class="em" style="color:var(--mute)">waiting</span></div></section>
+<section class="panel"><div class="k"><span>✦ ledger</span><b>December</b></div><div class="fig">$412 <em>of $900</em></div>
+<div class="swatches"><i class="f"></i><i class="f"></i><i class="f"></i><i class="f"></i><i></i><i></i><i></i><i></i><i></i></div>
+<div class="k" style="margin-top:28px"><span>✦ study</span><b>COP3530</b></div><div class="fig">4 <em>days to Exam 2</em></div></section>
+</div>
+<section class="panel"><div class="k"><span>✦ inbox · triaged 21:00</span><b>21 threads</b></div><div style="font:400 italic 30px var(--serif);margin-top:10px">two urgent, five to answer, fourteen to skim.</div></section>
+</div></main><div class="chat"></div>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d'),W=1040,C=W/2;
+const ev=[[9,9.5,0],[11.5,12.25,0],[14,16,0],[21,22,1],[22,23.5,2]];let t=0;
+function f(){x.clearRect(0,0,W,W);const now=21+14/60;
+for(let ring=0;ring<6;ring++){const R=170+ring*58;const n=48;
+for(let i=0;i<n;i++){const h=i/n*24,a=h/24*Math.PI*2-Math.PI/2;
+const tw=0.5+0.5*Math.sin(t/40+i*1.7+ring*3);let col='rgba(217,196,163,'+(0.12+tw*0.12)+')',r=2.2;
+for(const[s,e,k]of ev){if(h>=s&&h<e&&ring<3){col=k==1?'rgba(233,161,119,.95)':k==2?'rgba(241,232,216,.55)':'rgba(217,196,163,.45)';r=4}}
+if(h>now&&ring<3&&col.includes('.45'))col='rgba(217,196,163,.2)';
+x.fillStyle=col;x.beginPath();x.arc(C+Math.cos(a)*R,C+Math.sin(a)*R,r,0,7);x.fill()}}
+const a=now/24*Math.PI*2-Math.PI/2,p=1+0.3*Math.sin(t/12);x.fillStyle='rgba(233,161,119,.25)';x.beginPath();x.arc(C+Math.cos(a)*230,C+Math.sin(a)*230,18*p,0,7);x.fill();
+x.fillStyle='#e9a177';x.beginPath();x.arc(C+Math.cos(a)*230,C+Math.sin(a)*230,7,0,7);x.fill();
+x.fillStyle='#d9c4a3';x.font='400 22px JetBrains Mono';x.textAlign='center';[0,6,12,18].forEach(h=>{const b=h/24*Math.PI*2-Math.PI/2;x.fillText(String(h).padStart(2,'0'),C+Math.cos(b)*500,C+Math.sin(b)*500+8)});
+t++;requestAnimationFrame(f)}f();
+</script></body></html>

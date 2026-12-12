@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
-import { Message } from './Message';
+import { Loading, Message } from './Message';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { addDays, clockAmPm, minutesOf, relativeDay, shortDate } from '@/lib/time';
@@ -51,7 +51,7 @@ function useCourseColors(d: On) {
 function Cmd({ cmd, label }: { cmd: string; label: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <button type="button" className={s.cmd} title={`Copy: ${cmd}`} onClick={() => {
+    <button type="button" className={`btn ${s.cmd}`} data-small title={`Copy: ${cmd}`} onClick={() => {
       navigator.clipboard?.writeText(cmd).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {});
     }}>
       {copied ? 'Copied' : label}<code>{cmd}</code>
@@ -76,8 +76,8 @@ function NextUp({ d }: { d: On }) {
       <p className={s.nextTitle}>{PHASE[n.phase] ?? n.phase}{n.title.includes(' · ') ? ` · ${n.title.split(' · ').slice(1).join(' · ')}` : ''}</p>
       <p className={s.sub}>{n.plan.replace(/ study plan$/, '')}</p>
       <div className={s.actions}>
-        {safe(n.url) && <a className={s.button} href={safe(n.url)} target="_blank" rel="noreferrer">Start in engram</a>}
-        <a className={s.button} href={obsidian(d.vault, n.plan_path)}>Open plan</a>
+        {safe(n.url) && <a className="btn" data-small href={safe(n.url)} target="_blank" rel="noreferrer">Start in engram</a>}
+        <a className="btn" data-small href={obsidian(d.vault, n.plan_path)}>Open plan</a>
         <Cmd label="Mark done" cmd={`sec study done ${n.id}`} />
       </div>
     </section>
@@ -244,14 +244,14 @@ export function Study() {
     return <>{bar}<Message title="Secretary isn't set up yet"><p>Run <code>/secretary:setup</code> in Claude Code, or <code>npx claude-secretary init</code> in a terminal, then reload this page.</p></Message></>;
   }
   if (state.status === 'offline') {
-    return <>{bar}<Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>;
+    return <>{bar}<Message title="Can't reach your vault" label="offline"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>;
   }
-  if (state.status === 'loading') return <>{bar}<main className={s.main} aria-busy="true"><div className={s.loading} aria-label="Loading your studies" /></main></>;
+  if (state.status === 'loading') return <>{bar}<Loading label="Loading your studies" columns="7fr 5fr" /></>;
   const d = state.data;
   if (!d.enabled) {
     return (
       <>{bar}
-        <Message title="Study support is off">
+        <Message title="Study support is off" label="study">
           <p>For students: exams and assignments from your calendar and school feeds, study plans booked before each exam, and this page. Turn it on with <code>/secretary:setup</code> (&ldquo;Are you a student?&rdquo;), or <code>sec init --non-interactive --set study_support=on</code>.</p>
           <p><a href="/">Back to today&rsquo;s briefing</a></p>
         </Message>
@@ -270,12 +270,12 @@ function StudyPage({ d }: { d: On }) {
   return (
     <>
       <TopBar current="/study" counts={counts} vault={`${d.vault} / ${d.root}`} />
-      <main className={s.main}>
+      <main className={`frame ${s.main}`}>
+        <header className={`page-head ${s.pagehead}`}>
+          <h1 className="page-title">The <em>term</em></h1>
+          {term && <span className="meta">{term}{d.term_end ? ` · ends ${shortDate(d.term_end)}` : ''}</span>}
+        </header>
         <div className={s.left}>
-          <header className={s.head}>
-            <h1>Study</h1>
-            {term && <span className={s.term}>{term}{d.term_end ? ` · ends ${shortDate(d.term_end)}` : ''}</span>}
-          </header>
           <NextUp d={d} />
           {d.missed_sessions > 0 && <p className={s.amber}>{d.missed_sessions} missed {d.missed_sessions === 1 ? 'session' : 'sessions'}. <Cmd label="Reschedule" cmd="sec study reschedule --dry-run" /></p>}
 
@@ -333,7 +333,7 @@ function StudyPage({ d }: { d: On }) {
               {d.engram.reviews_due === 0
                 ? <p className={s.empty}>No cards due. Nice.</p>
                 : <p>{d.engram.reviews_due} {d.engram.reviews_due === 1 ? 'card' : 'cards'} due{d.engram.live === 'db' ? ' (engram is closed; open it to review)' : ''}</p>}
-              {safe(d.engram.review_url) && d.engram.reviews_due > 0 && <div className={s.actions}><a className={s.button} href={safe(d.engram.review_url)} target="_blank" rel="noreferrer">Review now</a></div>}
+              {safe(d.engram.review_url) && d.engram.reviews_due > 0 && <div className={s.actions}><a className="btn" data-small href={safe(d.engram.review_url)} target="_blank" rel="noreferrer">Review now</a></div>}
             </section>
           )}
           {d.warnings.length > 0 && <p className={s.sub}>Calendar: {d.warnings.join(' · ')}</p>}

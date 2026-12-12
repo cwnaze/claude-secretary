@@ -1,14 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { TopBar } from '@/components/TopBar';
-import { DayPage, type TrackAction } from '@/components/DayPage';
-import { DayNotes } from '@/components/DayNotes';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { TopBar, homeCounts } from '@/components/TopBar';
+import { Dial } from '@/components/Dial';
+import { Agenda, BriefingPanel, HeldPanel, InboxLine, LedgerPanel, NowPanel, PeoplePanel, Stepper, dayName, useStepper } from '@/components/Today';
 import { EventDetails } from '@/components/EventDetails';
-import { Message } from '@/components/Message';
+import { Loading, Message } from '@/components/Message';
 import { useHome } from '@/lib/useHome';
+import { useApi } from '@/lib/useApi';
+import { type Placed, type TrackAction, readDay, hhmm } from '@/lib/day';
 import type { CalEvent } from '@/lib/types';
-import { addDays, minutesOf } from '@/lib/time';
+import type { StudyData } from '@/lib/study';
 import s from './page.module.css';
 
 // The selected day lives in ?date= so a reload or a bookmark keeps it.
@@ -17,82 +19,118 @@ function readDate(): string | null {
   return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
 }
 
+// Study is optional: the probe says whether to fetch it at all.
+function useStudy(): Extract<StudyData, { enabled: true }> | null {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    fetch('/api/study?probe=1', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((d) => setOn(d?.enabled === true)).catch(() => {});
+  }, []);
+  const st = useApi<StudyData>(on ? '/api/study' : null);
+  return st.status === 'ready' && st.data.enabled ? st.data : null;
+}
+
+// One column below 1080px: the agenda then sits after the inbox line instead of under the dial.
+function useNarrow(): boolean {
+  const [n, setN] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1080px)');
+    const on = () => setN(mq.matches); on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return n;
+}
+
 export default function Home() {
   const [date, setDate] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [open, setOpen] = useState<CalEvent | null>(null);
+  const [hover, setHover] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const [trackError, setTrackError] = useState<string | null>(null);
   useEffect(() => { setDate(readDate()); setReady(true); }, []);
   const [refresh, setRefresh] = useState(0);
   const state = useHome(ready ? date : null, refresh);
+  const study = useStudy();
+  const narrow = useNarrow();
 
   // The dashboard's second write (after Settings): one start/finish row in today's Time log note.
   // The server records its own clock and checks the block is on today's calendar.
-  const onTrack = useCallback(async (e: CalEvent, action: TrackAction) => {
-    let res: Response;
+  const onTrack = useCallback(async (p: Placed, action: TrackAction) => {
+    const e = p.e;
+    setPending(p.key); setTrackError(null);
     try {
-      res = await fetch('/api/timelog', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ action, uid: e.uid ?? '', summary: e.uid ? '' : (e.summary ?? ''), start: e.start }),
-      });
-    } catch { throw new Error('The time was not logged: the dashboard server stopped answering.'); }
-    const body = await res.json().catch(() => null);
-    setRefresh((n) => n + 1);
-    if (!res.ok) throw new Error(body?.message || 'The time was not logged.');
+      let res: Response;
+      try {
+        res = await fetch('/api/timelog', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+          body: JSON.stringify({ action, uid: e.uid ?? '', summary: e.uid ? '' : (e.summary ?? ''), start: e.start }),
+        });
+      } catch { throw new Error('The time was not logged: the dashboard server stopped answering.'); }
+      const body = await res.json().catch(() => null);
+      setRefresh((n) => n + 1);
+      if (!res.ok) throw new Error(body?.message || 'The time was not logged.');
+    } catch (err) {
+      setTrackError(err instanceof Error ? err.message : 'The time was not logged.');
+    } finally { setPending(null); }
   }, []);
 
   const go = useCallback((d: string | null) => {
-    setDate(d);
+    setDate(d); setHover(null);
     window.history.replaceState(null, '', d ? `/?date=${d}` : '/');
   }, []);
 
+  const data = state.status === 'ready' ? state.data : null;
+  const today = data ? data.now.slice(0, 10) : '';
+  const day = useMemo(() => (data ? readDay(data, today) : null), [data, today]);
+  const stepper = useStepper(data ?? ({ date: today } as never), today, go);
+
   if (state.status === 'not_set_up') {
-    return (
-      <>
-        <TopBar current="/" />
-        <Message title="Secretary isn't set up yet">
-          <p>Run <code>/secretary:setup</code> in Claude Code, or <code>npx claude-secretary init</code> in a terminal, then reload this page.</p>
-        </Message>
-      </>
-    );
+    return (<><TopBar current="/" /><Message title="Secretary isn't set up yet"><p>Run <code>/secretary:setup</code> in Claude Code, or <code>npx claude-secretary init</code> in a terminal, then reload this page.</p></Message></>);
   }
   if (state.status === 'offline') {
-    return (
-      <>
-        <TopBar current="/" />
-        <Message title="Can't reach your vault">
-          <p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p>
-        </Message>
-      </>
-    );
+    return (<><TopBar current="/" /><Message title="Can't reach your vault" label="offline"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>);
   }
-  if (state.status === 'loading') {
-    return (
-      <>
-        <TopBar current="/" />
-        <main className={s.main} aria-busy="true"><div className={s.loading} aria-label="Loading your day" /></main>
-      </>
-    );
-  }
+  if (!data || !day) return (<><TopBar current="/" /><Loading label="Loading your day" columns="minmax(0, 620px) minmax(0, 1fr)" /></>);
 
-  const { data } = state;
-  const today = data.now.slice(0, 10);
-  const nowMin = minutesOf(data.now);
-  const counts = {
-    '/inbox': { n: data.drafts.length + data.blocked.length, label: `${data.drafts.length} drafts, ${data.blocked.length} blocked` },
-  };
+  const { weekday, nth } = dayName(data.date);
+  const timed = day.placed.length;
+  const openEvent = (p: Placed) => setOpen(p.e);
+  const agenda = <Agenda data={data} day={day} hover={hover} onHover={setHover} onOpen={setOpen} onTrack={onTrack} pending={pending} trackError={trackError} />;
 
   return (
     <>
-      <TopBar current="/" counts={counts} vault={`${data.vault} / ${data.root}`} />
-      <main className={s.main}>
-        <DayPage
-          data={data} today={today} nowMin={nowMin}
-          onStep={(n) => go(addDays(data.date, n) === today ? null : addDays(data.date, n))}
-          onToday={() => go(null)}
-          onOpen={setOpen}
-          onTrack={onTrack}
-        />
-        <DayNotes data={data} today={today} />
+      <TopBar current="/" counts={homeCounts(data)} vault={`${data.vault} / ${data.root}`} now={data.now} />
+      <main className={`frame ${s.main}`}>
+        <div className={s.left}>
+          <section className={`panel ${s.dial}`} aria-labelledby="day-title">
+            <div className="plabel">
+              <span>the day, as a sky</span>
+              <b>24 h · {timed === 0 ? 'no events' : `${timed} lit`}</b>
+            </div>
+            <Dial
+              day={day} hover={hover} onHover={setHover} onOpen={openEvent}
+              center={day.isToday ? { big: hhmm(day.nowMin), small: 'now' } : { big: weekday.slice(0, 3), small: data.date.slice(5).replace('-', ' · ') }}
+            />
+            <div className={s.dialFoot}>
+              <h1 id="day-title" className={s.dayTitle}>{weekday} <em>{nth}</em></h1>
+              <Stepper isToday={day.isToday} onPrev={stepper.prev} onNext={stepper.next} onToday={stepper.today} />
+            </div>
+          </section>
+          {!narrow && agenda}
+        </div>
+
+        <div className={s.right}>
+          <NowPanel data={data} day={day} today={today} pending={pending} onTrack={onTrack} onOpen={setOpen} onToday={stepper.today} />
+          <div className={s.pair}>
+            <HeldPanel data={data} today={today} />
+            <LedgerPanel data={data} study={study} />
+          </div>
+          <InboxLine data={data} today={today} />
+          {narrow && agenda}
+          <BriefingPanel data={data} today={today} />
+          <PeoplePanel data={data} />
+        </div>
       </main>
       <EventDetails event={open} vault={data.vault} today={today} onClose={() => setOpen(null)} />
     </>

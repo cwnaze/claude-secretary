@@ -1,7 +1,7 @@
 'use client';
 
 import { TopBar } from './TopBar';
-import { Message } from './Message';
+import { Loading, Message } from './Message';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { clockAmPm, fromCreated, minutesOf, relativeDay, shortDate, unlink } from '@/lib/time';
@@ -59,7 +59,7 @@ export function Inbox() {
     return (
       <>
         <TopBar current="/inbox" />
-        <Message title="Can't reach your vault">
+        <Message title="Can't reach your vault" label="offline">
           <p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p>
         </Message>
       </>
@@ -69,7 +69,7 @@ export function Inbox() {
     return (
       <>
         <TopBar current="/inbox" />
-        <main className={s.main} aria-busy="true"><div className={s.loading} aria-label="Loading your inbox" /></main>
+        <Loading label="Loading your inbox" columns="5fr 7fr" />
       </>
     );
   }
@@ -88,7 +88,7 @@ export function Inbox() {
     return (
       <>
         <TopBar current="/inbox" counts={counts} vault={`${vault} / ${data.root}`} />
-        <Message title="Nothing from your inbox yet">
+        <Message title="Nothing from your inbox yet" label="inbox">
           <p>This page fills in when Claude goes through your mail. Ask it to &ldquo;go through my inbox&rdquo; and the triage, drafted replies and the threads you&rsquo;re waiting on will show up here.</p>
           <p>{send.line}</p>
           <p><a href="/">Back to today&rsquo;s briefing</a></p>
@@ -100,12 +100,12 @@ export function Inbox() {
   return (
     <>
       <TopBar current="/inbox" counts={counts} vault={`${vault} / ${data.root}`} />
-      <main className={s.main}>
+      <main className={`frame ${s.main}`}>
+        <header className={`page-head ${s.pagehead}`}>
+          <h1 className="page-title">Your <em>inbox</em></h1>
+          <span className="meta">{needsYou ? `${needsYou} for you` : 'Nothing held for you'}</span>
+        </header>
         <section className={s.left} aria-label="Waiting on you">
-          <header className={s.head}>
-            <h1>Inbox</h1>
-            <span className={s.total}>{needsYou ? `${needsYou} for you` : 'Nothing held for you'}</span>
-          </header>
           <p className={s.status}>
             {triage
               ? <>Last triaged {fromCreated(triage.created ?? undefined, today) ?? relativeDay(triage.date, today)}. </>
@@ -178,11 +178,8 @@ export function Inbox() {
 
         <section className={s.right} aria-label="Latest triage">
           {triage ? (
-            <>
-              <header className={s.head}>
-                <h1>{triage.date === today ? 'Today’s triage' : `Triage, ${shortDate(triage.date)}`}</h1>
-                <a className={s.total} href={obsidian(vault, triage.path)}>Open in Obsidian</a>
-              </header>
+            <div className={s.part}>
+              <h2 className={s.h2}>{triage.date === today ? 'Today’s triage' : `Triage, ${shortDate(triage.date)}`} <a className={s.total} href={obsidian(vault, triage.path)}>Open in Obsidian</a></h2>
               {triage.summary && <p className={s.lead}>{triage.summary}</p>}
               {buckets.length > 0 ? (
                 <ul className={s.counts} aria-label="Mail by bucket">
@@ -200,12 +197,12 @@ export function Inbox() {
                   {folded.map((b) => <Bucket key={b.name} b={b} />)}
                 </details>
               )}
-            </>
+            </div>
           ) : (
-            <>
-              <header className={s.head}><h1>Triage</h1></header>
+            <div className={s.part}>
+              <h2 className={s.h2}>Triage</h2>
               <p className={s.empty}>No triage yet. Ask Claude to &ldquo;go through my inbox&rdquo;: it sorts your mail into urgent, to reply, waiting and the rest, and the result shows here.</p>
-            </>
+            </div>
           )}
 
           {data.history.length > 0 && (

@@ -56,7 +56,7 @@ export function EventDetails({ event, vault, today, onClose }: { event: CalEvent
       {e && (
         <div className={s.card}>
           <header className={s.head}>
-            {e.deadline && <span className={s.kind}>{tag ? `Assignment · ${tag}` : 'Deadline'}</span>}
+            <span className={s.kind} data-due={e.deadline || undefined}>✦ {e.deadline ? (tag ? `Assignment · ${tag}` : 'Deadline') : e.allDay ? 'All day' : 'Event'}</span>
             <h2 id="event-title">{e.summary || 'Untitled'}</h2>
             <p className={s.when}>{when(e)}</p>
             <button type="button" className={s.close} onClick={() => ref.current?.close()} aria-label="Close">

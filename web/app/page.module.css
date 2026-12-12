@@ -1,21 +1,24 @@
-.main {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  max-width: 1600px; margin: 0 auto; position: relative;
-}
-/* The diary's spine: one rule down the middle of the spread. */
-.main::before {
-  content: ''; position: absolute; left: 50%; top: 32px; bottom: 32px; width: 1px; background: var(--line);
-}
+/* Today: the dial and its agenda on the left; what needs you, the inbox and the briefing on the right. */
+.main { display: grid; grid-template-columns: minmax(0, 620px) minmax(0, 1fr); gap: var(--gap); align-items: start; }
+.left, .right { display: grid; gap: var(--gap); align-content: start; min-width: 0; }
 
-.loading {
-  grid-column: 1 / -1; height: calc(100dvh - 56px);
-  background: repeating-linear-gradient(to bottom, transparent 0 calc(var(--hour-h) - 1px), var(--rule-soft) calc(var(--hour-h) - 1px) var(--hour-h));
-  background-position: 0 96px; background-repeat: no-repeat;
-  animation: settle 1.2s ease-out infinite alternate;
-}
-@keyframes settle { from { opacity: 0.4; } to { opacity: 1; } }
+.dial { display: flex; flex-direction: column; gap: 12px; min-height: 760px; }
+.dial > :global(.plabel) { flex: none; }
+.dial > div:nth-child(2) { flex: 1 1 auto; display: grid; place-items: center; }
+.dialFoot { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.dayTitle { font: 900 clamp(38px, 3.8vw, 54px)/0.95 var(--sans); letter-spacing: -0.03em; color: var(--headline); }
+.dayTitle em { display: block; font: 400 italic 0.97em/1 var(--serif); letter-spacing: 0; color: var(--body); }
 
-@media (max-width: 1023px) {
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); align-items: stretch; }
+
+@media (max-width: 1280px) {
+  .main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .dial { min-height: 0; }
+}
+/* One column: the agenda moves under the Now panel's neighbours, before the briefing. */
+@media (max-width: 1080px) {
   .main { grid-template-columns: minmax(0, 1fr); }
-  .main::before { display: none; }
+}
+@media (max-width: 640px) {
+  .pair { grid-template-columns: minmax(0, 1fr); }
 }
