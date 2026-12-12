@@ -16,6 +16,7 @@ const ORD = ['', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'sevent
 const WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
 const word = (n: number) => WORDS[n] ?? String(n);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 // "Thursday" + "the eleventh"
 export function dayName(date: string) {
@@ -23,13 +24,11 @@ export function dayName(date: string) {
   return { weekday: DAYS[d.getUTCDay()], nth: `the ${ORD[d.getUTCDate()]}` };
 }
 
-// A title as a display line: grotesque words, the last one in the italic serif, then a tail.
-export function Titled({ text, tail }: { text: string; tail?: string }) {
+// A title as a display line: the title in the grotesque, then the state in the italic serif
+// ("in progress."). The italic never lands on a number, fraction or parenthetical.
+export function Titled({ text, tail }: { text: string; tail: string }) {
   const t = text.trim() || 'Untitled';
-  const i = t.lastIndexOf(' ');
-  const head = i > 0 ? t.slice(0, i) : '';
-  const last = i > 0 ? t.slice(i + 1) : t;
-  return <>{head && `${head} `}<em>{last}{tail ? ',' : ''}</em>{tail ? ` ${tail}` : ''}</>;
+  return <>{t}, <em>{tail}</em></>;
 }
 
 /* ---------- Now ---------- */
@@ -44,11 +43,10 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
     const count = timed.length + day.allDay.length;
     return (
       <section className={`panel ${s.now}`} aria-labelledby="now-h">
-        <p className="plabel"><span>{relativeDay(data.date, today)}</span><b>{shortDate(data.date)}</b></p>
         <h2 id="now-h" className={s.nowH}>
-          {count === 0 ? <>Nothing <em>scheduled.</em></> : <>{plural(count, 'event')}, <em>first at {timed[0] ? hhmm(timed[0].start) : 'all day'}.</em></>}
+          {count === 0 ? <>Nothing <em>scheduled.</em></> : <>{plural(count, 'event')} <em>{day.isPast ? 'behind,' : 'ahead,'}</em> {timed[0] ? `first at ${hhmm(timed[0].start)}.` : 'all day.'}</>}
         </h2>
-        <p className={s.nowSub}>{day.isPast ? 'A day that has gone by' : 'Looking ahead'}{day.deadlines.length ? ` · ${plural(day.deadlines.length, 'deadline')}` : ''}{day.free ? ` · open ${hhmm(day.free.start)}–${hhmm(day.free.end)}` : ''}</p>
+        <p className={s.nowSub}>{cap(relativeDay(data.date, today))}, {shortDate(data.date)} · {day.isPast ? 'a day that has gone by' : 'looking ahead'}{day.deadlines.length ? ` · ${plural(day.deadlines.length, 'deadline')}` : ''}{day.free ? ` · open ${hhmm(day.free.start)}–${hhmm(day.free.end)}` : ''}</p>
         <div className={s.actions}><button type="button" className="btn" data-primary onClick={onToday}>Back to today</button></div>
       </section>
     );
@@ -57,9 +55,9 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
     const any = day.placed.length > 0;
     return (
       <section className={`panel ${s.now}`} aria-labelledby="now-h">
-        <p className="plabel"><span>now</span><b>{hhmm(day.nowMin)}</b></p>
         <h2 id="now-h" className={s.nowH}>{any ? <>Nothing <em>left,</em> today.</> : <>A clear <em>day.</em></>}</h2>
         <p className={s.nowSub}>
+          {`Now ${hhmm(day.nowMin)} · `}
           {day.free ? `Open ${hhmm(day.free.start)}–${hhmm(day.free.end)}, your longest free stretch.` : any ? 'Everything on the calendar is behind you.' : 'Nothing on the calendar. Ask Claude to block time for what matters.'}
         </p>
       </section>
@@ -70,6 +68,7 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
   const e = p.e;
   const after = isNow ? day.next : day.placed.find((x) => x.start > p.start && x !== p && x.e.status !== 'CANCELLED');
   const bits = [
+    `${hhmm(p.start)}–${hhmm(p.end)}`,
     t?.open ? `Started ${t.open.start.slice(11, 16)}` : isNow ? `Since ${hhmm(p.start)}` : day.nowMin < p.start ? `In ${duration(p.start - day.nowMin)}` : null,
     t?.open ? `${duration(Math.max(0, t.open.elapsed_min))} so far` : null,
     t?.done ? `done in ${duration(t.done.actual_min)}` : null,
@@ -80,12 +79,11 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
   const tail = t?.open ? 'in progress.' : isNow ? (t?.done ? 'done.' : 'underway.') : 'up next.';
   return (
     <section className={`panel ${s.now}`} aria-labelledby="now-h" data-live={isNow || undefined}>
-      <p className="plabel"><span>{isNow ? 'now' : 'next'}</span><b>{hhmm(p.start)} — {hhmm(p.end)}</b></p>
       <h2 id="now-h" className={s.nowH}><Titled text={e.summary || 'Untitled'} tail={tail} /></h2>
       <p className={s.nowSub}>{bits.join(' · ')}</p>
       <div className={s.actions}>
         {t?.action && (
-          <button type="button" className="btn" data-primary disabled={pending === p.key} aria-busy={pending === p.key || undefined} onClick={() => onTrack(p, t.action!)}>
+          <button type="button" className="btn" data-primary data-press disabled={pending === p.key} aria-busy={pending === p.key || undefined} onClick={() => onTrack(p, t.action!)}>
             {pending === p.key ? 'Saving…' : t.action === 'start' ? 'Start' : 'Finish'}
           </button>
         )}
@@ -136,7 +134,7 @@ export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
     })),
   ];
   const waiting = data.followups.waiting_on_others;
-  const shown = rows.slice(0, 5);
+  const shown = rows.slice(0, waiting > 0 ? 3 : 4);
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
       <h2 id="held-h" className="plabel"><span>held for you</span><b>{rows.length}</b></h2>
@@ -175,7 +173,6 @@ export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<St
   const limit = budgeted.reduce((t, c) => t + (c.limit ?? 0), 0);
   const spentIn = budgeted.reduce((t, c) => t + c.spent, 0);
   const ratio = limit > 0 ? spentIn / limit : 0;
-  const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
   const over = data.spend.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit);
   const top = data.spend.categories.find((c) => c.spent > 0);
   const inv = data.invoices[0];
@@ -204,7 +201,7 @@ export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<St
         <div className={s.study}>
           <h2 className="plabel"><span>study</span><Link href="/study">{exam ? exam.course : 'courses'}</Link></h2>
           {exam ? (
-            <p className={s.fig}>{exam.days}<em> {exam.days === 1 ? 'day' : 'days'} to {exam.title.startsWith(exam.course) ? exam.title.slice(exam.course.length).trim() || exam.title : exam.title}</em></p>
+            <p className={s.bigFig}>{exam.days}<em> {exam.days === 1 ? 'day' : 'days'} to {exam.title.startsWith(exam.course) ? exam.title.slice(exam.course.length).trim() || exam.title : exam.title}</em></p>
           ) : <p className={`empty ${s.gapTop}`}>No exams in the next 30 days.</p>}
           {n && <p className="sub">{n.now ? 'Studying now' : `Next session ${relativeDay(n.start.slice(0, 10), study.today)} ${n.start.slice(11, 16)}`} · {n.title}</p>}
         </div>
@@ -285,7 +282,7 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
           </button>
           {state === 'now' && !t?.action && <span className="tag" data-tone="accent">now</span>}
           {t?.action && (
-            <button type="button" className="btn" data-small data-primary={t.action === 'finish' || undefined}
+            <button type="button" className="btn" data-small data-press data-primary={t.action === 'finish' || undefined}
               disabled={pending === p.key} aria-busy={pending === p.key || undefined}
               aria-label={`${t.action === 'start' ? 'Start' : 'Finish'} ${e.summary || 'Untitled'}`} onClick={() => onTrack(p, t.action!)}>
               {t.action === 'start' ? 'Start' : 'Finish'}

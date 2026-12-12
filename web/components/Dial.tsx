@@ -14,7 +14,7 @@ import s from './Dial.module.css';
 const RINGS = 6;
 const POINTS = 48;
 const FPS = 12; // ambient twinkle needs very few frames; arrivals run at full rate until settled
-const SETTLE_MS = 1100;
+const SETTLE_MS = 1600;
 
 type RGB = [number, number, number];
 type Palette = Record<'headline' | 'body' | 'muted' | 'accent' | 'alert' | 'ok' | 'panel', RGB>;
@@ -90,6 +90,23 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
       ctx.clearRect(0, 0, S, S);
       const introP = still ? 1 : ease((t - st.intro) / SETTLE_MS);
       let busy = !still && introP < 1;
+
+      // Penumbra: a faint lit core, and an atmosphere around now and the current block.
+      const glow = (x: number, y: number, r: number, c: RGB, a: number) => {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, rgba(c, a)); g.addColorStop(1, rgba(c, 0));
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      };
+      glow(C, C, ringR(3), pal.headline, 0.06 * introP);
+      if (d.current) {
+        const mid = (d.current.start + Math.min(d.current.end, 1440)) / 2;
+        const a = (mid / 1440) * Math.PI * 2 - Math.PI / 2;
+        glow(C + Math.cos(a) * ringR(1), C + Math.sin(a) * ringR(1), 95 * k, pal.accent, 0.13 * introP);
+      }
+      if (d.isToday) {
+        const a = (d.nowMin / 1440) * Math.PI * 2 - Math.PI / 2;
+        glow(C + Math.cos(a) * ringR(3), C + Math.sin(a) * ringR(3), 60 * k, pal.accent, 0.12 * introP);
+      }
       const now = d.nowMin;
       const lit = new Map<string, { p: Placed; rings: number[] }>();
       for (const p of d.placed) lit.set(p.key, { p, rings: ringsOf(p) });
@@ -99,9 +116,10 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
         for (let i = 0; i < POINTS; i++) {
           const a0 = i * 30; const a1 = a0 + 30;
           const ang = ((i + 0.5) / POINTS) * Math.PI * 2 - Math.PI / 2;
-          let col: string; let r = 2.1 * k; let off = 0; let hollow = false;
+          let col: string; let r = 2.1 * k; let off = 0; let hollow = false; let sx = 0; let sy = 0;
           const tw = still ? 0.5 : 0.5 + 0.5 * Math.sin((t / 1000) * ((Math.PI * 2) / (7 + ((i * 7 + ring * 3) % 6))) + i * 1.7 + ring * 2.3);
-          let base = (0.08 + tw * 0.09) * introP;
+          // Luminance falls off from the core rings outward.
+          let base = (0.08 + tw * 0.09) * (1.3 - ring * 0.13) * introP;
           if (ring === 5 && a0 >= d.workStart && a1 <= d.workEnd) base += 0.1 * introP;
           col = rgba(pal.headline, base);
 
@@ -111,7 +129,13 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
               const born = st.born.get(p.key) ?? 0;
               const prog = still ? 1 : ease((t - born) / SETTLE_MS);
               if (prog < 1) busy = true;
-              off = (1 - prog) * 22 * k;
+              // Arrivals drift in as particles from a scattered start and settle into place.
+              const seed = Math.sin((i + 1) * 12.9898 + (ring + 1) * 78.233) * 43758.5453;
+              const jitter = seed - Math.floor(seed);
+              off = (1 - prog);
+              sx = Math.cos(jitter * Math.PI * 2) * (26 + jitter * 46) * k * off;
+              sy = Math.sin(jitter * Math.PI * 2) * (26 + jitter * 46) * k * off;
+              off *= 10 * k;
               const isHover = st.hover === p.key;
               const cancelled = p.e.status === 'CANCELLED';
               const isCur = d.current?.key === p.key;
@@ -127,7 +151,7 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
             col = rgba(pal.ok, 0.55 * introP); r = 2.6 * k;
           }
           const R2 = R + off;
-          const x = C + Math.cos(ang) * R2; const y = C + Math.sin(ang) * R2;
+          const x = C + Math.cos(ang) * R2 + sx; const y = C + Math.sin(ang) * R2 + sy;
           ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
           if (hollow) { ctx.strokeStyle = col; ctx.lineWidth = 1.2 * k; ctx.stroke(); }
           else { ctx.fillStyle = col; ctx.fill(); }

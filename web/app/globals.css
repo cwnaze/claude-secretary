@@ -94,6 +94,9 @@
   }
 }
 
+/* The ✦ mark and the fold chevron, drawn (the label fonts carry no such glyphs). */
+:root { --sparkle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 0c.5 4.6 2.9 7 7.5 8-4.6 1-7 3.4-7.5 8-.5-4.6-2.9-7-7.5-8C5.1 7 7.5 4.6 8 0Z'/%3E%3C/svg%3E"); --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5 10.5 8 6 12.5'/%3E%3C/svg%3E"); }
+
 /* A control's border has to read at 3:1, which the panel seam deliberately does not. */
 :root { --line: color-mix(in srgb, var(--muted) 62%, var(--seam)); --hover: color-mix(in srgb, var(--headline) 7%, transparent); }
 
@@ -142,7 +145,29 @@ html { scrollbar-color: var(--seam) transparent; }
   font: 400 11px/1.5 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted);
 }
 .plabel { flex-wrap: wrap; row-gap: 2px; }
-.plabel > :first-child::before { content: '✦\00a0'; }
+.plabel > :first-child::before, .spark::before {
+  content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; vertical-align: -1px;
+  background: var(--headline); -webkit-mask: var(--sparkle) center / contain no-repeat; mask: var(--sparkle) center / contain no-repeat;
+}
+
+/* <details> folds: an authored chevron instead of the browser's triangle. */
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before {
+  content: ''; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px;
+  background: currentColor; -webkit-mask: var(--chevron) center / contain no-repeat; mask: var(--chevron) center / contain no-repeat;
+  transition: transform 200ms var(--ease);
+}
+details[open] > summary::before { transform: rotate(90deg); }
+
+/* The page's one raised press: Start and Finish lift 4px and press in. */
+.btn[data-press] {
+  transform: translateY(-4px);
+  box-shadow: 0 4px 0 color-mix(in srgb, var(--headline) 55%, var(--ground)), 0 10px 18px -8px rgba(0, 0, 0, 0.45);
+  transition: transform 120ms var(--ease), box-shadow 120ms var(--ease), background-color 160ms var(--ease);
+}
+.btn[data-press]:active:not(:disabled) { transform: translateY(0); box-shadow: 0 0 0 color-mix(in srgb, var(--headline) 55%, var(--ground)); }
+.btn[data-press]:disabled { transform: none; box-shadow: none; }
 .plabel b, .plabel a { font-weight: 400; color: var(--headline); text-decoration: none; white-space: nowrap; }
 .plabel a:hover { color: var(--accent); }
 h2.plabel, h3.plabel { font-weight: 400; }
@@ -209,9 +234,6 @@ h2.plabel, h3.plabel { font-weight: 400; }
 .page-head .meta { margin-left: auto; font: 400 11px/1.5 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
 .page-head .meta a { color: var(--headline); }
 
-/* Arrival: things settle into place once. Visible by default; motion only adds. */
-@keyframes settle { from { opacity: 0.3; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.arrive { animation: settle 700ms var(--ease) both; }
 @keyframes breathe { from { opacity: 0.45; } to { opacity: 1; } }
 
 @media (max-width: 760px) {

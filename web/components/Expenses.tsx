@@ -130,31 +130,25 @@ export function Expenses() {
           </nav>
         </header>
         <section className={s.left} aria-label="Budget">
-          <dl className={`${s.part} ${s.figures}`} data-stale={stale || undefined}>
-            <div>
-              <dt>{isCurrent ? `Spent in ${monthName(d.month)} so far` : `Spent in ${monthName(d.month)}`}</dt>
-              <dd>{money(d.total, cur)}</dd>
-              <dd className={s.figSub}>
-                {others ? `plus ${others}` : d.previous.count === 0 ? `Nothing in ${monthName(d.previous.month)}`
-                  : `${money(Math.abs(diff), cur)} ${diff >= 0 ? 'more' : 'less'} than ${monthName(d.previous.month)}`}
-              </dd>
-            </div>
-            <div>
-              <dt>Monthly budget</dt>
-              <dd>{limit ? money(limit, cur) : '—'}</dd>
-              <dd className={s.figSub} data-tone={limit && budgetSpent > limit ? 'alert' : undefined}>
-                {limit ? (budgetSpent > limit ? `${money(budgetSpent - limit, cur)} over` : `${money(limit - budgetSpent, cur)} left`) : 'No limits set'}
-              </dd>
-            </div>
-            <div>
-              <dt>Waiting to be paid back</dt>
-              <dd>{money(d.reimbursements.totals_by_currency[cur] ?? 0, cur)}</dd>
-              <dd className={s.figSub}>
-                {owedOther ? `plus ${owedOther}` : d.reimbursements.items.length === 0 ? 'Nothing pending'
-                  : `${d.reimbursements.items.length} ${d.reimbursements.items.length === 1 ? 'expense' : 'expenses'}, any month`}
-              </dd>
-            </div>
-          </dl>
+          <section className={`${s.part} ${s.summary}`} data-stale={stale || undefined} aria-label={`${monthName(d.month)} so far`}>
+            <p className={s.fig}>{money(d.total, cur)} <em>{isCurrent ? 'spent so far' : `spent in ${monthName(d.month)}`}</em></p>
+            <ul className={s.prose}>
+              <li>
+                {others ? `Plus ${others} in other currencies.` : d.previous.count === 0 ? `Nothing was logged in ${monthName(d.previous.month)}.`
+                  : `${money(Math.abs(diff), cur)} ${diff >= 0 ? 'more' : 'less'} than ${monthName(d.previous.month)}.`}
+              </li>
+              <li data-tone={limit && budgetSpent > limit ? 'alert' : undefined}>
+                {limit
+                  ? <>Budget {money(limit, cur)} a month: {budgetSpent > limit ? `${money(budgetSpent - limit, cur)} over.` : `${money(limit - budgetSpent, cur)} left.`}</>
+                  : 'No budget limits set yet.'}
+              </li>
+              <li>
+                {(d.reimbursements.totals_by_currency[cur] ?? 0) > 0 || owedOther
+                  ? <>{money(d.reimbursements.totals_by_currency[cur] ?? 0, cur)}{owedOther ? ` plus ${owedOther}` : ''} waiting to be paid back, from {d.reimbursements.items.length} {d.reimbursements.items.length === 1 ? 'expense' : 'expenses'} in any month.</>
+                  : 'Nothing waiting to be paid back.'}
+              </li>
+            </ul>
+          </section>
 
           <div className={s.part}>
             <h2 className={s.h2}>Budget by category</h2>

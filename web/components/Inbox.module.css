@@ -12,7 +12,10 @@
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 6px;
   font: 400 11px/1.5 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted);
 }
-.h2::before { content: '✦'; margin-right: -6px; }
+.h2::before {
+  content: ''; align-self: center; width: 10px; height: 10px; margin-right: -4px;
+  background: var(--headline); -webkit-mask: var(--sparkle) center / contain no-repeat; mask: var(--sparkle) center / contain no-repeat;
+}
 .h2 small { font: inherit; color: var(--headline); }
 .h2 a { margin-left: auto; color: var(--headline); text-decoration: none; }
 .h2 a:hover { color: var(--accent); }

@@ -12,7 +12,10 @@
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 6px;
   font: 400 11px/1.5 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted);
 }
-.h2::before { content: '✦'; margin-right: -6px; }
+.h2::before {
+  content: ''; align-self: center; width: 10px; height: 10px; margin-right: -4px;
+  background: var(--headline); -webkit-mask: var(--sparkle) center / contain no-repeat; mask: var(--sparkle) center / contain no-repeat;
+}
 .h2 small { font: inherit; color: var(--headline); }
 .h2 a { margin-left: auto; color: var(--headline); text-decoration: none; }
 .h2 a:hover { color: var(--accent); }
@@ -46,17 +49,14 @@ p.sub { margin-top: 8px; }
 /* Expenses: the month's figures and budget left, the ledger table right. */
 .switcher { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .switcher .select, .switcher :global(.select) { width: auto; min-height: 32px; border-radius: 999px; padding: 0 36px 0 16px; font: 600 14px/1 var(--sans); }
-.figures[data-stale], .right[data-stale] { opacity: 0.55; transition: opacity 160ms var(--ease); }
+.right[data-stale] { opacity: 0.55; transition: opacity 160ms var(--ease); }
 
-.figures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
-.figures div { display: flex; flex-direction: column; min-width: 0; padding-top: 18px; }
-.figures div:first-child { grid-column: 1 / -1; padding: 0 0 18px; border-bottom: 1px solid var(--seam); }
-.figures div:first-child dd:not(.figSub) { font-size: clamp(40px, 3.6vw, 56px); }
-.figures div:nth-child(3) { padding-left: 18px; margin-left: 18px; border-left: 1px solid var(--seam); }
-.figures dt { order: 1; font: 400 10.5px/1.5 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
-.figures dd { order: 2; margin-top: 8px; font: 900 clamp(22px, 2vw, 30px)/1 var(--sans); white-space: nowrap; letter-spacing: -0.025em; color: var(--headline); overflow-wrap: anywhere; }
-.figures dd.figSub { order: 3; margin-top: 6px; font: 500 12.5px/1.4 var(--sans); letter-spacing: 0; color: var(--muted); }
-.figures dd.figSub[data-tone='alert'] { color: var(--alert); font-weight: 600; }
+/* The month in a sentence: one figure in the grotesque, its words in the serif, then prose. */
+.summary[data-stale] { opacity: 0.55; }
+.fig { font: 900 clamp(40px, 3.6vw, 56px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); overflow-wrap: anywhere; }
+.fig em { font: 400 italic 0.46em/1 var(--serif); letter-spacing: 0; color: var(--body); white-space: nowrap; }
+.prose { margin-top: 16px; display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 14px; max-width: 60ch; }
+.prose li[data-tone='alert'] { color: var(--alert); font-weight: 600; }
 
 .h3 { margin-top: 18px; font: 400 10.5px/1.5 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--headline); }
 

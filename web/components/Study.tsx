@@ -59,6 +59,12 @@ function Cmd({ cmd, label }: { cmd: string; label: string }) {
   );
 }
 
+// "Practice exam" → "Practice" + italic "exam": the italic is always the task noun, never a number.
+function PhaseTitle({ label }: { label: string }) {
+  const i = label.lastIndexOf(' ');
+  return i < 0 ? <em>{label}</em> : <>{label.slice(0, i)} <em>{label.slice(i + 1)}</em></>;
+}
+
 function NextUp({ d }: { d: On }) {
   const n = d.next_session;
   if (!n) {
@@ -71,10 +77,11 @@ function NextUp({ d }: { d: On }) {
   }
   return (
     <section className={s.next} aria-labelledby="next-h">
-      <h2 id="next-h" className={s.h2}>{n.now ? 'Now' : 'Next up'}</h2>
-      <p className={s.nextWhen}>{n.now ? `Until ${clockAmPm(minutesOf(n.end))}` : when(n.start, d.today)} · {hours(n.minutes)}</p>
-      <p className={s.nextTitle}>{PHASE[n.phase] ?? n.phase}{n.title.includes(' · ') ? ` · ${n.title.split(' · ').slice(1).join(' · ')}` : ''}</p>
-      <p className={s.sub}>{n.plan.replace(/ study plan$/, '')}</p>
+      <h2 id="next-h" className={s.nextTitle}><PhaseTitle label={PHASE[n.phase] ?? n.phase} /></h2>
+      <p className={s.sub}>
+        {[n.now ? `Now, until ${clockAmPm(minutesOf(n.end))}` : `Next up ${when(n.start, d.today)}`, hours(n.minutes),
+          n.title.includes(' · ') ? n.title.split(' · ').slice(1).join(' · ') : null, n.plan.replace(/ study plan$/, '')].filter(Boolean).join(' · ')}
+      </p>
       <div className={s.actions}>
         {safe(n.url) && <a className="btn" data-small href={safe(n.url)} target="_blank" rel="noreferrer">Start in engram</a>}
         <a className="btn" data-small href={obsidian(d.vault, n.plan_path)}>Open plan</a>
@@ -122,7 +129,7 @@ function Week({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
   const byDay = (day: string) => d.week.filter((w) => w.date === day);
   const label = (w: WeekItem) => (w.kind === 'deadline' ? `Due ${w.due && w.due.length > 10 ? clockAmPm(minutesOf(w.due)) : ''}` : w.all_day ? 'All day' : clockAmPm(minutesOf(w.start)));
   return (
-    <ol className={s.week}>
+    <div className={s.weekWrap}><ol className={s.week}>
       {days.map((day) => {
         const items = byDay(day);
         const dt = new Date(`${day}T00:00:00Z`);
@@ -133,7 +140,7 @@ function Week({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
               <ul>
                 {items.map((w, i) => (
                   <li key={i} className={s.chip} data-kind={w.kind} data-c={colorOf(w.course)}>
-                    <small>{label(w)}</small>{w.summary}
+                    <small>{label(w)}</small>{w.summary.replace(/\s*\[[^\]]*\]\s*$/, '') || w.summary}
                   </li>
                 ))}
               </ul>
@@ -141,7 +148,7 @@ function Week({ d, colorOf }: { d: On; colorOf: (c: string) => number }) {
           </li>
         );
       })}
-    </ol>
+    </ol></div>
   );
 }
 

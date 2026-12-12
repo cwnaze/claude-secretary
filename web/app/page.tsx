@@ -118,18 +118,19 @@ export default function Home() {
             </div>
           </section>
           {!narrow && agenda}
+          {!narrow && <PeoplePanel data={data} />}
         </div>
 
         <div className={s.right}>
           <NowPanel data={data} day={day} today={today} pending={pending} onTrack={onTrack} onOpen={setOpen} onToday={stepper.today} />
+          <InboxLine data={data} today={today} />
           <div className={s.pair}>
             <HeldPanel data={data} today={today} />
             <LedgerPanel data={data} study={study} />
           </div>
-          <InboxLine data={data} today={today} />
           {narrow && agenda}
           <BriefingPanel data={data} today={today} />
-          <PeoplePanel data={data} />
+          {narrow && <PeoplePanel data={data} />}
         </div>
       </main>
       <EventDetails event={open} vault={data.vault} today={today} onClose={() => setOpen(null)} />

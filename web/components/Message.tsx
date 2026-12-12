@@ -1,17 +1,19 @@
 import s from './Message.module.css';
 
-// "Can't reach your vault" → "Can't reach your" + italic "vault". The serif word is the world's accent.
+// "Can't reach your vault" → "Can't reach your" + italic "vault". The serif word is the world's
+// accent, chosen by rule: the last plain word, never a number, fraction or parenthetical.
 export function Headline({ text, className }: { text: string; className?: string }) {
-  const i = text.trimEnd().lastIndexOf(' ');
-  if (i < 0) return <h1 className={className}><em>{text}</em></h1>;
-  return <h1 className={className}>{text.slice(0, i)} <em>{text.slice(i + 1)}</em></h1>;
+  const words = text.trim().split(/\s+/);
+  let i = words.length - 1;
+  while (i > 0 && !/^[A-Za-z][A-Za-z'’-]*[.,;:!?]?$/.test(words[i])) i--;
+  return <h1 className={className}>{words.slice(0, i).join(' ')}{i > 0 ? ' ' : ''}<em>{words[i]}</em>{i < words.length - 1 ? ` ${words.slice(i + 1).join(' ')}` : ''}</h1>;
 }
 
 // A full-page state: setup needed, server down, nothing recorded yet.
 export function Message({ title, label = 'secretary', children }: { title: string; label?: string; children: React.ReactNode }) {
   return (
     <main className="frame">
-      <section className={`panel arrive ${s.panel}`}>
+      <section className={`panel ${s.panel}`}>
         <p className="plabel"><span>{label}</span></p>
         <Headline text={title} className={`display ${s.h}`} />
         <div className={s.body}>{children}</div>

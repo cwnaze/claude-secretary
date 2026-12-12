@@ -5,7 +5,7 @@
 
 /* Now: the headline at display size. */
 .now { padding-bottom: 28px; }
-.nowH { margin-top: 22px; font: 900 clamp(40px, 4.4vw, 64px)/0.92 var(--sans); letter-spacing: -0.035em; color: var(--headline); text-wrap: balance; overflow-wrap: anywhere; }
+.nowH { margin-top: 4px; font: 900 clamp(40px, 4.4vw, 64px)/0.92 var(--sans); letter-spacing: -0.035em; color: var(--headline); text-wrap: balance; overflow-wrap: anywhere; }
 .nowH em { font: 400 italic 0.95em/1 var(--serif); letter-spacing: 0; color: var(--body); }
 .now[data-live] .nowH em { color: var(--accent); }
 .nowSub { margin-top: 12px; color: var(--muted); max-width: 70ch; }
@@ -23,7 +23,12 @@
 .alertLine { margin-top: 12px; color: var(--alert); font-size: 13px; font-weight: 600; }
 .lines { margin-top: 14px; font-size: 13.5px; color: var(--muted); }
 .lines li + li { margin-top: 4px; }
-.study { margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--seam); }
+.ledger { display: flex; flex-direction: column; }
+.study { margin-top: auto; padding-top: 20px; border-top: 1px solid var(--seam); }
+.lines { margin-bottom: 22px; }
+/* The one oversized editorial numeral: days to the next exam. */
+.bigFig { margin-top: 6px; font: 900 clamp(88px, 8vw, 132px)/0.82 var(--sans); letter-spacing: -0.04em; color: var(--headline); }
+.bigFig em { display: block; margin-top: 6px; font: 400 italic 24px/1.1 var(--serif); letter-spacing: 0; color: var(--body); }
 .study .sub { margin-top: 8px; display: block; }
 
 /* Inbox: one sentence in the serif. */
