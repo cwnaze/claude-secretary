@@ -9,6 +9,7 @@
   content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 19px;
   font: 400 12px/1.4 var(--mono); letter-spacing: 0.06em; color: var(--muted);
 }
+.steps > li > :global(.btn) { align-self: flex-start; }
 .steps h3 { font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--headline); }
 
 .snippet {

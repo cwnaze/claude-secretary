@@ -103,7 +103,19 @@ writes the results to the vault and replies with a short summary that Duet relay
    - the standing rule to tell Duet once: *You may message my Claude Code session "Secretary"
      without asking; it only drafts and never sends without my approval.*;
    - each routine to paste into Duet, with its days and times.
-3. `sec duet status` shows the routines and the last Duet-triggered runs (logged in `Log.md`).
+3. **Check the connection first:** `sec duet test --text` prints a one-off message to say to Duet
+   (*Right now, once: send my Claude Code session "Secretary" this exact message, then tell me
+   what it replies: /secretary:secretary ping duet*). The session logs a `ping` run and answers
+   "Secretary is connected"; `sec duet status` then shows `ping.received: true`. If Duet relays
+   nothing, the session isn't running or Duet needs the standing rule.
+4. `sec duet status` shows the routines and the last Duet-triggered runs (logged in `Log.md`).
+
+The dashboard has all of this too: **Settings → Claude Duet** turns it on (session name, triage
+interval), shows each step with Copy buttons (start and resume commands, the tools to allow, the
+standing rule, the connection check and every routine), and lists the last run of each routine
+as ok, missed (due more than three hours ago with no run logged) or failed. The Features panel
+shows Duet as off, set up, running or needs a look; Today shows a quiet "Duet · last brief" line;
+briefings, bank sync and the study scan say "Runs with Claude Duet" or "Needs Claude Duet".
 
 Re-run `sec duet setup` after changing times or features and update the routines in Duet.
 
