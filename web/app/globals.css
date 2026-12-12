@@ -289,9 +289,9 @@ h2.plabel, h3.plabel { font-weight: 400; }
   main.frame > :nth-child(n+7), .stagger > :nth-child(n+7) { animation-delay: 300ms; }
   main.frame[aria-busy='true'] > *, main.frame[aria-busy='true'] .stagger > * { animation: none; }
 
-  /* Rows that arrive slide in; rows marked leaving fade out before they go. */
+  /* Rows that arrive, leave and move are animated by components/Motion.tsx (stars + FLIP); a row
+     marked leaving by its component fades before it goes. */
   [data-rows] > li { transition: opacity 320ms var(--ease), translate 320ms var(--ease); }
-  @starting-style { [data-rows] > li { opacity: 0; translate: 0 6px; } }
   [data-rows] > li[data-leaving] { opacity: 0; translate: -6px 0; }
 
   /* Buttons: a small give on press; the raised Start/Finish keeps its own key travel. */
@@ -303,7 +303,7 @@ h2.plabel, h3.plabel { font-weight: 400; }
   ::view-transition-old(root) { animation: 160ms var(--ease) both vt-out; }
   ::view-transition-new(root) { animation: 320ms var(--ease) both vt-in; }
 }
-@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); filter: blur(4px); } 60% { filter: blur(0); } to { opacity: 1; transform: none; filter: none; } }
 @keyframes vt-out { to { opacity: 0; } }
 @keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
 /* A hidden tab runs nothing. */
@@ -317,6 +317,68 @@ h2.plabel, h3.plabel { font-weight: 400; }
   .plabel { flex-wrap: wrap; row-gap: 2px; }
   .plabel > span { white-space: normal; }
   .panel { padding: 20px; }
+}
+
+/* ---------- Motion pass (#53): one grammar of stars, springs and resolves ---------- */
+:root {
+  /* A critically-damped spring with a small overshoot, for things the hand moves. */
+  --spring: linear(0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017 19.4%, 1.067, 1.099 24.3%, 1.108 26%, 1.104, 1.089 30.3%, 1.019 39.5%, 0.997 44.9%, 0.993 50.4%, 1);
+}
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes meter { from { transform: scaleX(0); } }
+@keyframes glint { 40% { background-color: var(--accent); transform: scale(1.7) rotate(45deg); } }
+@keyframes ring-in { from { outline-offset: 7px; outline-color: transparent; } }
+@keyframes pop { 50% { transform: scale(1.06); } }
+@keyframes outcome-in { from { opacity: 0; clip-path: inset(0 100% 0 0); transform: translateX(-4px); } to { opacity: 1; clip-path: inset(0); transform: none; } }
+@keyframes wash { from { clip-path: circle(0 at var(--wash-x) var(--wash-y)); } to { clip-path: circle(var(--wash-r) at var(--wash-x) var(--wash-y)); } }
+
+/* The overlay sky (lib/sky.ts): one click-through canvas over the page. */
+canvas[data-sky] { position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 60; pointer-events: none; }
+/* Empty states: slow stars drift behind the sentence. */
+.empty { position: relative; isolation: isolate; }
+canvas[data-drift] { position: absolute; inset: -18px -12px; width: calc(100% + 24px); height: calc(100% + 36px); z-index: -1; pointer-events: none;
+  -webkit-mask: radial-gradient(closest-side, black 55%, transparent); mask: radial-gradient(closest-side, black 55%, transparent); }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Meters fill to their value; changes glide. */
+  [data-meter] { transform-origin: left center; animation: meter 900ms 200ms var(--ease) both; transition: transform 700ms var(--ease); }
+  [data-strip] > i { animation: fade-in 360ms var(--ease) both; }
+  [data-strip] > i[data-on] { animation: fade-in 360ms var(--ease) both, pop 420ms var(--spring) both; }
+  [data-strip] > i:nth-child(2) { animation-delay: 40ms; } [data-strip] > i:nth-child(3) { animation-delay: 80ms; }
+  [data-strip] > i:nth-child(4) { animation-delay: 120ms; } [data-strip] > i:nth-child(5) { animation-delay: 160ms; }
+  [data-strip] > i:nth-child(6) { animation-delay: 200ms; } [data-strip] > i:nth-child(7) { animation-delay: 240ms; }
+  [data-strip] > i:nth-child(8) { animation-delay: 280ms; } [data-strip] > i:nth-child(9) { animation-delay: 320ms; }
+  [data-strip] > i:nth-child(10) { animation-delay: 360ms; }
+
+  /* Stars from the loader land on each panel's sparkle, which glints. */
+  :root[data-glint] main .plabel > :first-child::before { animation: glint 900ms var(--ease); }
+
+  /* Focus rings draw in instead of appearing. */
+  :focus-visible { animation: ring-in 260ms var(--spring); }
+
+  /* Hands-on controls answer on a spring. */
+  .btn:not([data-press]) { transition: background-color 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease), transform 320ms var(--spring); }
+  .btn:not([data-press]):active:not(:disabled) { transform: scale(0.96); transition-duration: 160ms, 160ms, 160ms, 90ms; }
+  .segment span { transition: background-color 200ms var(--ease), color 200ms var(--ease), transform 320ms var(--spring); }
+  .segment span:active { transform: scale(0.94); }
+  .segment input:checked + span { animation: pop 360ms var(--spring); }
+  .textlink { transition: color 160ms var(--ease); }
+
+  /* An outcome writes itself in from the left. */
+  .outcome, [role='status'] > [data-tone] { animation: outcome-in 420ms var(--ease) both; }
+  .confirm { animation: rise 280ms var(--ease) both; }
+
+  /* Tab to tab: the underline and the page title travel; the rest cross-fades. */
+  h1.page-title, h1#day-title { view-transition-name: page-title; }
+  ::view-transition-group(tab-mark), ::view-transition-group(page-title) { animation-duration: 420ms; animation-timing-function: var(--spring); }
+
+  /* The palette wash: the new look spreads from the pressed swatch; stars ride its edge. */
+  :root[data-wash] header { view-transition-name: none; }
+  :root[data-wash] canvas[data-sky] { view-transition-name: sky; }
+  :root[data-wash]::view-transition-old(root) { animation: none; }
+  :root[data-wash]::view-transition-new(root) { animation: wash 900ms var(--ease) both; }
+  :root[data-wash]::view-transition-group(sky), :root[data-wash]::view-transition-new(sky) { animation: none; }
+  :root[data-wash]::view-transition-old(sky) { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

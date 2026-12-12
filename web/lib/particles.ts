@@ -180,6 +180,14 @@ export class Field {
     if (this.still) this.clear(); else this.kick();
   }
 
+  /** Where every live star is now, in canvas coordinates (for handing stars to another field). */
+  snapshot(max = Infinity): [number, number][] {
+    const out: [number, number][] = [];
+    const step = Math.max(1, Math.ceil(this.n / max));
+    for (let i = 0; i < this.n; i += step) out.push([this.x[i], this.y[i]]);
+    return out;
+  }
+
   /** Remove every star. */
   clear() { this.n = 0; this.draw(performance.now()); }
 

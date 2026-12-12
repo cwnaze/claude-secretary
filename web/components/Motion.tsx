@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { Field } from '@/lib/particles';
 import { arrive, burst, disperse, notePress, pressed } from '@/lib/sky';
 
 // The page-wide motion layer, mounted once in the layout. It watches the DOM instead of every
@@ -82,6 +83,25 @@ function settle(c: HTMLElement, added: Set<Element>, removed: Set<Element>) {
   });
 }
 
+// Empty states: a few slow stars drift behind the sentence. They drift for 20 s after the state
+// appears or the pointer comes near, then rest (the loop sleeps), so an idle tab costs nothing.
+const fields = new Map<Element, Field>();
+function drift(el: HTMLElement) {
+  if (fields.has(el) || fields.size >= 8 || !el.textContent?.trim()) return;
+  const c = document.createElement('canvas');
+  c.setAttribute('aria-hidden', 'true'); c.dataset.drift = '';
+  el.appendChild(c);
+  const f = new Field(c, { idleFps: 12, capacity: 40, restAfter: 20000 });
+  fields.set(el, f);
+  const n = Math.max(8, Math.min(26, Math.round((f.width * f.height) / 2600)));
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2; const v = 3 + Math.random() * 6;
+    f.emit({ x: Math.random() * f.width, y: Math.random() * f.height, vx: Math.cos(a) * v, vy: Math.sin(a) * v, mode: 'drift', size: 0.7 + Math.random() * 1.1, role: i % 7 === 0 ? 'accent' : 'headline', alpha: 0.5 });
+  }
+  el.addEventListener('pointerenter', () => f.wake());
+}
+function sweep() { for (const [el, f] of fields) if (!el.isConnected || !f.canvas.isConnected) { f.destroy(); fields.delete(el); } }
+
 const OK = '.outcome[data-tone="ok"], [role="status"] > [data-tone="ok"]';
 
 export function Motion() {
@@ -90,6 +110,7 @@ export function Motion() {
     const ro = new ResizeObserver((es) => { for (const e of es) if (lists.has(e.target as HTMLElement)) cache.set(e.target, measure(e.target)); });
     const adopt = (c: HTMLElement) => { if (lists.has(c)) return; lists.add(c); cache.set(c, measure(c)); ro.observe(c); };
     document.querySelectorAll<HTMLElement>('[data-rows]').forEach(adopt);
+    document.querySelectorAll<HTMLElement>('main .empty').forEach(drift);
 
     const mo = new MutationObserver((records) => {
       const touched = new Map<HTMLElement, { added: Set<Element>; removed: Set<Element> }>();
@@ -108,8 +129,10 @@ export function Motion() {
           if (el.hasAttribute('data-rows')) adopt(el);
           el.querySelectorAll?.<HTMLElement>('[data-rows]').forEach(adopt);
           if (!ok) ok = el.matches(OK) ? el : el.querySelector(OK);
+          if (el.tagName !== 'CANVAS') { if (el.matches('main .empty')) drift(el); el.querySelectorAll?.<HTMLElement>('main .empty').forEach(drift); }
         });
       }
+      sweep();
       for (const c of lists) if (!c.isConnected) { lists.delete(c); ro.unobserve(c); }
       for (const [c, { added, removed }] of touched) if (c.isConnected) settle(c, added, removed);
       if (ok && !still()) burst(pressed() ?? ok, 'ok');
@@ -158,6 +181,7 @@ export function Motion() {
     document.addEventListener('toggle', onToggle, true);
     return () => {
       mo.disconnect(); ro.disconnect();
+      for (const f of fields.values()) f.destroy(); fields.clear();
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('keydown', onKey, true);
       document.removeEventListener('click', onSummary, true);

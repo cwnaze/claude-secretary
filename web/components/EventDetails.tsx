@@ -35,6 +35,14 @@ export function EventDetails({ event, vault, today, onClose }: { event: CalEvent
     if (event && !d.open) d.showModal();
     if (!event && d.open) d.close();
   }, [event]);
+  // Leaving: the card sinks and fades (and the backdrop clears) before the dialog closes.
+  const shut = () => {
+    const d = ref.current; if (!d || !d.open || d.dataset.closing) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { d.close(); return; }
+    d.dataset.closing = '';
+    const a = d.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(8px) scale(0.985)' }], { duration: 180, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' });
+    a.finished.catch(() => {}).finally(() => { d.close(); a.cancel(); delete d.dataset.closing; });
+  };
 
   const e = event;
   const link = safeHref(e?.link); const join = safeHref(e?.join);
@@ -51,7 +59,8 @@ export function EventDetails({ event, vault, today, onClose }: { event: CalEvent
   return (
     <dialog
       ref={ref} className={s.dialog} aria-labelledby="event-title" onClose={onClose}
-      onClick={(ev) => { if (ev.target === ref.current) ref.current.close(); }}
+      onCancel={(ev) => { ev.preventDefault(); shut(); }}
+      onClick={(ev) => { if (ev.target === ref.current) shut(); }}
     >
       {e && (
         <div className={s.card}>
@@ -59,7 +68,7 @@ export function EventDetails({ event, vault, today, onClose }: { event: CalEvent
             <span className={`spark ${s.kind}`} data-due={e.deadline || undefined}>{e.deadline ? (tag ? `Assignment · ${tag}` : 'Deadline') : e.allDay ? 'All day' : 'Event'}</span>
             <h2 id="event-title">{e.summary || 'Untitled'}</h2>
             <p className={s.when}>{when(e)}</p>
-            <button type="button" className={s.close} onClick={() => ref.current?.close()} aria-label="Close">
+            <button type="button" className={s.close} onClick={shut} aria-label="Close">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
             </button>
           </header>

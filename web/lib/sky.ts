@@ -137,6 +137,25 @@ export function constellation(): { release: () => void } {
   };
 }
 
+/**
+ * The palette wash: the new palette spreads from the pressed swatch in a widening circle (a root
+ * view transition clipped to a circle) and a ring of stars in the new accent rides its edge.
+ * Without view transitions, or under reduced motion, the palette swaps at once.
+ */
+export function wash(paint: () => void) {
+  const d = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> } };
+  if (!d.startViewTransition || reducedMotion() || document.hidden) { paint(); return; }
+  const { x, y } = pressPoint();
+  const r = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+  const root = document.documentElement;
+  root.style.setProperty('--wash-x', `${x}px`); root.style.setProperty('--wash-y', `${y}px`); root.style.setProperty('--wash-r', `${r}px`);
+  root.setAttribute('data-wash', '');
+  sky();
+  const vt = d.startViewTransition(paint);
+  vt.ready.then(() => ring(x, y, r, 900), () => {});
+  vt.finished.finally(() => root.removeAttribute('data-wash'));
+}
+
 // ---------- The last control the user pressed (for bursts and the wash's origin) ----------
 let lastPress: { el: Element | null; x: number; y: number; at: number } = { el: null, x: -1, y: -1, at: 0 };
 export function notePress(el: Element | null, x: number, y: number) { lastPress = { el, x, y, at: performance.now() }; }

@@ -166,12 +166,12 @@ export function Expenses() {
                 Tell Claude something like &ldquo;my food budget is {example} a month&rdquo; and each category&rsquo;s limit shows here.
               </p>
             ) : (
-              <ul>{budgeted.map((c) => <Meter key={c.category} c={c} cur={cur} />)}</ul>
+              <ul data-rows>{budgeted.map((c) => <Meter key={c.category} c={c} cur={cur} />)}</ul>
             )}
             {unbudgeted.length > 0 && (
               <>
                 <h3 className={s.h3}>No limit set</h3>
-                <ul>
+                <ul data-rows>
                   {unbudgeted.map((c) => (
                     <li key={c.category} className={s.line}>
                       <span className={s.who}><b>{cap(c.category)}</b></span>
@@ -198,7 +198,7 @@ export function Expenses() {
           <div className={s.part}>
             <h2 className={s.h2}>Reimbursements pending</h2>
             {d.reimbursements.items.length === 0 ? <p className={s.empty}>Nothing waiting to be paid back.</p> : (
-              <ul>
+              <ul data-rows>
                 {d.reimbursements.items.map((e) => (
                   <li key={e.path} className={s.line}>
                     <span className={s.who}>
@@ -230,7 +230,7 @@ export function Expenses() {
                   <tr><th scope="col">Vendor</th><th scope="col" className={s.opt}>Category</th><th scope="col" className={s.opt}>Paid with</th><th scope="col"><span className="visually-hidden">Status</span></th><th scope="col" className={s.num}>Amount</th></tr>
                 </thead>
                 {days.map(([date, list]) => (
-                  <tbody key={date || 'undated'}>
+                  <tbody key={date || 'undated'} data-rows>
                     <tr className={s.dayRow}>
                       <th scope="rowgroup" colSpan={4}>{date ? (isCurrent && relativeDay(date, d.today).match(/^(today|yesterday)$/) ? cap(relativeDay(date, d.today)) : dayTitle(date)) : 'No date'}</th>
                       <td className={s.num}>{list.length > 1 ? money(list.filter((e) => e.amount !== null && e.currency === cur).reduce((t, e) => t + e.amount!, 0), cur) : ''}</td>
@@ -286,7 +286,7 @@ function Meter({ c, cur }: { c: Category; cur: string }) {
         <span className={s.meterNums}>{money(c.spent, cur)} <span>of {money(limit, cur)}</span></span>
       </div>
       <div className={s.track} role="img" aria-label={`${cap(c.category)}: ${money(c.spent, cur)} of ${money(limit, cur)}, ${status}`} title={`${money(c.spent, cur)} of ${money(limit, cur)}`}>
-        <div className={s.fill} style={{ width: `${Math.min(pct, 1) * 100}%` }} />
+        <div className={s.fill} data-meter style={{ transform: `scaleX(${Math.max(0.01, Math.min(pct, 1))})` }} />
       </div>
       <span className={s.meterStatus}>{status}</span>
     </li>
@@ -297,7 +297,7 @@ function InvoiceList({ title, items, today, vault }: { title: string; items: Inv
   return (
     <>
       <h3 className={s.h3}>{title}</h3>
-      <ul>
+      <ul data-rows>
         {items.map((i) => (
           <li key={i.path} className={s.line}>
             <span className={s.who}>

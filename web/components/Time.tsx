@@ -64,7 +64,7 @@ export function Time() {
                           <td>
                             {k.ratio === null ? <span className={s.sub}>no planned length</span> : (
                               <div className={s.ratio} data-tone={tone}>
-                                <span className={s.track} aria-hidden="true"><i style={{ width: `${Math.min(100, (k.ratio / max) * 100)}%` }} /><b style={{ left: `${(1 / max) * 100}%` }} /></span>
+                                <span className={s.track} aria-hidden="true"><i data-meter style={{ width: `${Math.min(100, (k.ratio / max) * 100)}%` }} /><b style={{ left: `${(1 / max) * 100}%` }} /></span>
                                 <span>{Math.round(k.ratio * 100)}%{k.typical_over_min ? ` · ${k.typical_over_min > 0 ? '+' : ''}${k.typical_over_min} m` : ''}</span>
                               </div>
                             )}

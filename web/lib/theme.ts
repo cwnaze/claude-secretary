@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { SaveError, SaveResult, SettingsView } from './types';
+import { pressed, wash } from './sky';
 
 export const THEMES = [
   { id: 'bronze', label: 'Bronze', swatch: ['#241e18', '#e9a177'] },
@@ -31,8 +32,10 @@ export function readLook(): Look {
 // Paints the look. `remember` caches it for the pre-paint script (theme-init.js) on the next load.
 export function applyLook(look: Look, remember = true) {
   const d = document.documentElement;
-  d.setAttribute('data-theme', look.theme);
-  d.setAttribute('data-mode', look.mode);
+  const paint = () => { d.setAttribute('data-theme', look.theme); d.setAttribute('data-mode', look.mode); };
+  const changed = d.getAttribute('data-theme') !== look.theme || d.getAttribute('data-mode') !== look.mode;
+  // A change the user just pressed for washes across the page; anything else swaps at once.
+  if (changed && pressed(1500)) wash(paint); else paint();
   if (remember) { try { localStorage.setItem(KEY, JSON.stringify(look)); } catch { /* storage blocked */ } }
   window.dispatchEvent(new CustomEvent('secretary:look', { detail: look }));
 }

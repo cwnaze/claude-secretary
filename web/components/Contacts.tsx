@@ -139,7 +139,7 @@ export function Contacts() {
           {!q && attention.length > 0 && (
             <div className={s.attention}>
               <h2 className={s.h2}>Keep in touch</h2>
-              <ul>
+              <ul data-rows>
                 {attention.map(({ p, f }) => (
                   <li key={p.path}><Row p={p} flag={f} current={p.path === selected} onPick={pick} /></li>
                 ))}
@@ -154,11 +154,11 @@ export function Contacts() {
           )}
 
           {shown.length === 0 ? (
-            <p className={s.empty}>Nobody matches &ldquo;{query.trim()}&rdquo;.</p>
+            <p className={`empty ${s.empty}`}>Nobody matches &ldquo;{query.trim()}&rdquo;.</p>
           ) : groups.map(([l, list]) => (
             <div key={l} className={s.group}>
               <h2 className={s.letter} id={`letter-${l}`}>{l}</h2>
-              <ul>
+              <ul data-rows>
                 {list.map((p) => <li key={p.path}><Row p={p} flag={flag(p, today)} current={p.path === selected} onPick={pick} /></li>)}
               </ul>
             </div>
@@ -243,8 +243,8 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
 
       <div className={s.part}>
         <h2 className={s.h2}>Open with {p.name.split(' ')[0]}</h2>
-        {p.followups.length === 0 ? <p className={s.empty}>Nothing open: no promises, to-dos or replies you&rsquo;re waiting on.</p> : (
-          <ul>
+        {p.followups.length === 0 ? <p className={`empty ${s.empty}`}>Nothing open: no promises, to-dos or replies you&rsquo;re waiting on.</p> : (
+          <ul data-rows>
             {p.followups.map((f) => (
               <li key={f.path} className={s.line}>
                 <span className={s.who}>
@@ -261,7 +261,7 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
       {p.meetings.length > 0 && (
         <div className={s.part}>
           <h2 className={s.h2}>Meetings</h2>
-          <ul>
+          <ul data-rows>
             {p.meetings.map((m) => (
               <li key={m.path} className={s.line}>
                 <span className={s.who}>
@@ -276,7 +276,7 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
 
       <div className={s.part}>
         <h2 className={s.h2}>Notes</h2>
-        {p.notes ? <NoteBody text={p.notes} /> : <p className={s.empty}>No notes yet. Tell Claude what you want to remember about {p.name.split(' ')[0]}.</p>}
+        {p.notes ? <NoteBody text={p.notes} /> : <p className={`empty ${s.empty}`}>No notes yet. Tell Claude what you want to remember about {p.name.split(' ')[0]}.</p>}
         <p className={s.open}><a href={obsidian(vault, p.path)}>Open in Obsidian</a></p>
       </div>
     </article>
