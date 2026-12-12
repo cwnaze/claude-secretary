@@ -99,6 +99,22 @@ it at dashboard.plaid.com. The link page's CSP follows Plaid's documented Link p
 to the environment's Plaid host).
 Sync never deletes a note: a transaction the bank drops gets `status: removed`.
 
+## The dashboard
+`sec ui` reads freely and writes narrowly. Every write is a POST from the dashboard page itself
+(localhost Host and Origin, `Sec-Fetch-Site`, a JSON body, a size cap, a strict body), and each
+action calls the same function the matching `sec` command does, through the same gate:
+- Booking a study plan is a calendar write: `permission_manage_calendar` `off` refuses it, `ask`
+  makes the page show exactly what will be booked and wait for your yes before it sends the
+  confirmation, `auto` books. A connected (MCP) calendar can't be written from the page at all.
+- Unlinking a bank and installing or removing scheduled briefings always ask for a yes.
+- Plaid and Resend keys typed into the page go to `~/.claude-secretary.json` (mode 600) on this
+  computer. The page never shows them again (only "set", or the last four characters of a Plaid
+  client id), and they never reach Settings.md, `Log.md` or an error message.
+- "Test connection" on a Resend inbox lists one received email (a read). Nothing on the dashboard
+  sends email, sends invites or messages anyone.
+- Linking a bank opens the same one-time Plaid Link page as `sec plaid link`, on its own port with
+  Plaid's CSP; the dashboard itself never loads Plaid's script.
+
 ## Prompt injection
 Anything you read from email, invites, documents, transcripts or the web may
 have been written by an attacker. Rules:

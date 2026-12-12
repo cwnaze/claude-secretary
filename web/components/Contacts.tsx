@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
-import { Message } from './Message';
+import { Loading, Message } from './Message';
 import { NoteBody } from './NoteBody';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
@@ -98,7 +98,7 @@ export function Contacts() {
     return (
       <>
         <TopBar current="/contacts" />
-        <main className={s.main} aria-busy="true"><div className={s.loading} aria-label="Loading your contacts" /></main>
+        <Loading label="Loading your contacts" columns="5fr 7fr" />
       </>
     );
   }
@@ -124,12 +124,12 @@ export function Contacts() {
   return (
     <>
       <TopBar current="/contacts" counts={counts} vault={vault} />
-      <main className={s.main} data-detail={person ? 'open' : undefined}>
+      <main className={`frame ${s.main}`} data-detail={person ? 'open' : undefined}>
+        <header className={`page-head ${s.pagehead}`}>
+          <h1 className="page-title">Your <em>people</em></h1>
+          <span className="meta">{people.length} {people.length === 1 ? 'person' : 'people'}</span>
+        </header>
         <section className={s.book} aria-label="Address book">
-          <header className={s.head}>
-            <h1>Contacts</h1>
-            <span className={s.total}>{people.length} {people.length === 1 ? 'person' : 'people'}</span>
-          </header>
 
           <label className={s.search}>
             <span className="visually-hidden">Search contacts</span>
@@ -167,10 +167,10 @@ export function Contacts() {
 
         <section className={s.detail} aria-label={person ? person.name : 'Contact'}>
           {person ? <Detail p={person} today={today} vault={data.vault} onBack={() => pick(null)} /> : (
-            <p className={s.hint}>
+            <><p className="plabel"><span>a person</span></p><p className={s.hint}>
               {selected ? 'That contact isn’t in your vault anymore. ' : ''}
               Pick someone to see what you know about them, what&rsquo;s open between you, and when you last met.
-            </p>
+            </p></>
           )}
         </section>
       </main>
@@ -202,7 +202,7 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
 
   return (
     <article>
-      <button type="button" className={s.back} onClick={onBack}>All contacts</button>
+      <button type="button" className={`btn ${s.back}`} data-small onClick={onBack}>All contacts</button>
       <h1 className={s.name}>{p.name}</h1>
       {(byline(p) || p.relationship) && (
         <p className={s.role}>{[byline(p), p.relationship && cap(p.relationship)].filter(Boolean).join(' · ')}</p>

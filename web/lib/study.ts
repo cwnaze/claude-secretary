@@ -22,7 +22,7 @@ export interface Practice { title: string; url?: string; attempts: number; last?
 export interface EngramExam { plan: string; url?: string; reviews_due?: number; accuracy?: number; practice: Practice[] }
 export interface Engram {
   url?: string; review_url?: string; live: 'api' | 'db' | null; reviews_due?: number;
-  plans: { id: string; title: string; course: string; url?: string; reviews_due?: number; accuracy?: number; assessment?: string }[];
+  plans: { id: string; title: string; course: string; kind?: string; url?: string; sessions?: number; reviews_due?: number; accuracy?: number; done?: number; exam?: { title: string; date?: string }; practice?: Practice[] }[];
 }
 export interface WeekItem { date: string; start: string; end: string; all_day?: boolean; summary: string; course: string; kind: 'class' | 'study' | 'exam' | 'deadline' | 'other'; due?: string }
 export interface Assignment { course: string; title: string; due: string; overdue: boolean }
@@ -59,3 +59,13 @@ export type StudyData =
     engram?: Engram; // absent when engram isn't installed
     warnings: string[];
   };
+
+// POST /api/study/plan preview (planPreview in lib/study-book.mjs).
+export interface PlanPreview {
+  preview: true; assessment: string; date: string; units: string[]; first_day?: string;
+  sessions: { id: string; phase: string; title: string; summary: string; start: string; end: string; minutes: number; url?: string }[];
+  dropped: string[]; shortened?: string[]; warnings: string[];
+  permission: 'off' | 'ask' | 'auto'; backend: string; publishes: boolean;
+}
+export interface CoursePreview { pattern: string; default: boolean; events: number; exams: number; courses: { code: string; events: number; examples: string[] }[]; warnings: string[] }
+export interface WhatIfResult { course: string; current: number | null; letter: string | null; target?: string; target_pct?: number; needed?: number | null; reachable?: boolean; secured?: boolean; note?: string }

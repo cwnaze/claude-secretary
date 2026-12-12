@@ -17,7 +17,8 @@
 // tools, where the guard hook gates sends. To add a provider, add an entry here and its name
 // to PROVIDERS.
 
-import { createResend, resendKey, redactKey } from './resend.mjs';
+import { createResend, resendKey, redactKey, validKey, KEY_FIELD } from './resend.mjs';
+import { updatePointer } from './pointer.mjs';
 
 export const PROVIDERS = ['connector', 'resend'];
 export const INBOX_FIELDS = ['provider', 'from', 'addresses', 'server'];
@@ -127,6 +128,28 @@ export function allKeys(pointer, env = process.env) {
   for (const [k, v] of Object.entries(pointer || {})) if (isSecretKey(k) && v) out.push(String(v).trim());
   for (const [k, v] of Object.entries(env)) if (/^RESEND_API_KEY(_[A-Z0-9_]+)?$/.test(k) && v) out.push(String(v).trim());
   return out;
+}
+
+// The pointer-file field an inbox's key goes in. No name: the shared key. A named inbox must use
+// Resend (connector inboxes have no key).
+export function keyFieldFor(s, name) {
+  if (name === undefined || name === null || name === '') return KEY_FIELD;
+  const i = pickInbox(s, name, { api: false });
+  if (i.provider !== 'resend') throw new Error(`inbox "${i.name}" uses ${i.provider}, which has no API key`);
+  return inboxSecretField(i.legacy ? '' : i.name);
+}
+
+// Stores (or with key null, removes) a Resend key on this computer only. Returns the redacted key.
+export function storeInboxKey(cfg, name, key) {
+  const field = keyFieldFor(cfg.settings, name);
+  if (key === null) {
+    updatePointer(cfg.pointerPath, (p) => { delete p[field]; return p; });
+    return { key: 'removed', field };
+  }
+  const k = String(key || '').trim();
+  if (!validKey(k)) throw new Error('That does not look like a Resend API key (re_…). Nothing was saved.');
+  updatePointer(cfg.pointerPath, (p) => ({ ...p, [field]: k }));
+  return { key: redactKey(k), field };
 }
 
 export const API_BACKENDS = {

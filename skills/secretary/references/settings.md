@@ -168,6 +168,12 @@ in Duet. Without Duet, none of these run on their own; each still works when ask
 
 Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 
+## Dashboard
+| Key | Default | Meaning |
+|---|---|---|
+| `ui_theme` | bronze | The `sec ui` dashboard's palette: `bronze`, `midnight`, `aubergine` or `deepsea`. Also set from the palette dots in the dashboard's top bar or its Settings page |
+| `ui_mode` | system | `system` follows the computer's light/dark setting; `dark` or `light` forces one |
+
 ## Other
 | Key | Default | Meaning |
 |---|---|---|

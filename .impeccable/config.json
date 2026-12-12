@@ -4,6 +4,13 @@
     "ignoreFiles": [
       ".impeccable/mocks/decision/**"
     ],
-    "ignoreValues": []
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "instrument serif",
+        "createdAt": "2026-12-12T05:28:22.958Z",
+        "reason": "Design decision: Instrument Serif is the display face of the user's Crimson Plinth reference system (issue #11 references); kept as the one italic accent word per the Observatory contract"
+      }
+    ]
   }
 }

@@ -275,7 +275,7 @@ export async function attachEngram(cfg, d, { now = Date.now(), timeoutMs } = {})
   d.engram = {
     url: eg.url || undefined, review_url: eg.url ? `${eg.url}/#/review` : undefined, live: live.live,
     reviews_due: typeof live.reviews_due === 'number' ? live.reviews_due : undefined,
-    plans: view.map((v) => ({ ...v, practice: undefined, assessment: undefined })),
+    plans: view.map((v) => ({ ...v, practice: v.practice.map(({ id, ...rest }) => rest), assessment: undefined })),
   };
 
   const examView = (p) => {
