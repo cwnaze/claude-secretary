@@ -4,6 +4,7 @@
   display: flex; align-items: center; gap: 36px;
   min-height: 64px; padding: 0 max(var(--gutter), calc((100% - var(--frame)) / 2 + var(--gutter)));
   background: var(--ground); border-bottom: 1px solid var(--seam);
+  view-transition-name: topbar;
 }
 .brand {
   flex: none; font: 900 22px/1 var(--sans); letter-spacing: -0.02em; color: var(--headline); text-decoration: none;

@@ -238,6 +238,77 @@ h2.plabel, h3.plabel { font-weight: 400; }
 
 @keyframes breathe { from { opacity: 0.45; } to { opacity: 1; } }
 
+/* ---------- Actions (#47): progress, the confirm step, outcomes, small forms ---------- */
+.busy { display: inline-flex; gap: 3px; margin-left: 2px; }
+.busy i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0.35; animation: blink 1.2s var(--ease) infinite; }
+.busy i:nth-child(2) { animation-delay: 160ms; }
+.busy i:nth-child(3) { animation-delay: 320ms; }
+@keyframes blink { 0%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
+
+.confirm {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+  margin-top: 12px; padding: 12px 12px 12px 16px;
+  border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--ground);
+}
+.confirm[data-tone='alert'] { border-color: var(--alert); }
+.confirm p { flex: 1 1 22rem; min-width: 0; font-size: 14px; color: var(--body); text-wrap: pretty; }
+.confirm-actions { display: flex; gap: 8px; flex: none; }
+.outcome { margin-top: 10px; font-size: 13.5px; font-weight: 500; max-width: 66ch; text-wrap: pretty; }
+.outcome[data-tone='ok'] { color: var(--ok); }
+.outcome[data-tone='alert'] { color: var(--alert); }
+.outcome[data-tone='muted'] { color: var(--muted); }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field > span { font: 400 11px/1.4 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 12px 14px; margin-top: 14px; }
+.input[aria-invalid='true'] { border-color: var(--alert); }
+.segment {
+  display: inline-flex; align-self: flex-start; flex-wrap: wrap; gap: 2px; padding: 3px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--ground);
+}
+.segment label { position: relative; }
+.segment input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.segment span { display: block; padding: 7px 16px; border-radius: 999px; cursor: pointer; font-size: 14px; color: var(--muted); transition: background-color 160ms var(--ease), color 160ms var(--ease); }
+.segment span:hover { color: var(--body); }
+.segment input:checked + span { background: var(--headline); color: var(--on-fill); font-weight: 600; }
+.segment input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.textlink { padding: 0; border: 0; background: none; color: var(--accent); font: 500 13px/1.4 var(--sans); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.textlink:hover { color: var(--body); }
+.textlink:disabled { opacity: 0.45; cursor: default; }
+
+/* ---------- Motion (#47): calm, once, and never under reduced motion ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  /* Panels rise into place in a short stagger when a page's data arrives. */
+  main.frame > :not(.stagger), .stagger > * { animation: rise 520ms var(--ease) both; }
+  main.frame > :nth-child(2), .stagger > :nth-child(2) { animation-delay: 50ms; }
+  main.frame > :nth-child(3), .stagger > :nth-child(3) { animation-delay: 100ms; }
+  main.frame > :nth-child(4), .stagger > :nth-child(4) { animation-delay: 150ms; }
+  main.frame > :nth-child(5), .stagger > :nth-child(5) { animation-delay: 200ms; }
+  main.frame > :nth-child(6), .stagger > :nth-child(6) { animation-delay: 250ms; }
+  main.frame > :nth-child(n+7), .stagger > :nth-child(n+7) { animation-delay: 300ms; }
+  main.frame[aria-busy='true'] > *, main.frame[aria-busy='true'] .stagger > * { animation: none; }
+
+  /* Rows that arrive slide in; rows marked leaving fade out before they go. */
+  [data-rows] > li { transition: opacity 320ms var(--ease), translate 320ms var(--ease); }
+  @starting-style { [data-rows] > li { opacity: 0; translate: 0 6px; } }
+  [data-rows] > li[data-leaving] { opacity: 0; translate: -6px 0; }
+
+  /* Buttons: a small give on press; the raised Start/Finish keeps its own key travel. */
+  .btn:not([data-press]) { transition: background-color 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease), transform 120ms var(--ease); }
+  .btn:not([data-press]):active:not(:disabled) { transform: scale(0.97); }
+
+  /* Page to page: the bar stays put, the page cross-fades and lifts (where supported). */
+  @view-transition { navigation: auto; }
+  ::view-transition-old(root) { animation: 160ms var(--ease) both vt-out; }
+  ::view-transition-new(root) { animation: 320ms var(--ease) both vt-in; }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes vt-out { to { opacity: 0; } }
+@keyframes vt-in { from { opacity: 0; transform: translateY(8px); } }
+/* A hidden tab runs nothing. */
+:root[data-hidden] *, :root[data-hidden] *::before, :root[data-hidden] *::after { animation-play-state: paused !important; }
+
 /* Wide screens: the frame and the dial grow, but rows of text never stretch past a readable width. */
 @media (min-width: 1760px) { :root { --frame: 1840px; } }
 

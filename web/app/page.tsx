@@ -102,7 +102,7 @@ export default function Home() {
     <>
       <TopBar current="/" counts={homeCounts(data)} vault={`${data.vault} / ${data.root}`} now={data.now} />
       <main className={`frame ${s.main}`}>
-        <div className={s.left}>
+        <div className={`${s.left} stagger`}>
           <section className={`panel ${s.dial}`} aria-labelledby="day-title">
             <div className="plabel">
               <span>the day, as a sky</span>
@@ -120,7 +120,7 @@ export default function Home() {
           {!narrow && agenda}
         </div>
 
-        <div className={s.right}>
+        <div className={`${s.right} stagger`}>
           <NowPanel data={data} day={day} today={today} pending={pending} onTrack={onTrack} onOpen={setOpen} onToday={stepper.today} />
           <InboxLine data={data} today={today} />
           <div className={s.pair}>

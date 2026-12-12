@@ -48,7 +48,7 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState(0);
   const [kbd, setKbd] = useState<number>(-1);
-  const state = useRef({ day, hover, center, pal: null as Palette | null, born: new Map<string, number>(), intro: 0 });
+  const state = useRef({ day, hover, center, pal: null as Palette | null, born: new Map<string, number>(), intro: 0, bloom: new Map<string, number>(), nowShown: null as number | null });
   state.current.day = day; state.current.hover = hover; state.current.center = center;
   const reduce = useRef(false);
   const draw = useRef<(t: number) => boolean>(() => false);
@@ -104,10 +104,21 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
         glow(C + Math.cos(a) * ringR(1), C + Math.sin(a) * ringR(1), 95 * k, pal.accent, 0.13 * introP);
       }
       if (d.isToday) {
-        const a = (d.nowMin / 1440) * Math.PI * 2 - Math.PI / 2;
+        const a = ((st.nowShown ?? d.nowMin) / 1440) * Math.PI * 2 - Math.PI / 2;
         glow(C + Math.cos(a) * ringR(3), C + Math.sin(a) * ringR(3), 60 * k, pal.accent, 0.12 * introP);
       }
-      const now = d.nowMin;
+      // Now travels to its new minute instead of jumping; a day change (or reduced motion) jumps.
+      if (st.nowShown === null || still || Math.abs(d.nowMin - st.nowShown) > 60) st.nowShown = d.nowMin;
+      else if (Math.abs(d.nowMin - st.nowShown) > 0.02) { st.nowShown += (d.nowMin - st.nowShown) * 0.12; busy = true; } else st.nowShown = d.nowMin;
+      const now = st.nowShown;
+      // Hover blooms: each constellation eases toward lit (1) or rest (0).
+      for (const p of d.placed) {
+        const target = st.hover === p.key ? 1 : 0;
+        const v = st.bloom.get(p.key) ?? 0;
+        const next = still ? target : v + (target - v) * 0.28;
+        st.bloom.set(p.key, Math.abs(target - next) < 0.01 ? target : next);
+        if (Math.abs(target - next) >= 0.01) busy = true;
+      }
       const lit = new Map<string, { p: Placed; rings: number[] }>();
       for (const p of d.placed) lit.set(p.key, { p, rings: ringsOf(p) });
 
@@ -136,14 +147,15 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
               sx = Math.cos(jitter * Math.PI * 2) * (26 + jitter * 46) * k * off;
               sy = Math.sin(jitter * Math.PI * 2) * (26 + jitter * 46) * k * off;
               off *= 10 * k;
-              const isHover = st.hover === p.key;
+              const b = st.bloom.get(p.key) ?? 0;
+              const mix = (a: number, z: number) => a + (z - a) * b;
               const cancelled = p.e.status === 'CANCELLED';
               const isCur = d.current?.key === p.key;
               if (cancelled) { col = rgba(pal.muted, 0.35 * prog); r = 2.2 * k; }
-              else if (isCur) { col = rgba(pal.accent, 0.95 * prog); r = (isHover ? 5 : 4) * k; }
-              else if (d.gone(p.end)) { col = rgba(pal.headline, (isHover ? 0.9 : 0.55) * prog); r = (isHover ? 4.2 : 3.4) * k; }
-              else { col = rgba(pal.body, (isHover ? 1 : 0.82) * prog); r = (isHover ? 4.6 : 3.7) * k; }
-              if (isHover && !cancelled && !isCur) col = rgba(pal.accent, 0.9 * prog);
+              else if (isCur) { col = rgba(pal.accent, 0.95 * prog); r = mix(4, 5.2) * k; }
+              else if (d.gone(p.end)) { col = rgba(pal.headline, mix(0.55, 0.9) * prog); r = mix(3.4, 4.4) * k; }
+              else { col = rgba(pal.body, mix(0.82, 1) * prog); r = mix(3.7, 4.8) * k; }
+              if (b > 0.5 && !cancelled && !isCur) col = rgba(pal.accent, 0.9 * prog * Math.min(1, b * 1.4));
               hollow = !p.e.busy && !cancelled;
               break;
             }
