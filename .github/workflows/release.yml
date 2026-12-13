@@ -1,4 +1,4 @@
-# Publishes claude-secretary to npm when a merge to main carries a version
+# Stages claude-secretary on npm (a maintainer approves it with 2FA) when a merge to main carries a version
 # that isn't on the registry yet. Merges that don't bump the version only run
 # the tests. Auth is npm trusted publishing (OIDC), so no NPM_TOKEN secret.
 name: Release
@@ -42,9 +42,14 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish to npm
+      - name: Stage the release on npm
         if: steps.version.outputs.publish == 'true'
-        run: npm publish --provenance --access public
+        # Staged publishing: the version waits on npmjs.com until a maintainer approves it with 2FA
+        # (`npm stage approve claude-secretary@<version>` or the website). The trusted publisher is
+        # stage-only, so a plain `npm publish` from CI is rejected. `npm stage` needs a recent npm.
+        run: |
+          npm install -g npm@latest
+          npm stage publish --provenance --access public
 
       - name: Tag and create GitHub release
         if: steps.version.outputs.publish == 'true'
