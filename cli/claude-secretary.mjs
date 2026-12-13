@@ -30,7 +30,7 @@ Commands
   install     Install or update the plugin only
   config      Run the setup wizard (vault, profile, calendar, permissions)
   check       Health check of vault, settings and calendar
-  ui          Open the read-only web dashboard on http://localhost:7410/ (no Claude Code needed)
+  ui          Open the web dashboard on http://localhost:7410/ (actions follow your permissions)
   uninstall   Uninstall the plugin and remove its marketplace (vault kept unless --remove-vault)
 
 Options

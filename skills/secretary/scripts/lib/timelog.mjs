@@ -250,6 +250,13 @@ export async function dashboardTime(cfg, body, now = Date.now()) {
   const tz = cfg.settings.timezone;
   const ev = await findBlock(cfg, { uid, summary, start }, now);
   if (!ev) throw new TimeError(404, 'no_event', 'That block is not on your calendar today.');
+  // findBlock searches ±16 h, so near midnight it can match yesterday's or tomorrow's block. Only
+  // today's blocks count; a finish may still close a block started yesterday that is open (overran).
+  const today = todayIn(tz, now);
+  if (String(ev.start).slice(0, 10) !== today
+    && !(action === 'finish' && openMatching(cfg, { uid: ev.uid || '', summary: ev.summary || '', block: ev.start }, now).length)) {
+    throw new TimeError(404, 'no_event', 'That block is not on your calendar today.');
+  }
   if (action === 'start') {
     const s = parseWhen(ev.start, tz); const e = parseWhen(ev.end, tz);
     if (now < s - EARLY_START_MS || now >= e) throw new TimeError(409, 'not_now', 'You can only start a block while it is on.');
