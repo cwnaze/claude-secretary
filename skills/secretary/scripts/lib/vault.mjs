@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildNote, readNoteText, setNoteFields } from './yaml.mjs';
 import { todayIn, formatLocal } from './tz.mjs';
+import { studyOn } from './config.mjs';
 
 export const TYPE_FOLDERS = {
   briefing: 'Briefings',
@@ -16,9 +17,14 @@ export const TYPE_FOLDERS = {
   expense: 'Expenses', // + /YYYY-MM
   invoice: 'Expenses/Invoices',
   budget: 'Expenses',
+  timelog: 'Time log',
   note: 'Notes',
+  course: 'Study/Courses',
+  assessment: 'Study/Assessments',
+  'study-plan': 'Study/Plans',
 };
 export const TYPES = Object.keys(TYPE_FOLDERS);
+export const STUDY_TYPES = ['course', 'assessment', 'study-plan'];
 
 export function sanitizeTitle(title) {
   const t = String(title || '').replace(/[\\/:*?"<>|#^\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -26,14 +32,42 @@ export function sanitizeTitle(title) {
   return t.slice(0, 120);
 }
 
+// `folder_<type>` settings (e.g. `folder_person: 04 People`) point a note type at a folder
+// that already exists in the vault, so Secretary files into it instead of making a second
+// People/ or Meetings/ beside the user's own. Paths are relative to the vault's top folder.
+const FOLDER_KEY = /^folder_(.+)$/;
+export const isFolderKey = (k) => FOLDER_KEY.test(k);
+
+export function folderSettingError(key, value) {
+  const type = FOLDER_KEY.exec(key)?.[1];
+  if (!TYPES.includes(type)) return `${key}: "${type}" is not a note type (${TYPES.join(', ')})`;
+  const v = String(value ?? '').trim();
+  if (!v) return null; // blank = Secretary's own folder
+  if (path.isAbsolute(v) || /^[A-Za-z]:/.test(v) || /^[\\/~]/.test(v)) return `${key} must be a folder inside the vault, relative to its top (e.g. "04 People")`;
+  if (v.split(/[\\/]/).includes('..')) return `${key} may not contain ".."`;
+  // "." or "./" would map the whole vault, so every untyped note anywhere would count as this type.
+  if (v.split(/[\\/]/).every((p) => p === '' || p === '.')) return `${key} must name a folder inside the vault, not the vault itself`;
+  return null;
+}
+
+export function folderOverrides(cfg) {
+  const out = {};
+  for (const [k, v] of Object.entries(cfg.settings)) {
+    const type = FOLDER_KEY.exec(k)?.[1];
+    if (!type || folderSettingError(k, v) || !String(v ?? '').trim()) continue;
+    out[type] = path.join(cfg.vault, String(v).trim());
+  }
+  return out;
+}
+
 export function folderFor(cfg, type, data = {}) {
   const s = cfg.settings;
+  const month = () => String(data.date || todayIn(s.timezone)).slice(0, 7);
+  const over = folderOverrides(cfg)[type];
+  if (over) return type === 'expense' ? path.join(over, month()) : over;
   if (s.organize_by === 'tags') return cfg.rootDir;
   let sub = TYPE_FOLDERS[type] || 'Notes';
-  if (type === 'expense') {
-    const month = String(data.date || todayIn(s.timezone)).slice(0, 7);
-    sub = path.join(sub, month);
-  }
+  if (type === 'expense') sub = path.join(sub, month());
   return path.join(cfg.rootDir, sub);
 }
 
@@ -77,6 +111,20 @@ export function createNote(cfg, { type, title, fields = {}, body = '', tags = []
   return file;
 }
 
+// Settings.md holds the permissions. Notes commands never write it (an agent allowed `sec *` could
+// otherwise turn its own permissions up); settings change only through `sec init --set`, the
+// wizard or the dashboard's Settings page, all of which validate.
+export class SettingsNoteError extends Error {}
+const fold = (f) => (process.platform === 'darwin' || process.platform === 'win32' ? f.toLowerCase() : f);
+const realish = (f) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+export function isSettingsNote(cfg, file) {
+  if (!cfg.settingsPath) return false;
+  return fold(realish(file)) === fold(realish(cfg.settingsPath));
+}
+export function refuseSettingsNote(cfg, file) {
+  if (isSettingsNote(cfg, file)) throw new SettingsNoteError('Settings.md is not edited with `sec note`. Change settings with `sec init --non-interactive --set key=value` (validated), the wizard, or the dashboard\'s Settings page.');
+}
+
 export function resolveNotePath(cfg, p) {
   const candidates = [p, path.join(cfg.vault, p), path.join(cfg.rootDir, p)];
   for (const c of candidates) {
@@ -84,6 +132,7 @@ export function resolveNotePath(cfg, p) {
       if (fs.existsSync(f) && fs.statSync(f).isFile()) {
         const real = path.resolve(f);
         if (!real.startsWith(path.resolve(cfg.vault) + path.sep)) throw new Error(`Refusing to edit a file outside the vault: ${real}`);
+        refuseSettingsNote(cfg, real);
         return real;
       }
     }
@@ -116,12 +165,19 @@ function* walk(dir) {
   }
 }
 
-// Find notes by `type` property anywhere under the secretary root.
+// Find notes by `type` property under the secretary root and any `folder_<type>` folders.
+// A note in a mapped folder that has no Secretary type of its own (the user's notes from
+// before Secretary) counts as that folder's type, flagged with `type_from_folder: true`.
 export function findNotes(cfg, { type = null, where = {} } = {}) {
   const out = [];
-  for (const f of walk(cfg.rootDir)) {
+  const seen = new Set();
+  const roots = [[cfg.rootDir, null], ...Object.entries(folderOverrides(cfg)).map(([t, dir]) => [dir, t])];
+  for (const [dir, folderType] of roots) for (const f of walk(dir)) {
+    if (seen.has(f)) continue;
+    seen.add(f);
     let data;
     try { ({ data } = readNoteText(fs.readFileSync(f, 'utf8'))); } catch { continue; }
+    if (folderType && !TYPES.includes(data.type)) data = { ...data, type: folderType, type_from_folder: true };
     if (type && data.type !== type) continue;
     let ok = true;
     for (const [k, v] of Object.entries(where)) {
@@ -138,7 +194,10 @@ export function findNotes(cfg, { type = null, where = {} } = {}) {
   return out;
 }
 
-export function logAction(cfg, { action, target = '', summary = '', status = 'done' }) {
+// `source` (or $SECRETARY_SOURCE, set for the dashboard's voice/chat sessions) tags the summary,
+// e.g. "added (via voice)", so the log shows what was asked for by voice. Lowercase words only.
+export function logAction(cfg, { action, target = '', summary = '', status = 'done', source = process.env.SECRETARY_SOURCE }) {
+  if (source && /^[a-z][a-z-]{0,19}$/.test(String(source))) summary = `${summary ? `${summary} ` : ''}(via ${source})`;
   const f = path.join(cfg.rootDir, 'Log.md');
   if (!fs.existsSync(f)) {
     fs.mkdirSync(cfg.rootDir, { recursive: true });
@@ -153,7 +212,10 @@ export function logAction(cfg, { action, target = '', summary = '', status = 'do
 export function ensureLayout(cfg) {
   fs.mkdirSync(cfg.rootDir, { recursive: true });
   if (cfg.settings.organize_by !== 'tags') {
-    for (const sub of new Set(Object.values(TYPE_FOLDERS))) fs.mkdirSync(path.join(cfg.rootDir, sub), { recursive: true });
+    const over = folderOverrides(cfg); // mapped types use the user's folder; don't make an empty twin
+    // Study folders only for students: with study_support off nothing study-related appears.
+    const types = TYPES.filter((t) => !over[t] && (studyOn(cfg.settings) || !STUDY_TYPES.includes(t)));
+    for (const sub of new Set(types.map((t) => TYPE_FOLDERS[t]))) fs.mkdirSync(path.join(cfg.rootDir, sub), { recursive: true });
   }
   const budget = findNotes(cfg, { type: 'budget' });
   if (budget.length === 0) {

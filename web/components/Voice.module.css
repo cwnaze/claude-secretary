@@ -1,0 +1,111 @@
+/* The chat launcher and panel (#52). Floats over the page, so it takes the float shadow. */
+
+.launcher {
+  position: fixed; right: 24px; bottom: 24px; z-index: 40;
+  width: 60px; height: 60px; border-radius: 50%;
+  display: grid; place-items: center; padding: 0; cursor: pointer;
+  background: radial-gradient(circle at 50% 35%, var(--panel-top), var(--ground) 78%);
+  border: 1px solid color-mix(in srgb, var(--muted) 62%, var(--seam));
+  box-shadow: 0 16px 40px -16px rgba(0, 0, 0, 0.5);
+  transition: border-color 160ms var(--ease), transform 120ms var(--ease);
+}
+.launcher:hover { border-color: var(--headline); }
+.launcher:active { transform: scale(0.96); }
+.launcher[data-state='listening'], .launcher[aria-expanded='true'] { border-color: var(--accent); }
+.launcher:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.panel {
+  position: fixed; right: 24px; bottom: 96px; z-index: 41;
+  width: min(420px, calc(100vw - 48px)); max-height: min(720px, calc(100dvh - 120px));
+  display: flex; flex-direction: column;
+  background: linear-gradient(to bottom, var(--panel-top), var(--panel));
+  border: 1px solid var(--seam); border-radius: var(--radius);
+  box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.45);
+  color: var(--body); overflow: hidden;
+}
+.panel:focus { outline: none; }
+
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 0; }
+.label { font: 400 11px/1.5 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
+.headActions { display: flex; align-items: center; gap: 8px; }
+.close {
+  width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  background: transparent; color: var(--muted); border: 1px solid color-mix(in srgb, var(--muted) 62%, var(--seam));
+  transition: color 160ms var(--ease), border-color 160ms var(--ease);
+}
+.close:hover { color: var(--body); border-color: var(--headline); }
+.close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.stage { display: grid; justify-items: center; gap: 2px; padding: 4px 20px 8px; }
+.caption { margin: 0; font-family: var(--mono); font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); min-height: 1.4em; }
+
+.transcript {
+  flex: 1 1 auto; min-height: 96px; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 10px; padding: 8px 20px 12px;
+  border-top: 1px solid var(--seam);
+}
+.empty { margin: 8px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.line { margin: 0; font-size: 15px; line-height: 1.5; max-width: 34ch; overflow-wrap: anywhere; white-space: pre-wrap; }
+.line[data-role='assistant'] { color: var(--body); }
+.line[data-role='user'] {
+  align-self: flex-end; text-align: right; color: var(--headline);
+  background: var(--ground); border: 1px solid var(--seam); border-radius: var(--radius-sm); padding: 8px 12px;
+}
+.line[data-interim='true'] { color: var(--muted); border-style: dashed; }
+.notice { margin: 0; font-size: 13px; color: var(--muted); }
+.notice[data-error='true'] { color: var(--alert); font-weight: 600; }
+.outcome { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--alert); }
+.outcome[data-ok='true'] { color: var(--ok); }
+
+/* The confirm step: an inline strip on ground with an accent border; nothing confirms on its own. */
+.confirm {
+  display: grid; gap: 4px; padding: 12px 14px; border-radius: var(--radius-sm);
+  background: var(--ground); border: 1px solid var(--accent);
+}
+.confirm[data-answer='yes'], .confirm[data-answer='no'] { border-color: var(--seam); }
+.confirmTitle { margin: 0; font-size: 15px; font-weight: 600; color: var(--headline); overflow-wrap: anywhere; }
+.confirmDetail { margin: 0; font-family: var(--mono); font-size: 12px; letter-spacing: 0.06em; color: var(--body); }
+.confirmActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.confirmHint { margin: 0; font-size: 12px; color: var(--muted); text-align: right; }
+.confirmDone { margin: 4px 0 0; font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.confirm[data-answer='yes'] .confirmDone { color: var(--ok); }
+
+.unavailable { margin: 0; padding: 10px 20px; font-size: 13.5px; font-weight: 600; color: var(--waiting); border-top: 1px solid var(--seam); }
+
+.compose { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--seam); }
+.input {
+  flex: 1 1 auto; min-width: 0; height: 40px; padding: 0 14px; border-radius: var(--radius-sm);
+  background: var(--ground); color: var(--body); caret-color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--muted) 62%, var(--seam)); font: inherit; font-size: 15px;
+}
+.input::placeholder { color: var(--muted); }
+.input:hover { border-color: var(--headline); }
+.input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
+.input:disabled { opacity: 0.45; }
+.mic {
+  flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  background: transparent; color: var(--body); touch-action: none; user-select: none;
+  border: 1px solid color-mix(in srgb, var(--muted) 62%, var(--seam));
+  transition: background 160ms var(--ease), color 160ms var(--ease), border-color 160ms var(--ease);
+}
+.mic:hover { border-color: var(--headline); }
+.mic[data-on='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-fill); }
+.mic:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.foot { display: flex; align-items: flex-start; gap: 12px; padding: 0 20px 14px; }
+.toggle { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--body); cursor: pointer; }
+.toggle input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+.privacy { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.privacy a { color: var(--headline); }
+.privacy a:hover { color: var(--accent); }
+
+@media (max-width: 759px) {
+  .launcher { right: 16px; bottom: 16px; width: 56px; height: 56px; }
+  .panel { right: 16px; left: 16px; bottom: 84px; width: auto; max-height: calc(100dvh - 100px); border-radius: 20px; }
+  .line { max-width: 30ch; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launcher, .mic, .close { transition: none; }
+  .launcher:active { transform: none; }
+}

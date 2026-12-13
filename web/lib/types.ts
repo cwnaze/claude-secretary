@@ -14,6 +14,23 @@ export interface CalEvent {
   ours?: boolean;
   busy: boolean;
   status?: string;
+  deadline?: boolean; // an assignment or other due time, not a block of time
+  due?: string; // local "YYYY-MM-DDTHH:MM"
+  link?: string;
+  join?: string; // video-call link
+  description?: string;
+  meeting?: { path: string; title: string; status?: string };
+  tasks?: { path: string; title: string; kind: string; due: string | null }[];
+  typical_min?: number; // how long blocks like this usually take (time log), once there's enough history
+  typical_samples?: number;
+}
+
+// Start/finish times from the time log (timelog.mjs). `block` is the event's local start.
+export interface TimeSession { summary: string; uid?: string; block?: string; start: string; planned_min: number | null }
+export interface Timelog {
+  enabled: boolean;
+  open: (TimeSession & { elapsed_min: number })[];
+  done: (TimeSession & { finish: string; actual_min: number })[];
 }
 
 export interface Draft { path: string; title: string; to?: string; subject?: string; channel: string; created?: string }
@@ -37,7 +54,13 @@ export interface HomeData {
   calendar_backend: 'remote-ics' | 'connector';
   events: CalEvent[];
   calendar_warnings: string[];
-  briefing: { title: string; date: string; created: string | null; path: string; summary: string | null } | null;
+  timelog: Timelog;
+  briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null } | null;
+  duet?: { on: boolean; health?: 'set_up' | 'running' | 'stale'; last_brief?: { job: string; when: string } | null; last_run?: { job: string; when: string } | null };
+  triage: {
+    title: string; date: string; created: string | null; path: string; summary: string | null;
+    buckets: { name: string; count: number; items: { from: string; subject: string; summary: string }[] }[];
+  } | null;
   drafts: Draft[];
   blocked: LogRow[];
   sent_today: number;
@@ -56,8 +79,88 @@ export interface HomeData {
   permissions: Record<'send_email' | 'send_invites' | 'contact_people' | 'manage_calendar', Level>;
 }
 
-export type HomeState =
-  | { status: 'loading' }
-  | { status: 'ready'; data: HomeData }
-  | { status: 'not_set_up'; message: string }
-  | { status: 'offline' };
+export type HomeState = import('./useApi').ApiState<HomeData>;
+
+// Shape of GET /api/contacts (contactsData in dashboard.mjs).
+export interface Person {
+  path: string; name: string; aliases: string[];
+  email?: string; org?: string; role?: string; relationship?: string; bio?: string; source?: string;
+  birthday?: string; next_birthday: string | null; birthday_in_days: number | null;
+  last_contact: string | null; cadence_days: number | null; reconnect_due: string | null; overdue_days: number | null;
+  followups: { path: string; title: string; kind: string; status: string; due: string | null; overdue: boolean }[];
+  meetings: { path: string; title: string; date: string; status?: string }[];
+  notes: string | null;
+}
+
+export interface ContactsData { today: string; vault: string; root: string; people: Person[] }
+
+// Shape of GET /api/expenses (expensesData in dashboard.mjs).
+export interface Expense {
+  path: string; title: string; date: string | null; vendor: string; amount: number | null; currency: string;
+  category: string; payment?: string; reimbursable: boolean; reimbursed: boolean; receipt: boolean;
+  bank?: boolean; pending?: boolean; // bank?: imported by `sec plaid sync`
+}
+// Linked banks (Plaid) and when they last synced. Never tokens or ids.
+export interface BankSync {
+  linked: number; last_sync: string | null;
+  institutions: { name: string; last_sync: string | null; accounts: { name: string; mask: string | null }[] }[];
+}
+export interface Invoice {
+  path: string; title: string; direction: 'payable' | 'receivable'; counterparty?: string; number?: string;
+  amount: number | null; currency: string; issued: string | null; due: string | null; status: string; overdue: boolean; days: number | null;
+}
+export interface ExpensesData {
+  today: string; month: string; current_month: string; months: string[]; currency: string; vault: string; root: string;
+  total: number; totals_by_currency: Record<string, number>;
+  budget: { path: string; limit: number | null; spent: number } | null; // spent = spend in budgeted categories only
+  categories: Category[];
+  previous: { month: string; total: number; count: number };
+  expenses: Expense[];
+  unreadable: string[];
+  reimbursements: { items: Expense[]; totals_by_currency: Record<string, number> };
+  invoices: Invoice[];
+  bank_sync: BankSync | null;
+}
+
+// Shape of GET /api/inbox (inboxData in dashboard.mjs).
+export interface TriageItem { from: string; subject: string; summary: string; action?: string; inbox?: string }
+export interface TriageBucket { name: string; count: number; items: TriageItem[] }
+export interface MailFollowup {
+  path: string; title: string; kind: string; status: string; due: string | null; overdue: boolean;
+  counterpart?: string; thread?: string; last_nudged?: string; inbox?: string;
+}
+export interface InboxDraft extends Draft { cc?: string; in_reply_to?: string; inbox?: string }
+export interface InboxInfo { name: string; provider: string; addresses: string[] }
+export interface InboxData {
+  today: string; vault: string; root: string; days: number;
+  permissions: { send_email: Level; contact_people: Level };
+  inboxes: InboxInfo[];
+  triage: { title: string; date: string; created: string | null; path: string; summary: string | null; buckets: TriageBucket[] } | null;
+  history: { title: string; date: string; created: string | null; path: string; counts: { name: string; count: number }[] }[];
+  drafts: InboxDraft[];
+  followups: { owe: MailFollowup[]; waiting: MailFollowup[] };
+  blocked: LogRow[];
+  sent: LogRow[];
+}
+
+// Shape of GET /api/settings (skills/secretary/scripts/lib/settings-api.mjs).
+export type SettingValue = string | number | boolean | string[];
+
+export interface SettingsView {
+  vault: string;
+  root: string;
+  settings_path: string;
+  settings_found: boolean;
+  version: string;
+  platform: string;
+  values: Record<string, SettingValue>;
+  calendar_feeds: string[]; // redacted
+  inboxes: InboxSetting[]; // empty when the single email_backend is used
+  read_only: { calendar_publish_command: string; publish_command_is_default: boolean; briefing_allowed_tools: string[] };
+}
+
+// One inbox on the Settings page. `key` says whether an API key is set, never the key.
+export interface InboxSetting { name: string; provider: string; from: string; addresses: string[]; server: string; key?: 'own' | 'shared' | 'missing' }
+
+export interface SaveResult { changed: string[]; schedule_changed: boolean; settings: SettingsView }
+export interface SaveError { error: string; message: string; errors?: string[] }

@@ -9,6 +9,8 @@ import readline from 'node:readline/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { pointerPath, loadConfig, expandHome } from '../skills/secretary/scripts/lib/config.mjs';
+import { storePath as plaidStorePath } from '../skills/secretary/scripts/lib/plaid.mjs';
+import { removeSchedule, scheduledJobs } from '../skills/secretary/scripts/lib/schedule.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(here, '..');
@@ -28,6 +30,7 @@ Commands
   install     Install or update the plugin only
   config      Run the setup wizard (vault, profile, calendar, permissions)
   check       Health check of vault, settings and calendar
+  ui          Open the web dashboard on http://localhost:7410/ (actions follow your permissions)
   uninstall   Uninstall the plugin and remove its marketplace (vault kept unless --remove-vault)
 
 Options
@@ -35,13 +38,16 @@ Options
   --source <owner/repo|path>   Marketplace to install from (default: ${DEFAULT_SOURCE})
   --skip-plugin                init: only run the wizard
   --keep-marketplace           uninstall: leave the ${MARKET.name} marketplace registered
-  --purge                      uninstall: also delete ~/.claude-secretary.json and the
-                               cache (feed copies, calendar backups); asks first
+  --purge                      uninstall: also delete ~/.claude-secretary.json, the Plaid
+                               bank tokens beside it and the cache (feed copies, calendar
+                               backups); asks first. Unlink banks first (sec plaid unlink)
+                               to revoke their access at Plaid too
   --remove-vault               uninstall: also delete the secretary folder in your vault
                                (<vault>/Secretary and every note under it); asks first
   --remove-ics                 uninstall: also delete the local calendar file (calendar_file);
                                the published copy is not touched; asks first
   -y, --yes                    uninstall: don't ask before deleting
+  --port <n>                   ui: port for the dashboard (default: 7410)
 
 Inside Claude Code you can do the same with:
   /plugin marketplace add ${DEFAULT_SOURCE}
@@ -57,7 +63,7 @@ function parse(argv) {
     else if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split(/=(.*)/s);
       if (v !== undefined) flags[k] = v;
-      else if (['scope', 'source'].includes(k)) flags[k] = argv[++i];
+      else if (['scope', 'source', 'port'].includes(k)) flags[k] = argv[++i];
       else flags[k] = true;
     } else pos.push(a);
   }
@@ -96,10 +102,11 @@ Install Claude Code, or install the plugin from inside Claude Code:
   return true;
 }
 
-// Local state outside the vault: the pointer file and the cache (feeds, calendar backups).
+// Local state outside the vault: the pointer file, the Plaid store beside it (bank tokens)
+// and the cache (feeds, calendar backups).
 function localState() {
   const cache = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'claude-secretary');
-  return [pointerPath(), cache].filter((p) => fs.existsSync(p));
+  return [pointerPath(), plaidStorePath(), cache].filter((p) => fs.existsSync(p));
 }
 
 async function confirm(question) {
@@ -145,6 +152,12 @@ async function uninstall(flags) {
     if (!(await confirm('Delete these? [y/N] '))) { console.log('Nothing was changed.'); return 1; }
   }
 
+  // Scheduled briefs would fail once the plugin is gone.
+  try {
+    const r = removeSchedule();
+    if (r.removed?.length) console.log(`Removed automatic briefings: ${r.removed.join(', ')}`);
+  } catch (e) { console.error(`Could not remove automatic briefings (${e.message}); run \`sec schedule remove\` or delete them by hand.`); }
+
   let code = 0;
   if (!claudeAvailable()) {
     console.error(`\`claude\` not found. Inside Claude Code run:\n  /plugin uninstall ${PLUGIN_ID}\n  /plugin marketplace remove ${MARKET.name}`);
@@ -182,6 +195,12 @@ async function main() {
       console.log('');
       const code = runSec(['init', ...(process.stdin.isTTY ? [] : ['--non-interactive'])]);
       if (code !== 0) process.exit(code);
+      const jobs = scheduledJobs(loadConfig().settings);
+      if (process.stdin.isTTY && jobs.length) {
+        const when = jobs.map((j) => `${j.kind} ${j.time}`).join(', ');
+        if (await confirm(`\nTurn on automatic briefings now (${when})? [y/N] `)) runSec(['schedule', 'install']);
+        else console.log('Turn them on later with: sec schedule install (or ask Claude)');
+      }
       console.log(`
 Connections: email, calendar and Slack come from Claude's connectors (enable them at
 claude.ai/customize/connectors; they appear in Claude Code when you're signed in with a
@@ -193,6 +212,7 @@ Then in Claude Code: "secretary check", or /${PLUGIN}:briefing to get your first
     case 'install': process.exit(installPlugin(flags) ? 0 : 1);
     case 'config': process.exit(runSec(['init']));
     case 'check': process.exit(runSec(['check']));
+    case 'ui': process.exit(runSec(['ui', '--open', ...(flags.port ? [`--port=${flags.port}`] : [])]));
     case 'uninstall': process.exit(await uninstall(flags));
     default:
       console.error(`Unknown command "${cmd}".\n`); console.log(HELP); process.exit(1);

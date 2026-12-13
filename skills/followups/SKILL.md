@@ -35,6 +35,8 @@ From chat, email (the inbox skill), or meetings (the meetings skill):
      --field kind=promise --field status=open --field due=2026-11-12 \
      --field 'counterpart=[[Jane Doe]]' --field "source=email: Re: Q3 plan"
    ```
+   - From email with several inboxes, name the inbox in `source`:
+     `email (work): Re: Q3 plan`. A nudge goes out from that same inbox.
    - Short imperative titles. Resolve "Friday", "next week", "end of month" to
      a date in the user's timezone and say the date back.
    - No due date given: ask once for a date; if they don't care, leave it out.

@@ -55,5 +55,14 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
             echo "$TAG already exists; skipping the release."
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+            # Official release: titled, with this version's CHANGELOG section as the notes and
+            # GitHub's generated list of merged PRs appended.
+            v="${TAG#v}"
+            awk -v v="$v" 'index($0, "## " v " ")==1 {on=1; next} on && /^## /{exit} on' CHANGELOG.md > release-notes.md
+            {
+              echo "Install or update: \`npx claude-secretary@$v install\`, or in Claude Code \`/plugin marketplace update cwnaze\` then \`/plugin update secretary@cwnaze\`."
+              echo
+              cat release-notes.md
+            } > notes.md
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Secretary $v" --notes-file notes.md --generate-notes --latest
           fi

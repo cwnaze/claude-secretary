@@ -1,0 +1,21 @@
+/* Bank sync (#47): keys, linked banks, Link a bank. One panel, used on Expenses and Settings. */
+.bank { display: flex; flex-direction: column; gap: 12px; }
+.lead { margin-top: 4px; max-width: 62ch; color: var(--body); text-wrap: pretty; }
+.steps { margin-top: 4px; padding-left: 20px; list-style: decimal; color: var(--muted); font-size: 14px; max-width: 64ch; }
+.steps li { margin-top: 4px; padding-left: 2px; }
+.steps li::marker { font: 400 11px var(--mono); color: var(--muted); }
+.steps a { color: var(--accent); }
+.steps b { color: var(--body); font-weight: 600; }
+.keys :global(.fields) { margin-top: 12px; }
+.env { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
+.env :global(.sub) { max-width: 60ch; }
+.items { display: flex; flex-direction: column; }
+.items > li { padding: 12px 0; border-top: 1px solid var(--seam); }
+.items > li:first-child { border-top: 0; padding-top: 4px; }
+.itemTop { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.itemTop b { display: block; font-weight: 600; color: var(--body); overflow-wrap: anywhere; }
+.itemTop :global(.sub) { display: block; margin-top: 2px; }
+.forget { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.forget input { margin-top: 3px; accent-color: var(--accent); }
+.link :global(.sub) { margin-top: 8px; }
+.keysLine { padding-top: 10px; border-top: 1px solid var(--seam); }

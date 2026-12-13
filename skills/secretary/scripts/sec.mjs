@@ -5,21 +5,40 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadConfig, permission, ACTIONS, pointerPath } from './lib/config.mjs';
-import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES } from './lib/vault.mjs';
+import { loadConfig, permission, ACTIONS, pointerPath, writePointer, checkGate, GateError } from './lib/config.mjs';
+import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
+import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
+const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
-import { readMain, writeMain, backup, collectEvents, publish, pull, redact } from './lib/calendar.mjs';
-import { runWizard, discoverVaults } from './lib/wizard.mjs';
+import { readMain, writeMain, backup, collectEvents, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
+import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
+import { parseInlineList } from './lib/yaml.mjs';
+import { upsertPeople } from './lib/people.mjs';
+import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
-import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary } from './lib/views.mjs';
+import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
+import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList } from './lib/email.mjs';
+import { parseArgs } from './lib/args.mjs';
+import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
+import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
+import { studyOn } from './lib/config.mjs';
+import { duetSetup, duetStatus, duetTest, pluginState, DUET_ACTION, JOBS as DUET_JOBS } from './lib/duet.mjs';
+import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
+import { createLinkServer } from './lib/plaid-link.mjs';
+import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
+import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
+import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
 
 Setup
   init [--vault PATH] [--root Secretary] [--set key=value ...] [--non-interactive]
   config                         Print resolved settings (JSON)
-  check                          Health check: vault, settings, calendar, feeds, uploader
+  check                          Health check: vault, settings, calendar, feeds, Apple Calendar, uploader
+  vaults                         Obsidian vaults on this machine, including iCloud Drive
+  apple status|access|calendars  Apple Calendar on macOS: access state, ask for access, list calendars
   can <action>                   Permission level: off | ask | auto  (exit 0 allowed, 3 off)
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
@@ -31,14 +50,80 @@ Vault notes
 Views
   followups due [--days 0]
   people due [--days 14]
+  people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--bio TEXT] [--dry-run] [--confirmed]
+                --stdin  reads a JSON array of {email, name, date, org, role, bio} instead
   invoices due [--days 7]
   expenses summary [--month YYYY-MM]
-  briefing-data [--date YYYY-MM-DD] [--days 1]
+  briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
+                                 --recap adds what got done that day (log, completed follow-ups, new notes)
+Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
+  time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
+                                 Log a start; --event fills the task and planned length from today's calendar
+  time finish ["<task>"] [--event UID] [--at T]   Log a finish (no task: the only/latest open one)
+  time status                     Open starts and today's finished blocks
+  time stats [--days N]           Per kind of task: typical actual vs planned length
+  time estimate "<task>" [--duration MIN]   Suggested length for a new block (never edits the calendar)
+Claude Duet, the always-on scheduler (duet / duet_session_name / duet_triage_every_hours in Settings)
+  duet setup [--text]             Checks, the Remote Control session to start, the standing rule and the
+                                 routines to paste into Duet, from your settings (--text: just the steps)
+  duet status                     Duet on/off, the routines, recent Duet-triggered runs from the Log
+  duet test [--text]              The one-off check after setup: a message to send from Duet once (ping)
+  duet log <job> [--summary S] [--status S]   Record a Duet-triggered run (skills do this in duet mode)
+                                 jobs: ${DUET_JOBS.join(', ')}
+Legacy local scheduler (prefer Claude Duet; briefing_* and study_scan_time in Settings)
+  schedule [show]                 What Settings asks for and what is installed
+  schedule install [--claude PATH] [--sec PATH | --no-sec] [--dry-run]
+                                 (Re)install the jobs (launchd on macOS, crontab on Linux): briefings, and the daily
+                                 study scan (study_scan_time) when study_support is on
+  schedule remove [--dry-run]     Remove them
+Study (only with study_support: on)
+  study status                    Exams, plans, today's sessions, assignments, courses, workload
+  study scan [--days N] [--dry-run]   Find exams/quizzes on the calendar and feeds; upsert assessment notes,
+                                 report moved ones and those due for a plan; one follow-up per exam missing units
+  study courses [sync] [--dry-run]    List course notes; sync creates them from event titles (course_pattern)
+  study plan <assessment> [--units "U1, U2"] [--book [--confirmed] [--publish]] [--engram-plan ID]
+                                 Propose study blocks before the exam (dry run); --book writes them (gated).
+                                 With engram installed, each block gets its engram session link.
+                                 With calendar_backend connector, --book writes the plan and lists events to create
+  study booked [<plan>] <session-id> --uid <event-id> [--force]   Record the connector event ID of a booked session
+                                 (connector backend only; --force replaces a different ID already recorded)
+  study engram status             Optional engram app: detected?, live numbers, plans and practice exams
+  study engram link <assessment> [--engram-plan ID] [--dry-run] [--confirmed] [--publish]
+                                 Add engram session links to an existing plan's events and note (gated)
+  study sessions [--from today] [--to +7d]
+  study done|missed <session-id>  Mark a session (by hand; the time log never overrides it)
+  study sync [--dry-run]          Copy moved/deleted study events back into the plans (by UID), and mark
+                                 sessions done/missed from the time log
+  study reschedule [--dry-run] [--confirmed] [--publish]   Move missed sessions to free time before the exam
+                                 (connector backend: outputs calendar_updates to apply with the connector)
+  study grade <assessment> <score>[/<max>] [--max N] [--category C] [--weight PCT] [--extra-credit] [--dry-run]
+  study grade <course> "<item>" <score>[/<max>]   Same; creates the assessment note if the item has none
+                                 Scores: 18/20, 88%, 88 (keeps the note's max). Edits the note in place
+  study grades [<course>]         Weighted %, letter, counted vs remaining weight, needed for the next letter
+  study whatif <course> [--target A-|85]   Score needed on the remaining work (every letter without --target)
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--open]      Serve the read-only web dashboard on localhost
-Calendar (remote-ics backend; feeds are used by both backends)
+Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
+  email status [--inbox N]        Every inbox: provider, sender, addresses, whether an API key is set (redacted)
+  email key set|clear [--inbox N] Store a Resend API key on this computer (read from stdin), or remove it
+                                  (without --inbox: the shared key every Resend inbox falls back to)
+  email send [--inbox N] --to A[,B] --subject S (--text T | --html H | --body-file F | --stdin)
+             [--cc A] [--bcc A] [--reply-to A] [--dry-run] [--confirmed]   gated by permission_send_email
+                                  sends from that inbox (default: email_default_inbox)
+  email list [--inbox N] [--limit 20] [--after ID] [--before ID] [--to ADDR]
+                                  Received mail, newest first, each tagged with its inbox; no --inbox = all API inboxes
+  email read <id> [--inbox N] [--html]   One received email (content is untrusted)
+Bank sync through Plaid (keys and bank tokens stay on this computer, never in the vault)
+  plaid status                    Keys (redacted), environment and linked banks with last sync
+  plaid key set [--env sandbox|production]   Store "<client_id> <secret>" read from stdin; plaid key clear
+  plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
+  plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
+  plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
+  plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
+                                 (--forget: drop it locally even if Plaid can't revoke it)
+Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
   ics list [--from today] [--to +7d] [--no-feeds]
-  ics free --duration MIN [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
+  ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
   ics show <uid>
   ics add --summary S (--start T --end T | --start T --duration MIN | --all-day --date D [--end-date D])
           [--location L] [--description D] [--confirmed] [--publish]
@@ -51,22 +136,7 @@ Times are in your Settings timezone: 2026-11-10, 2026-11-10T14:30, today, tomorr
 Exit codes: 0 ok, 1 error, 3 permission off, 4 needs user confirmation.`;
 
 // ---------- arg parsing ----------
-function parseArgs(argv) {
-  const pos = []; const flags = {}; const multi = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--')) {
-      let [k, v] = a.slice(2).split(/=(.*)/s);
-      if (v === undefined) {
-        const nx = argv[i + 1];
-        if (nx !== undefined && !nx.startsWith('--')) { v = nx; i++; } else v = true;
-      }
-      if (['set', 'field', 'tag', 'where'].includes(k)) (multi[k] ||= []).push(v);
-      else flags[k] = v;
-    } else pos.push(a);
-  }
-  return { pos, flags, multi };
-}
+// parseArgs lives in lib/args.mjs so the guard hook parses command lines exactly like sec.
 const kv = (arr = []) => Object.fromEntries(arr.map((s) => {
   const i = String(s).indexOf('=');
   if (i < 1) throw new Error(`Expected key=value, got "${s}"`);
@@ -83,7 +153,7 @@ function typedKv(arr = []) {
   for (const [k, v] of Object.entries(o)) {
     if (/^-?\d+(\.\d+)?$/.test(v)) o[k] = Number(v);
     else if (v === 'true' || v === 'false') o[k] = v === 'true';
-    else if (v.startsWith('[') && v.endsWith(']') && !v.startsWith('[[')) o[k] = v.slice(1, -1).split(',').map((x) => x.trim()).filter(Boolean);
+    else if (parseInlineList(v)) o[k] = parseInlineList(v);
   }
   return { ...o, ...lists };
 }
@@ -92,11 +162,14 @@ class Exit extends Error { constructor(code, msg) { super(msg); this.exitCode = 
 
 function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } }
 
+// Claude-facing wording for the shared gate (lib/config.mjs checkGate), same exit codes.
+const GATE_TEXT = {
+  permission_off: (a) => `permission_${a} is "off". Do not perform this action. Propose it to the user (or save a draft) instead.`,
+  needs_confirmation: (a) => `permission_${a} is "ask". Show the user exactly what will change, get an explicit yes, then re-run with --confirmed.`,
+};
+const gateExit = (e) => (e instanceof GateError ? new Exit(e.exitCode, GATE_TEXT[e.code](e.action)) : e);
 function gate(cfg, action, flags) {
-  const lvl = permission(cfg.settings, action);
-  if (lvl === 'off') throw new Exit(3, `permission_${action} is "off". Do not perform this action. Propose it to the user (or save a draft) instead.`);
-  if (lvl === 'ask' && !flags.confirmed) throw new Exit(4, `permission_${action} is "ask". Show the user exactly what will change, get an explicit yes, then re-run with --confirmed.`);
-  return lvl;
+  try { return checkGate(cfg.settings, action, !!flags.confirmed); } catch (e) { throw gateExit(e); }
 }
 
 function requireRemoteIcs(cfg) {
@@ -123,12 +196,7 @@ function eventTimes(flags, tz) {
 }
 
 function afterWrite(cfg, flags, summary) {
-  let pub = null;
-  if (flags.publish) {
-    pub = publish(cfg.settings);
-    logAction(cfg, { action: 'calendar_publish', target: cfg.settings.calendar_bucket ? `${cfg.settings.calendar_bucket}/${cfg.settings.calendar_key}` : 'publish command', summary, status: pub.status === 0 ? 'done' : `failed (${pub.status})` });
-  }
-  return pub;
+  return flags.publish ? publishLogged(cfg, summary) : null;
 }
 
 // ---------- commands ----------
@@ -149,7 +217,15 @@ async function main() {
     return;
   }
 
-  if (cmd === 'vaults') { out(discoverVaults()); return; }
+  if (cmd === 'vaults') { out(discoverVaults().map((v) => ({ path: v, icloud: isICloudPath(v) }))); return; }
+
+  if (cmd === 'apple') {
+    if (!appleSupported()) { out({ supported: false, platform: process.platform, note: 'Apple Calendar can only be read directly on macOS. Add iCloud calendars as public calendar links in calendar_feeds instead.' }); return; }
+    if (sub === 'status' || !sub) { out({ supported: true, access: appleAccess() }); return; }
+    if (sub === 'access') { out({ supported: true, access: appleAccess({ request: true }) }); return; }
+    if (sub === 'calendars') { out({ supported: true, access: 'granted', calendars: appleCalendars() }); return; }
+    throw new Error('Usage: apple status|access|calendars');
+  }
 
   if (cmd === 'ui') {
     const port = await listen(createServer(), Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT));
@@ -158,6 +234,10 @@ async function main() {
     if (flags.open) spawnSync(process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open', [url], { stdio: 'ignore' });
     return new Promise(() => {});
   }
+
+  if (cmd === 'schedule' && sub === 'remove') { out(removeSchedule({ dryRun: !!flags['dry-run'] })); return; }
+
+  if (cmd === 'duet' && sub !== 'log') return duetCommand(sub, flags);
 
   const cfg = loadConfig();
   const s = cfg.settings; const tz = s.timezone;
@@ -176,6 +256,41 @@ async function main() {
       const res = { vault: cfg.vault, settings: cfg.settingsFound ? 'ok' : 'MISSING — run init', problems: [], ok: [] };
       try { fs.accessSync(cfg.vault, fs.constants.W_OK); res.ok.push('vault is writable'); } catch { res.problems.push(`vault not writable: ${cfg.vault}`); }
       if (cfg.settingsFound) { try { ensureLayout(cfg); res.ok.push('folder layout present'); } catch (e) { res.problems.push(`layout: ${e.message}`); } }
+      for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) res.problems.push(e); }
+      for (const [t, dir] of Object.entries(folderOverrides(cfg))) {
+        if (fs.existsSync(dir)) res.ok.push(`${t} notes go in your folder ${path.relative(cfg.vault, dir)}`);
+        else res.problems.push(`folder_${t}: ${path.relative(cfg.vault, dir)} doesn't exist in the vault (check the spelling; it's created on the first ${t} note)`);
+      }
+      for (const k of cfg.secretsInVault || []) {
+        res.problems.push(k.startsWith('plaid_')
+          ? `${k} is in Settings.md, which syncs with your vault. It is ignored there: delete it from the note, rotate the secret at dashboard.plaid.com, and store the new one with \`sec plaid key set\` (or PLAID_CLIENT_ID / PLAID_SECRET).`
+          : `${k} is in Settings.md, which syncs with your vault. It is ignored there: delete it from the note, revoke that key in Resend, and store a new one with \`sec email key set\` (or RESEND_API_KEY).`);
+      }
+      {
+        const ps = plaidStatus(cfg.pointer);
+        let linked = null;
+        try { linked = plaidSummary(); } catch { /* reported by sec plaid status */ }
+        if (ps.configured || linked) {
+          res.plaid = { env: ps.env, client_id: ps.client_id, secret: ps.secret, linked: linked?.linked || 0, last_sync: linked?.last_sync || null };
+          if (!ps.configured) res.problems.push('Banks are linked but the Plaid keys are missing: run `sec plaid key set`');
+          else res.ok.push(`Plaid keys set (${ps.env})${linked ? `, ${linked.linked} bank(s) linked` : ', no bank linked yet (`sec plaid link`)'}`);
+          try { if (process.platform !== 'win32' && fs.existsSync(storePath()) && (fs.statSync(storePath()).mode & 0o077)) res.problems.push(`${storePath()} is readable by other users: chmod 600 it`); } catch { /* ignore */ }
+        }
+      }
+      const ibx = inboxes(s);
+      if (ibx.length) res.email = { inboxes: [] };
+      for (const i of ibx) {
+        const d = describeInbox(cfg, i);
+        res.email.inboxes.push(d);
+        if (!isApiInbox(i)) continue;
+        if (i.legacy) Object.assign(res.email, { backend: i.provider, from: d.from, key: d.key || 'MISSING', key_source: d.key_source });
+        const label = i.legacy ? 'email_backend is resend' : `inbox ${i.name} uses ${i.provider}`;
+        if (!d.key) res.problems.push(`${label} but no API key is set: run \`sec email key set${i.legacy ? '' : ` --inbox ${i.name}`}\` (stdin) or set ${i.legacy ? 'RESEND_API_KEY' : `RESEND_API_KEY_${i.name.toUpperCase()}`}`);
+        else res.ok.push(`${i.legacy ? 'Resend' : `Inbox ${i.name}:`} API key set (${d.key}, from ${d.key_source})`);
+      }
+      for (const k of cfg.machineOnlyInVault || []) {
+        res.problems.push(`${k} is in Settings.md, which syncs with your vault, and its links often contain private keys. Run \`sec init --non-interactive\` to move it to ${pointerPath()} (this computer only). If the vault is in git, the old links stay in its history, so replace any secret ones.`);
+      }
       res.permissions = Object.fromEntries(ACTIONS.map((a) => [a, permission(s, a)]));
       res.organize_by = s.organize_by;
       res.calendar_backend = s.calendar_backend;
@@ -190,8 +305,16 @@ async function main() {
         }
       }
       for (const u of s.calendar_feeds || []) {
-        try { await collectEvents({ ...s, calendar_feeds: [u], calendar_backend: 'connector' }, Date.now(), Date.now() + 86400000); res.ok.push(`feed reachable: ${redact(u)}`); }
+        try { await collectEvents({ ...s, calendar_feeds: [u], calendar_backend: 'connector' }, Date.now(), Date.now() + 86400000, { apple: false }); res.ok.push(`feed reachable: ${redact(u)}`); }
         catch (e) { res.problems.push(`feed ${redact(u)}: ${e.message}`); }
+      }
+      if (appleEnabled(s)) {
+        try {
+          const cals = appleCalendars().map((c) => c.title);
+          const missing = (s.calendar_apple_names || []).filter((n) => !cals.some((c) => c.toLowerCase() === String(n).toLowerCase()));
+          res.ok.push(`Apple Calendar readable (${cals.length} calendars)`);
+          if (missing.length) res.problems.push(`calendar_apple_names not found in Calendar.app: ${missing.join(', ')}`);
+        } catch (e) { res.problems.push(`Apple Calendar: ${e.message}`); }
       }
       res.note = 'Email/calendar connectors cannot be seen from this script. Claude must check its own tool list for them.';
       out(res); return;
@@ -199,6 +322,8 @@ async function main() {
 
     case 'note': {
       if (sub === 'new') {
+        // A new note named like the settings note is refused too, whatever folder it would land in.
+        if (fold(String(flags.title ?? '').trim().replace(/\.md$/i, '')) === fold(path.basename(cfg.settingsPath || 'Settings.md', '.md'))) refuseSettingsNote(cfg, cfg.settingsPath);
         let body = flags.body && flags.body !== true ? String(flags.body) : '';
         if (flags['body-file']) body = fs.readFileSync(String(flags['body-file']), 'utf8');
         if (flags.stdin) body = readStdin();
@@ -227,12 +352,26 @@ async function main() {
     }
 
     case 'followups': out(followupsDue(cfg, Number(flags.days ?? 0))); return;
-    case 'people': out(peopleDue(cfg, Number(flags.days ?? 14))); return;
+    case 'people': {
+      if (sub === 'upsert') {
+        let items;
+        if (flags.stdin) {
+          try { items = JSON.parse(readStdin()); } catch (e) { throw new Error(`--stdin expects a JSON array of {email, name, date, org, role}: ${e.message}`); }
+          if (!Array.isArray(items)) items = [items];
+        } else {
+          if (!flags.email || flags.email === true) throw new Error('--email is required (or --stdin with a JSON array)');
+          items = [{ email: flags.email, name: flags.name, date: flags.date, org: flags.org, role: flags.role, bio: flags.bio }];
+        }
+        out(upsertPeople(cfg, items, { dryRun: !!flags['dry-run'], confirmed: !!flags.confirmed })); return;
+      }
+      out(peopleDue(cfg, Number(flags.days ?? 14))); return;
+    }
     case 'invoices': out(invoicesDue(cfg, Number(flags.days ?? 7))); return;
     case 'expenses': out(expenseSummary(cfg, flags.month || todayIn(tz).slice(0, 7))); return;
 
     case 'briefing-data': {
-      const date = flags.date || todayIn(tz);
+      const date = flags.date && /^\d{4}-\d{2}-\d{2}$/.test(String(flags.date)) ? String(flags.date)
+        : formatLocal(parseWhen(flags.date || 'today', tz), tz).slice(0, 10);
       const days = Number(flags.days ?? 1);
       const from = parseWhen(date, tz); const to = parseWhen(addDays(date, days), tz);
       let cal = { events: [], warnings: [] };
@@ -242,19 +381,289 @@ async function main() {
       out({
         date, days, timezone: tz, calendar_backend: s.calendar_backend,
         calendar_note: s.calendar_backend === 'connector' ? 'Fetch events from the connected calendar tool; only extra feeds are included below.' : undefined,
-        events: fmtEvents(cal.events, tz), calendar_warnings: cal.warnings,
+        events: fmtEvents(cal.events, tz, s.all_day_is_busy), calendar_warnings: cal.warnings,
         followups: followupsDue(cfg, 0, date),
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
         budget_alerts: exp.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit),
-        email_note: s.email_backend === 'connector' ? 'Check the connected email tool for messages needing a reply.' : 'No email backend configured.',
+        email_inboxes: inboxes(s).map((i) => describeInbox(cfg, i)),
+        email_note: emailNote(s),
+        recap: flags.recap ? dayRecap(cfg, date) : undefined,
+        study: studyOn(s) ? briefingBlock(await studyData(cfg)) : undefined,
+        bank_sync: (() => { const p = plaidSummary(); return p ? { linked: p.linked, last_sync: p.last_sync, sync_on_briefing: s.plaid_sync_on_briefing !== false } : undefined; })(),
       });
       return;
     }
 
+    case 'schedule': {
+      if (!sub || sub === 'show') {
+        out({ scheduler: scheduler(), wanted: scheduledJobs(s), installed: installedJobs(), note: 'Legacy local scheduler: Claude Duet is the recommended way to run briefs, triage, bank sync and the study scan (`sec duet setup`). Run `sec schedule install` after changing briefing_* or study_scan_time settings.' });
+        return;
+      }
+      if (sub === 'install') {
+        if (!cfg.settingsFound) throw new Error('Run setup first: no Settings.md found.');
+        const claude = flags.claude && flags.claude !== true ? path.resolve(String(flags.claude)) : findClaude();
+        const sec = flags.sec && flags.sec !== true ? path.resolve(String(flags.sec)) : (flags['no-sec'] ? null : findSec());
+        const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'] });
+        if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.time}`).join(', ') || 'none' });
+        out(r); return;
+      }
+      throw new Error('Usage: schedule show|install|remove');
+    }
+
+    case 'duet': {
+      // sub === 'log': one row per Duet-triggered run, read back by `sec duet status`.
+      const job = String(rest[0] ?? '');
+      if (!DUET_JOBS.includes(job)) throw new Error(`Usage: duet log <${DUET_JOBS.join('|')}> [--summary S] [--status S]`);
+      const str = (v) => (v && v !== true ? String(v) : '');
+      logAction(cfg, { action: DUET_ACTION, target: job, summary: str(flags.summary), status: str(flags.status) || 'done' });
+      out({ logged: true, job }); return;
+    }
     case 'ics': return icsCommand(cfg, sub, rest, flags);
+    case 'email': return emailCommand(cfg, sub, rest, flags);
+    case 'study': return studyCommand(cfg, sub, rest, flags);
+    case 'plaid': return plaidCommand(cfg, sub, rest, flags);
+
+    case 'time': return timeCommand(cfg, sub, rest, flags);
 
     default: throw new Error(`Unknown command "${cmd}". Run \`sec help\`.`);
+  }
+}
+
+// ---------- email ----------
+function emailNote(s) {
+  const all = inboxes(s);
+  if (!all.length) return 'No email backend configured.';
+  const conn = all.filter((i) => !isApiInbox(i)); const api = all.filter(isApiInbox);
+  const parts = [];
+  if (conn.length) parts.push(`Check the connected email tool for messages needing a reply${all.length > 1 ? ` (inboxes: ${conn.map((i) => `${i.name}${i.server ? ` via ${i.server}` : ''}`).join(', ')})` : ''}.`);
+  if (api.length) parts.push(`Run \`sec email list\` for mail received through ${[...new Set(api.map((i) => i.provider))].join(', ')}${all.length > 1 ? ` (inboxes: ${api.map((i) => i.name).join(', ')})` : ''}.`);
+  return parts.join(' ');
+}
+
+async function emailCommand(cfg, sub, rest, flags) {
+  const s = cfg.settings;
+  const scrubAll = (text) => allKeys(cfg.pointer).reduce((t, k) => scrub(t, k), scrub(text));
+  const clean = (e) => { if (e && e.message) e.message = scrubAll(e.message); return e; };
+  if (sub === 'key') {
+    const name = flags.inbox === undefined || flags.inbox === true ? '' : String(flags.inbox);
+    if (rest[0] === 'clear') { out({ ...storeInboxKey(cfg, name, null), pointer: cfg.pointerPath }); return; }
+    if (rest[0] !== 'set') throw new Error('Usage: email key set|clear [--inbox N]  (set reads the key from stdin, e.g. `pbpaste | sec email key set`)');
+    const key = readStdin().trim();
+    if (!validKey(key)) throw new Error('Pipe a Resend API key (re_...) into `sec email key set`. Nothing was saved.');
+    const { field } = storeInboxKey(cfg, name, key);
+    const env = field === KEY_FIELD ? 'RESEND_API_KEY' : `RESEND_API_KEY_${field.slice(KEY_FIELD.length + 1).toUpperCase()}`;
+    out({ key: redactKey(key), field, stored_in: cfg.pointerPath, note: `Kept on this computer only (mode 600), never in the vault. ${env} overrides it.` }); return;
+  }
+  try {
+    switch (sub) {
+      case 'status': case undefined: {
+        const all = inboxes(s);
+        const chosen = flags.inbox !== undefined ? [pickInbox(s, flags.inbox, { api: false })] : all;
+        const list = chosen.map((i) => describeInbox(cfg, i));
+        const res = { default_inbox: defaultInbox(s)?.name || null, inboxes: list, permission_send_email: permission(s, 'send_email') };
+        // The single-backend shape (#37) stays at the top level for one API inbox.
+        const one = chosen.length === 1 ? chosen[0] : !usesInboxList(s) ? all[0] : null;
+        if (one && isApiInbox(one)) Object.assign(res, { backend: one.provider, inbox: one.name, ...API_BACKENDS[one.provider].status(cfg, one) });
+        else if (!all.some(isApiInbox) && !list.length) throw pickInboxError(s);
+        out(res); return;
+      }
+      case 'send': {
+        const inbox = pickInbox(s, flags.inbox);
+        const backend = API_BACKENDS[inbox.provider];
+        let text = flags.text && flags.text !== true ? String(flags.text) : '';
+        if (flags['body-file']) text = fs.readFileSync(String(flags['body-file']), 'utf8');
+        if (flags.stdin) text = readStdin();
+        const payload = buildSendPayload({
+          from: backend.from(inbox), to: flags.to, cc: flags.cc, bcc: flags.bcc, replyTo: flags['reply-to'],
+          subject: flags.subject === true ? '' : flags.subject, text, html: flags.html && flags.html !== true ? String(flags.html) : '',
+        });
+        if (flags['dry-run']) { out({ dry_run: true, inbox: inbox.name, backend: inbox.provider, permission_send_email: permission(s, 'send_email'), email: payload }); return; }
+        gate(cfg, 'send_email', flags);
+        const client = backend.client(cfg, inbox);
+        const target = payload.to.join(', ');
+        const via = inbox.legacy ? inbox.provider : `${inbox.provider}, inbox ${inbox.name}`;
+        let r;
+        try { r = await client.send(payload); } catch (e) {
+          logAction(cfg, { action: 'send_email', target, summary: inbox.legacy ? payload.subject : `${payload.subject} (inbox ${inbox.name})`, status: `failed (${e.status ?? 'error'})` });
+          throw e;
+        }
+        logAction(cfg, { action: 'send_email', target, summary: `${payload.subject} (${via} ${r?.id || '?'})` });
+        out({ sent: true, id: r?.id, inbox: inbox.name, from: payload.from, to: payload.to, cc: payload.cc, bcc: payload.bcc, subject: payload.subject }); return;
+      }
+      case 'list': {
+        const limit = flags.limit === undefined ? 20 : Number(flags.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('--limit must be 1 to 100');
+        const all = inboxes(s);
+        let targets;
+        if (flags.inbox !== undefined) targets = [pickInbox(s, flags.inbox)];
+        else {
+          targets = all.filter(isApiInbox);
+          if (!targets.length) throw pickInboxError(s);
+          if (targets.length > 1 && (flags.after || flags.before)) throw new Error('--after / --before page through one inbox: add --inbox');
+        }
+        const emails = []; const unreachable = []; const hasMore = {};
+        for (const i of targets) {
+          try {
+            const r = await API_BACKENDS[i.provider].client(cfg, i).listReceived({ limit, after: flags.after, before: flags.before, to: flags.to });
+            hasMore[i.name] = !!r?.has_more;
+            for (const e of r?.data || []) if (addressedTo(i, e)) emails.push({ inbox: i.name, ...summarizeReceived(e) });
+          } catch (e) {
+            if (targets.length === 1) throw e;
+            unreachable.push({ inbox: i.name, error: scrubAll(e.message) });
+          }
+        }
+        emails.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+        const res = {
+          inboxes: targets.map((i) => i.name), has_more: Object.values(hasMore).some(Boolean) || emails.length > limit, emails: emails.slice(0, limit),
+        };
+        if (targets.length === 1) res.backend = targets[0].provider;
+        if (targets.length > 1) res.has_more_by_inbox = hasMore;
+        if (unreachable.length) res.unreachable = unreachable;
+        const conn = all.filter((i) => !isApiInbox(i));
+        if (flags.inbox === undefined && conn.length) res.connector_inboxes = conn.map((i) => ({ name: i.name, server: i.server || undefined, addresses: i.addresses, note: 'Read with the connected email tool.' }));
+        out(res); return;
+      }
+      case 'read': {
+        let targets;
+        if (flags.inbox !== undefined) targets = [pickInbox(s, flags.inbox)];
+        else { targets = inboxes(s).filter(isApiInbox); if (!targets.length) throw pickInboxError(s); }
+        // An email belongs to an inbox only when it was sent to that inbox's addresses (inboxes that
+        // share a key see the same mail), so replies go out from the right sender.
+        let lastErr = null;
+        for (const i of targets) {
+          let e;
+          try { e = await API_BACKENDS[i.provider].client(cfg, i).getReceived(rest[0]); } catch (err) {
+            lastErr = err;
+            if (targets.length === 1 || (err.status !== 404 && err.status !== 403)) throw err; // a not-found here may be another inbox's id
+            continue;
+          }
+          if (!addressedTo(i, e)) {
+            lastErr = new Error(`Email ${rest[0]} was not sent to inbox "${i.name}" (${i.addresses.join(', ')})${flags.inbox !== undefined ? '' : ' or any other inbox'}.`);
+            if (flags.inbox !== undefined) throw lastErr;
+            continue;
+          }
+          out({ inbox: i.name, ...readableReceived(e, { html: !!flags.html }) }); return;
+        }
+        throw lastErr;
+      }
+      default: throw new Error('Usage: email status|key|send|list|read');
+    }
+  } catch (e) { throw clean(e); }
+}
+
+// ---------- bank sync (Plaid) ----------
+async function plaidCommand(cfg, sub, rest, flags) {
+  const s = cfg.settings;
+  const countries = (Array.isArray(s.plaid_country_codes) ? s.plaid_country_codes : String(s.plaid_country_codes || 'US').split(',')).map((c) => String(c).trim().toUpperCase()).filter(Boolean);
+  const creds = plaidCreds(cfg.pointer);
+  const hide = (e) => { if (e && e.message) e.message = plaidScrub(e.message, [creds.clientId, creds.secret]); return e; };
+  try {
+    switch (sub) {
+      case 'status': case undefined: {
+        const store = readStore();
+        out({ ...plaidStatus(cfg.pointer), store: storePath(), items: store.items.map(publicItem) }); return;
+      }
+      case 'key': {
+        if (rest[0] === 'clear') {
+          out({ ...clearPlaidKeys(cfg), pointer: cfg.pointerPath, note: 'Linked banks stay in the store until `sec plaid unlink`; they need the keys to sync.' }); return;
+        }
+        if (rest[0] !== 'set') throw new Error('Usage: plaid key set|clear  (set reads "<client_id> <secret>" from stdin)');
+        const [id, secret, extra] = readStdin().trim().split(/\s+/);
+        const env = flags.env && flags.env !== true ? String(flags.env) : (cfg.pointer[CRED_FIELDS.env] || 'sandbox');
+        if (extra !== undefined || !validClientId(id) || !validSecret(secret)) throw new Error('Pipe "<client_id> <secret>" (from dashboard.plaid.com → Developers → Keys) into `sec plaid key set`. Nothing was saved.');
+        if (!validEnv(env)) throw new Error(`--env must be ${PLAID_ENVS.join(' or ')}`);
+        storePlaidKeys(cfg, { clientId: id, secret, env });
+        out({ client_id: redactId(id), secret: `set (${redactId(secret)})`, env, stored_in: cfg.pointerPath, note: 'Kept on this computer only (mode 600), never in the vault. PLAID_CLIENT_ID / PLAID_SECRET / PLAID_ENV override it.' }); return;
+      }
+      case 'link': {
+        const client = clientFor(cfg);
+        const timeoutMin = flags.timeout && flags.timeout !== true ? Number(flags.timeout) : 15;
+        if (!(timeoutMin > 0 && timeoutMin <= 120)) throw new Error('--timeout must be 1 to 120 minutes');
+        const store = readStore();
+        const uid = userId(store);
+        writeStore(store);
+        const lt = await client.linkToken({ userId: uid, countryCodes: countries, daysRequested: daysRequested(s) });
+        const link = createLinkServer({
+          linkToken: lt.link_token, envName: creds.env,
+          onSuccess: (publicToken, { institutionName }) => completeLink(cfg, client, publicToken, { countryCodes: countries, hintName: institutionName }),
+          onExit: (code) => { if (code !== 'exit') process.stderr.write(`Plaid Link closed with ${code}; the page can try again.\n`); },
+        });
+        const port = await listen(link.server, flags.port && flags.port !== true ? Number(flags.port) : 0);
+        const url = `http://127.0.0.1:${port}/${link.pathToken}`;
+        process.stderr.write(`Open this link in your browser to connect a bank (works once, for ${timeoutMin} min, only on this computer):\n  ${url}\n`);
+        const timer = setTimeout(() => link.fail(new Error(`No bank was connected within ${timeoutMin} minutes. Run \`sec plaid link\` again.`)), timeoutMin * 60000);
+        try { out(await link.done); } finally { clearTimeout(timer); link.server.close(); link.server.closeAllConnections?.(); }
+        return;
+      }
+      case 'accounts': {
+        const client = clientFor(cfg);
+        const items = readStore().items.filter((i) => (i.env || 'sandbox') === creds.env);
+        const rows = [];
+        for (const it of items) {
+          try {
+            const r = await client.accounts(it.access_token);
+            rows.push({
+              institution: it.institution,
+              accounts: (r.accounts || []).map((a) => ({
+                name: maskDigits(a.official_name || a.name), mask: safeMask(a.mask) || null, type: a.type, subtype: a.subtype,
+                balances: { current: a.balances?.current ?? null, available: a.balances?.available ?? null, currency: a.balances?.iso_currency_code || a.balances?.unofficial_currency_code || null },
+              })),
+            });
+          } catch (e) {
+            rows.push({ institution: it.institution, error: hide(e).message, fix: e.code === 'ITEM_LOGIN_REQUIRED' ? 'The bank needs you to sign in again: run `sec plaid link` (and unlink the old one).' : undefined });
+          }
+        }
+        out({ env: creds.env, items: rows }); return;
+      }
+      case 'sync': {
+        const client = clientFor(cfg);
+        const days = flags.days !== undefined && flags.days !== true ? Number(flags.days) : null;
+        if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 730)) throw new Error('--days must be a whole number from 1 to 730');
+        out(await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'] })); return;
+      }
+      case 'unlink': {
+        const ref = rest.join(' ');
+        if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
+        out(await unlinkItem(cfg, ref, { confirmed: !!flags.confirmed, forget: !!flags.forget })); return;
+      }
+      default: throw new Error('Usage: plaid status|key|link|accounts|sync|unlink');
+    }
+  } catch (e) { throw hide(e); }
+}
+
+function pickInboxError(s) {
+  try { pickInbox(s); } catch (e) { return e; }
+  return new Error('No inbox that `sec email` can use.');
+}
+
+// ---------- time tracking ----------
+async function timeCommand(cfg, sub, rest, flags) {
+  const tz = cfg.settings.timezone;
+  const str = (v) => (v === undefined || v === true ? '' : String(v));
+  const task = rest.join(' ') || str(flags.summary);
+  switch (sub) {
+    case 'start':
+    case 'finish': {
+      const at = flags.at ? parseWhen(String(flags.at), tz) : Date.now();
+      if (at > Date.now() + 60000) throw new Error('--at cannot be in the future');
+      let rec = { summary: task, uid: str(flags.event), kind: str(flags.kind), planned_min: flags.planned ? Number(flags.planned) : null };
+      if (sub === 'start' && rec.uid) {
+        const ev = await findBlock(cfg, { uid: rec.uid }, at);
+        if (!ev) throw new Error(`No timed event with UID ${rec.uid} around ${formatLocal(at, tz)}. Check \`sec ics list\`.`);
+        rec = { ...rec, summary: rec.summary || ev.summary || 'Untitled', block: ev.start, planned_min: rec.planned_min || plannedMin(ev, tz) };
+      }
+      if (rec.planned_min !== null && !(rec.planned_min > 0)) throw new Error('--planned must be minutes above 0');
+      out(recordTime(cfg, { action: sub, ...rec, at }));
+      return;
+    }
+    case 'status': case undefined: out(timeStatus(cfg)); return;
+    case 'stats': out(timeStats(cfg, { days: Number(flags.days || 0) })); return;
+    case 'estimate': {
+      if (!task) throw new Error('Usage: time estimate "<task>" [--duration MIN]');
+      out(timeEstimate(cfg, task, { duration: flags.duration ? Number(flags.duration) : null })); return;
+    }
+    default: throw new Error('Usage: time start|finish|status|stats|estimate');
   }
 }
 
@@ -265,7 +674,7 @@ async function icsCommand(cfg, sub, rest, flags) {
     case 'list': {
       const from = parseWhen(flags.from || 'today', tz); const to = parseWhen(flags.to || '+7d', tz);
       const r = await collectEvents(s, from, to, { feeds: !flags['no-feeds'] });
-      out({ timezone: tz, from: formatLocal(from, tz), to: formatLocal(to, tz), events: fmtEvents(r.events, tz), warnings: r.warnings });
+      out({ timezone: tz, from: formatLocal(from, tz), to: formatLocal(to, tz), events: fmtEvents(r.events, tz, s.all_day_is_busy), warnings: r.warnings });
       return;
     }
     case 'free': {
@@ -276,14 +685,17 @@ async function icsCommand(cfg, sub, rest, flags) {
         const extra = JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8'));
         busy = busy.concat(extra.map((b) => ({ start: parseWhen(b.start, tz), end: parseWhen(b.end, tz) })));
       }
+      // --for "<task>": size the slot from how long that kind of task really takes (sec time estimate).
+      const estimate = flags.for && flags.for !== true ? timeEstimate(cfg, String(flags.for), { duration: flags.duration ? Number(flags.duration) : null }) : undefined;
+      const durationMin = estimate ? estimate.suggested_min : Number(flags.duration || s.default_meeting_min);
       const slots = freeSlots({
         busy, fromMs: from, toMs: to, tz,
         workDays: flags['include-weekends'] ? ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] : s.work_days,
         workStart: s.work_start, workEnd: flags['after-hours'] ? s.hard_stop : (s.work_end > s.hard_stop ? s.hard_stop : s.work_end),
-        durationMin: Number(flags.duration || s.default_meeting_min),
+        durationMin,
         bufferMin: Number(flags.buffer ?? s.meeting_buffer_min), limit: Number(flags.limit || 20),
       });
-      out({ timezone: tz, duration_min: Number(flags.duration || s.default_meeting_min), slots: slots.map((x) => ({ start: formatLocal(x.start, tz), end: formatLocal(x.end, tz) })), warnings: r.warnings });
+      out({ timezone: tz, duration_min: durationMin, estimate, slots: slots.map((x) => ({ start: formatLocal(x.start, tz), end: formatLocal(x.end, tz) })), warnings: r.warnings });
       return;
     }
     case 'show': {
@@ -354,6 +766,223 @@ async function icsCommand(cfg, sub, rest, flags) {
     case 'pull': { requireRemoteIcs(cfg); out(await pull(s)); return; }
     default: throw new Error('Usage: ics list|free|show|add|update|delete|publish|pull');
   }
+}
+
+// ---------- study (study_support: on) ----------
+const listArg = (v) => (v === undefined || v === true ? null : (parseInlineList(v) ?? String(v).split(',')).map((x) => String(x).trim()).filter(Boolean));
+
+async function studyCommand(cfg, sub, rest, flags) {
+  const s = cfg.settings; const tz = s.timezone;
+  requireStudy(s);
+  const dryRun = !!flags['dry-run'];
+  switch (sub) {
+    case 'status': out(await studyData(cfg)); return;
+    case 'scan': out(await scan(cfg, { days: flags.days && flags.days !== true ? Number(flags.days) : null, dryRun })); return;
+    case 'sync': out(syncPlans(cfg, { dryRun })); return;
+    case 'courses': {
+      if (rest[0] === 'sync') { out(await syncCourses(cfg, { dryRun })); return; }
+      out(listCourses(cfg)); return;
+    }
+    case 'sessions': {
+      const from = formatLocal(parseWhen(flags.from || 'today', tz), tz); const to = formatLocal(parseWhen(flags.to || '+7d', tz), tz);
+      const now = Date.now();
+      const rows = findNotes(cfg, { type: 'study-plan' }).flatMap((p) => (Array.isArray(p.sessions) ? p.sessions : [])
+        .filter((x) => x && x.start && String(x.start) >= from && String(x.start) < to)
+        .map((x) => ({ ...x, status: effectiveStatus(x, now, tz), plan: p.title, plan_path: p.path, course: p.course })));
+      out(rows.sort((a, b) => String(a.start).localeCompare(String(b.start)))); return;
+    }
+    case 'done':
+    case 'missed': out(markSession(cfg, rest[0], sub)); return;
+    case 'booked': {
+      // The event a calendar connector created for a session (plan --book on the connector backend).
+      const id = rest[rest.length - 1]; const planRef = rest.slice(0, -1).join(' ');
+      const uid = flags.uid && flags.uid !== true ? String(flags.uid).trim() : '';
+      if (!id || !uid) throw new Error('Usage: study booked [<plan>] <session-id> --uid <event-id>');
+      if (/[\r\n]/.test(uid) || uid.length > 512) throw new Error('--uid must be one line of text');
+      // Only the connector backend books without a UID; on remote-ics the plan's UIDs are the
+      // secretary's own events, and replacing one would detach the session (sync then cancels it).
+      if (s.calendar_backend !== 'connector') throw new Error('study booked is for calendar_backend: connector. With remote-ics, `sec study plan --book` already records each event UID.');
+      let hit = null;
+      if (planRef) {
+        const key = (v) => String(v || '').replace(/^\[\[|\]\]$/g, '').replace(/\.md$/, '').split('/').pop().toLowerCase();
+        const plan = findNotes(cfg, { type: 'study-plan' }).find((p) => key(p.title) === key(planRef) || p.path === planRef);
+        if (!plan) throw new Error(`No study plan matches "${planRef}". See \`sec find --type study-plan\`.`);
+        const sessions = (Array.isArray(plan.sessions) ? plan.sessions : []).filter((x) => x && typeof x === 'object');
+        const index = sessions.findIndex((x) => String(x.id) === id);
+        if (index >= 0) hit = { plan, sessions, index };
+      } else hit = findSession(cfg, id);
+      if (!hit) throw new Error(`No study session with id "${id}". See \`sec study sessions\`.`);
+      const prev = String(hit.sessions[hit.index].calendar_uid || '');
+      if (prev && prev !== uid && !flags.force) throw new Error(`Session "${id}" is already linked to event "${prev}". Re-run with --force only if the user confirms it should point at "${uid}" instead.`);
+      if (prev === uid) { out({ updated: null, id, calendar_uid: uid, unchanged: true }); return; }
+      const sessions = hit.sessions.map((x, i) => (i === hit.index ? { ...x, calendar_uid: uid } : x));
+      setFields(cfg, hit.plan.path, { sessions });
+      logAction(cfg, { action: 'calendar_add', target: `${hit.plan.title} · ${sessions[hit.index].title}`, summary: `${sessions[hit.index].start} (study plan, connector)` });
+      out({ updated: hit.plan.path, id: sessions[hit.index].id, calendar_uid: uid }); return;
+    }
+    case 'plan': {
+      const ref = rest.join(' ');
+      if (!ref) throw new Error('Usage: study plan <assessment> [--units "Unit 1, Unit 2"] [--book [--confirmed] [--publish]]');
+      const opts = { units: listArg(flags.units), engramPlan: typeof flags['engram-plan'] === 'string' ? flags['engram-plan'] : '' };
+      if (!flags.book) {
+        const { view } = await planPreview(cfg, ref, opts);
+        out({ dry_run: true, ...view, next: 'Show the user these sessions, then re-run with --book (plus --confirmed once they say yes, if permission_manage_calendar is ask).' }); return;
+      }
+      if (s.calendar_backend !== 'connector') requireRemoteIcs(cfg);
+      let r;
+      try { r = await bookPlan(cfg, ref, { ...opts, confirmed: !!flags.confirmed, publish: !!flags.publish }); } catch (e) { throw gateExit(e); }
+      if (r.connector) {
+        const { connector, ...rest2 } = r;
+        out({ ...rest2, next: 'Create each event with the calendar connector, then record its ID: sec study booked "<plan>" <session_id> --uid <event id>.' }); return;
+      }
+      out(r); return;
+    }
+    case 'reschedule': {
+      const r = await planReschedule(cfg);
+      const view = { moves: r.moves.map(({ startMs, endMs, plan_path, ...m }) => m), dropped: r.dropped };
+      if (dryRun || (!r.moves.length && !r.dropped.length)) { out({ dry_run: dryRun || undefined, ...view }); return; }
+      const calMoves = r.moves.filter((m) => m.calendar_uid);
+      let file = null; let bak = null; const skipped = [];
+      const connector = s.calendar_backend === 'connector';
+      let calendarUpdates;
+      if (calMoves.length && connector) {
+        // Claude applies these with the calendar connector; the plan notes are updated here.
+        gate(cfg, 'manage_calendar', flags);
+        calendarUpdates = calMoves.map((m) => ({ session_id: m.id, calendar_uid: m.calendar_uid, title: m.summary || `${m.plan.replace(/ study plan$/, '')} · ${m.title}`, from: m.from, start: m.to, end: formatLocal(m.endMs, tz), start_utc: new Date(m.startMs).toISOString(), end_utc: new Date(m.endMs).toISOString(), timezone: tz }));
+      } else if (calMoves.length) {
+        requireRemoteIcs(cfg);
+        gate(cfg, 'manage_calendar', flags);
+        const main = readMain(s); file = main.file;
+        let text = main.text;
+        const events = parseCalendar(text).events;
+        for (const m of calMoves) {
+          const ev = events.find((e) => e.uid === m.calendar_uid && !e.recurrenceId);
+          if (!ev || !ev.ours) { skipped.push({ ...m, startMs: undefined, endMs: undefined, plan_path: undefined, reason: ev ? 'not a secretary event' : 'event not in the calendar' }); continue; }
+          text = rewriteEvent(text, m.calendar_uid, (e) => (e.recurrenceId ? e.raw : patchEventLines(e, { startMs: m.startMs, endMs: m.endMs })));
+        }
+        bak = backup(file);
+        writeMain(file, text);
+      }
+      const byPlan = new Map();
+      for (const m of r.moves) if (!skipped.some((x) => x.id === m.id)) (byPlan.get(m.plan_path) || byPlan.set(m.plan_path, []).get(m.plan_path)).push(m);
+      for (const d of r.dropped) { const p = findSession(cfg, d.id); if (p) (byPlan.get(p.plan.path) || byPlan.set(p.plan.path, []).get(p.plan.path)); }
+      for (const [planPath] of byPlan) {
+        const note = findNotes(cfg, { type: 'study-plan' }).find((p) => p.path === planPath);
+        const sessions = note.sessions.map((x) => {
+          const m = r.moves.find((y) => y.id === x.id && !skipped.some((z) => z.id === y.id));
+          const { status_from, ...rest } = x;
+          if (m) { logAction(cfg, { action: 'calendar_update', target: `${note.title} · ${x.title}`, summary: `${m.from} → ${m.to} (rescheduled${connector && m.calendar_uid ? ', via connector' : ''})` }); return { ...rest, start: m.to, minutes: m.minutes, status: 'planned', rescheduled_from: m.from }; }
+          if (r.dropped.some((d) => d.id === x.id)) return { ...rest, status: 'missed' };
+          return x;
+        });
+        setFields(cfg, planPath, { sessions });
+      }
+      const pub = calMoves.length && !connector ? afterWrite(cfg, flags, 'reschedule study sessions') : null;
+      out({ ...view, skipped, calendar_updates: calendarUpdates, next: calendarUpdates ? 'Move each event with the calendar connector (calendar_uid is its event ID) to start/end; the plan notes already have the new times.' : undefined, file: file || undefined, backup: bak || undefined, published: pub ? pub.status === 0 : false }); return;
+    }
+    case 'grade': {
+      if (rest.length < 2) throw new Error('Usage: study grade <assessment> <score>[/<max>]  or  study grade <course> "<item>" <score>[/<max>]');
+      const spec = rest[rest.length - 1]; const words = rest.slice(0, -1);
+      const ref = words.join(' ');
+      // "<course> <item>" as separate words, or one title like "CS101 Homework 3": the course part
+      // is only needed to create a note for an item that has none yet.
+      const pc = parseCourse(flags.course && flags.course !== true ? `${flags.course} ${ref}` : ref, s);
+      const course = flags.course && flags.course !== true ? String(flags.course) : pc ? pc.code : null;
+      const name = pc ? pc.rest : ref;
+      const opt = (k) => (flags[k] === undefined || flags[k] === true ? undefined : flags[k]);
+      const weight = opt('weight') === undefined ? undefined : Number(String(opt('weight')).replace(/%$/, ''));
+      if (weight !== undefined && !(weight >= 0 && weight <= 100)) throw new Error('--weight must be a percentage from 0 to 100');
+      const r = recordGrade(cfg, {
+        ref, course, name, spec, max: opt('max') ?? null, category: opt('category'), weight,
+        extraCredit: flags['extra-credit'] === undefined ? undefined : flags['extra-credit'] !== 'false', kind: opt('kind'), dryRun,
+      });
+      out(r); return;
+    }
+    case 'grades': {
+      if (rest.length) { out(standingFor(cfg, rest.join(' '))); return; }
+      out(allStandings(cfg)); return;
+    }
+    case 'whatif': {
+      if (!rest.length) throw new Error('Usage: study whatif <course> [--target A-|85]');
+      out(whatIf(standingFor(cfg, rest.join(' ')), flags.target === undefined || flags.target === true ? null : String(flags.target))); return;
+    }
+    case 'engram': return studyEngram(cfg, rest, flags);
+    default: throw new Error('Usage: study status|scan|sync|courses [sync]|sessions|plan|booked|done|missed|reschedule|engram|grade|grades|whatif');
+  }
+}
+
+// Claude Duet (lib/duet.mjs). Read-only: prints what to set up; never changes Duet, the
+// session or the vault. Works before setup so it can say that setup comes first.
+function duetCommand(sub, flags) {
+  const cfg = loadConfig({ required: false });
+  if (!cfg) {
+    const msg = 'Secretary is not set up yet: run /secretary:setup (or `npx claude-secretary init`) first, then `sec duet setup`.';
+    if (sub === 'setup' && flags.text) { console.log(msg); return; }
+    out({ duet: 'off', ready: false, problems: [msg] }); return;
+  }
+  let plaid = null;
+  try { plaid = plaidSummary(); } catch { /* reported by sec plaid status */ }
+  if (sub === 'setup') {
+    const r = duetSetup(cfg, { plugin: pluginState(), plaid, timeTracking: cfg.settings.time_tracking !== false });
+    if (flags.text) console.log(r.text); else out(r);
+    return;
+  }
+  if (!sub || sub === 'status') { out(duetStatus(cfg, { plaid })); return; }
+  if (sub === 'test') { const r = duetTest(cfg); if (flags.text) console.log(r.text); else out(r); return; }
+  throw new Error('Usage: duet setup [--text] | duet test [--text] | duet status | duet log <job> [--summary S] [--status S]');
+}
+
+// Optional engram app (lib/engram.mjs). Read-only toward engram; the only writes are our own
+// calendar events (gated like any calendar write) and the plan note.
+async function studyEngram(cfg, rest, flags) {
+  const s = cfg.settings;
+  const [what, ...words] = rest;
+  if (what === 'status' || !what) {
+    const eg = detectEngram(s);
+    if (!eg) { out({ detected: false, engram_home: s.engram_home || 'auto', note: 'engram is optional. Not found (engram_home, $ENGRAM_CONFIG or ~/.engram.json), so sessions have no engram links and the Study tab hides reviews and practice scores.' }); return; }
+    const ov = await engramOverview(eg);
+    out({ detected: true, home: eg.home, data: eg.data, url: eg.url, live: ov.live.live, reviews_due: ov.live.reviews_due, plans: ov.view }); return;
+  }
+  if (what !== 'link') throw new Error('Usage: study engram status | study engram link <assessment> [--engram-plan ID] [--dry-run] [--confirmed] [--publish]');
+  const ref = words.join(' ');
+  const a = ref ? findAssessment(cfg, ref) : null;
+  if (!a) throw new Error(`No assessment note matches "${ref}". See \`sec find --type assessment\`.`);
+  const note = a.plan ? findNotes(cfg, { type: 'study-plan' }).find((n) => n.title === String(a.plan).replace(/^\[\[|\]\]$/g, '')) : null;
+  if (!note) throw new Error(`${a.title} has no study plan yet. Book one with \`sec study plan "${a.title}" --book\` (links are added then).`);
+  const en = resolveEngramPlan(cfg, a, { id: typeof flags['engram-plan'] === 'string' ? flags['engram-plan'] : '', planNote: note });
+  if (!en) throw new Error(`No engram plan matches ${a.title} (same course and exam title or date). Pass --engram-plan <id>; \`sec study engram status\` lists them.`);
+  const sessions = (Array.isArray(note.sessions) ? note.sessions : []).filter((x) => x && typeof x === 'object');
+  const mapped = mapSessions(sessions.map((x) => ({ phase: String(x.phase || '') })), en.plan.sessions);
+  const next = sessions.map((x, i) => (mapped[i] ? { ...x, url: sessionLink(en.eg, en.plan.id, mapped[i].id) } : x));
+  const linked = next.filter((x) => x.url).map((x) => ({ id: x.id, title: x.title, start: x.start, url: x.url }));
+  const patches = []; const skipped = [];
+  let text = null; let file = null;
+  if (s.calendar_backend === 'remote-ics') {
+    const main = readMain(s, { create: true }); file = main.file; text = main.text;
+    const events = parseCalendar(text).events;
+    for (const x of next) {
+      if (!x.url || !x.calendar_uid) continue;
+      const ev = events.find((e) => e.uid === String(x.calendar_uid) && !e.recurrenceId);
+      if (!ev) { skipped.push({ id: x.id, reason: 'event not in the calendar' }); continue; }
+      if (!ev.ours) { skipped.push({ id: x.id, reason: 'not a secretary event' }); continue; }
+      if (String(ev.description || '').includes(x.url)) continue;
+      patches.push({ id: x.id, uid: ev.uid, title: x.title, description: withLink(ev.description, x.url) });
+    }
+  }
+  const view = { assessment: a.title, plan: note.path, engram_plan: en.plan.id, linked, calendar_updates: patches.map(({ id, title }) => ({ id, title })), skipped,
+    calendar: s.calendar_backend === 'remote-ics' ? undefined : 'connector: the plan note gets the links; add them to the events\' descriptions with the calendar connector (gated by the hook) if the user wants them there.' };
+  if (flags['dry-run']) { out({ dry_run: true, ...view }); return; }
+  let bak = null; let pub = null;
+  if (patches.length) {
+    gate(cfg, 'manage_calendar', flags);
+    for (const pch of patches) text = rewriteEvent(text, pch.uid, (e) => (e.recurrenceId ? e.raw : patchEventLines(e, { description: pch.description })));
+    bak = backup(file);
+    writeMain(file, text);
+    for (const pch of patches) logAction(cfg, { action: 'calendar_update', target: `${note.title} · ${pch.title}`, summary: 'added the engram session link' });
+    pub = afterWrite(cfg, flags, `engram links ${a.title}`);
+  }
+  setFields(cfg, note.path, { engram_plan: en.plan.id, sessions: next });
+  out({ ...view, file: patches.length ? file : undefined, backup: bak || undefined, published: pub ? pub.status === 0 : false });
 }
 
 main().catch((e) => {

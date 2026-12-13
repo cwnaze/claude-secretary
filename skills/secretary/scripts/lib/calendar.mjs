@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseCalendar, occurrences, emptyCalendar } from './ics.mjs';
 import { expandHome } from './config.mjs';
+import { readAppleEvents } from './apple.mjs';
 
 export function cacheDir() {
   const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
@@ -72,19 +73,34 @@ export async function fetchFeed(url, { ttlMs = 15 * 60000 } = {}) {
   }
 }
 
-// Feed URLs often embed private tokens; never print them in full.
+// Feed URLs often embed private tokens; never print any of the path.
+// Keeping the first 24 characters still leaked real secrets — for a secret
+// GitHub Gist that is the username plus roughly a third of the gist id. A
+// short digest of the full URL distinguishes feeds just as well while
+// revealing nothing that can be used to fetch one.
 export function redact(u) {
-  try { const x = new URL(feedUrl(u)); return `${x.protocol}//${x.host}${x.pathname.length > 24 ? x.pathname.slice(0, 24) + '…' : x.pathname}`; }
-  catch { return '(feed)'; }
+  try {
+    const full = feedUrl(u);
+    const x = new URL(full);
+    const tag = crypto.createHash('sha256').update(full).digest('hex').slice(0, 6);
+    return `${x.protocol}//${x.host}#${tag}`;
+  } catch { return '(feed)'; }
 }
 
-export async function collectEvents(settings, fromMs, toMs, { feeds = true, main = true } = {}) {
+export function appleEnabled(settings) { return String(settings.calendar_apple || 'off').toLowerCase() === 'macos'; }
+
+export async function collectEvents(settings, fromMs, toMs, { feeds = true, main = true, apple = true } = {}) {
   const tz = settings.timezone;
   const all = []; const warnings = [];
   if (main && settings.calendar_backend === 'remote-ics' && settings.calendar_file) {
-    const { text } = readMain(settings);
-    const r = occurrences(parseCalendar(text), fromMs, toMs, tz, { source: 'main' });
-    all.push(...r.events); warnings.push(...r.warnings);
+    const otherSources = (feeds && (settings.calendar_feeds || []).length) || (apple && appleEnabled(settings));
+    if (otherSources && !fs.existsSync(calendarFile(settings))) {
+      warnings.push(`Calendar file not found: ${calendarFile(settings)} (showing the other calendars only)`);
+    } else {
+      const { text } = readMain(settings);
+      const r = occurrences(parseCalendar(text), fromMs, toMs, tz, { source: 'main' });
+      all.push(...r.events); warnings.push(...r.warnings);
+    }
   }
   if (feeds) {
     for (const url of settings.calendar_feeds || []) {
@@ -95,6 +111,16 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
         all.push(...r.events); warnings.push(...r.warnings);
       } catch (e) { warnings.push(e.message); }
     }
+  }
+  if (apple && appleEnabled(settings)) {
+    try {
+      // Calendar.app often subscribes to the same files (our published .ics, a
+      // Canvas feed), so drop occurrences we already have from another source.
+      const seen = new Set(all.map((e) => `${e.uid}|${e.start}`));
+      for (const e of readAppleEvents(fromMs, toMs, { calendars: settings.calendar_apple_names || [] })) {
+        if (!seen.has(`${e.uid}|${e.start}`)) all.push(e);
+      }
+    } catch (e) { warnings.push(`Apple Calendar: ${e.message}`); }
   }
   all.sort((a, b) => a.start - b.start);
   return { events: all, warnings };

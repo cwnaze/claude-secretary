@@ -1,13 +1,28 @@
-// Local web dashboard: serves the prebuilt static UI and a read-only JSON API.
+// Local web dashboard: serves the prebuilt static UI and a JSON API. Reads are open; writes are narrow:
+// POST /api/settings patches Settings.md (and the feeds in ~/.claude-secretary.json) and nothing else;
+// POST /api/timelog appends one start/finish row for a block on today's calendar to that day's Time log note;
+// POST /api/<action> (lib/dashboard-actions.mjs) runs one `sec` action through the same lib function and
+// the same permission gate as the CLI. None of them sends email, invites or messages.
 // Binds to 127.0.0.1 only and rejects requests whose Host is not localhost,
 // so other machines (and DNS-rebinding pages) can't read the vault through it.
+// Every write also needs a localhost Origin and a JSON body, so other sites can't post to them.
+// POST /api/chat/message talks to the user's own Claude Code (lib/chat.mjs) and streams the reply
+// back as NDJSON; POST /api/chat/reset ends that conversation. Calendar changes it proposes run
+// only through the same gate as `sec ics` (ask: after the user's yes on the page).
 
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './config.mjs';
-import { homeData } from './dashboard.mjs';
+import { loadConfig, studyOn } from './config.mjs';
+import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs';
+import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
+import { dashboardTime, TimeError } from './timelog.mjs';
+import { studyData } from './study.mjs';
+import { duetView } from './duet.mjs';
+import { plaidSummary } from './plaid.mjs';
+import { createChatManager, chatView, ChatError, LIMITS as CHAT_LIMITS } from './chat.mjs';
+import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
 
 export const DEFAULT_PORT = 7410;
 export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../ui');
@@ -15,7 +30,7 @@ export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webp': 'image/webp',
+  '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webp': 'image/webp',
 };
 
 const SECURITY_HEADERS = {
@@ -35,7 +50,39 @@ export function isLocalHost(host) {
   return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(String(host || ''));
 }
 
-// Next's static export writes /schedule as schedule.html (or schedule/index.html).
+// A cross-site form or fetch can't pass all three: browsers always send Origin on POST,
+// and a JSON content type forces a CORS preflight this server never answers.
+export function isSameSiteWrite(headers) {
+  let origin;
+  try { origin = new URL(String(headers.origin || '')); } catch { return false; }
+  if (origin.protocol !== 'http:' || !isLocalHost(origin.host)) return false;
+  const site = headers['sec-fetch-site'];
+  if (site && site !== 'same-origin') return false;
+  return /^application\/json\s*(;|$)/i.test(String(headers['content-type'] || ''));
+}
+
+const MAX_BODY = 64 * 1024;
+const MAX_TIMELOG_BODY = 2 * 1024;
+function readJson(req, max = MAX_BODY) {
+  return new Promise((resolve, reject) => {
+    let size = 0; let over = false; const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      // Too big: stop keeping it, but let a modest excess drain so the client still reads the 413
+      // (sent with Connection: close). Far too big: drop the connection.
+      if (over) { if (size > 16 * max) req.destroy(); return; }
+      if (size > max) { over = true; chunks.length = 0; reject(new SettingsError(413, 'too_large', 'Request body too large')); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (over) return;
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(new SettingsError(400, 'bad_json', 'Body must be JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+// Next's static export writes /inbox as inbox.html (or inbox/index.html).
 export function resolveStatic(uiDir, urlPath) {
   let p;
   try { p = decodeURIComponent(urlPath.split('?')[0]); } catch { return null; }
@@ -49,12 +96,98 @@ export function resolveStatic(uiDir, urlPath) {
   return null;
 }
 
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } = {}) {
-  return http.createServer(async (req, res) => {
+const ACTION_ROUTES = new Map(ACTION_NAMES.map((n) => [`/api/${n}`, n]));
+const CHAT_ROUTES = ['/api/chat/message', '/api/chat/reset'];
+const WRITES = ['/api/settings', '/api/timelog', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const POST_ONLY = ['/api/timelog', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+
+// The chat reply as it is made: one JSON object per line (session, status, delta, proposal,
+// action, notice, done, error). Errors found before the first line go out as plain JSON.
+async function chatMessage(req, res, chat) {
+  let body;
+  try { body = await readJson(req, CHAT_LIMITS.maxBody); } catch (e) {
+    if (e.status === 413) res.setHeader('Connection', 'close');
+    return json(res, e.status || 400, { error: e.code || 'bad_json', message: e.message });
+  }
+  const ctrl = new AbortController();
+  let started = false;
+  const emit = (obj) => {
+    if (!started) {
+      started = true;
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', ...SECURITY_HEADERS });
+    }
+    if (!res.writableEnded) res.write(`${JSON.stringify(obj)}\n`);
+  };
+  // The page went away (tab closed, Stop pressed): stop Claude too.
+  res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+  try {
+    await chat.message(body, emit, { signal: ctrl.signal });
+  } catch (e) {
+    const known = e instanceof ChatError;
+    if (!started) return json(res, known ? e.status : 500, { error: known ? e.code : 'internal', message: e.message });
+    emit({ type: 'error', error: known ? e.code : 'internal', message: e.message });
+  }
+  if (!res.writableEnded) res.end();
+}
+
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null } = {}) {
+  const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
+  const chats = chat || createChatManager({ getConfig });
+  const server = http.createServer(async (req, res) => {
     try {
       if (!isLocalHost(req.headers.host)) return send(res, 403, 'Forbidden');
-      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', undefined, { Allow: 'GET, HEAD' });
       const url = new URL(req.url, 'http://localhost');
+      const writable = WRITES.includes(url.pathname);
+      if (req.method === 'POST' && url.pathname === '/api/timelog') {
+        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Times can only be logged from the dashboard page.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        try {
+          return json(res, 200, await dashboardTime(cfg, await readJson(req, MAX_TIMELOG_BODY), clock()));
+        } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          if (e instanceof TimeError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
+          throw e;
+        }
+      }
+      if (req.method === 'POST' && ACTION_ROUTES.has(url.pathname)) {
+        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'This can only be done from the dashboard page.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        try {
+          const body = await readJson(req, MAX_ACTION_BODY);
+          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock() }));
+        } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          if (e instanceof ActionError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
+          throw e;
+        }
+      }
+      if (req.method === 'POST' && CHAT_ROUTES.includes(url.pathname)) {
+        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'The chat only works from the dashboard page.' });
+        if (url.pathname === '/api/chat/message') return await chatMessage(req, res, chats);
+        try {
+          return json(res, 200, chats.reset(await readJson(req, CHAT_LIMITS.maxBody)));
+        } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          if (e instanceof ChatError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
+          throw e;
+        }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/settings') {
+        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        try {
+          const result = saveSettings(cfg, await readJson(req));
+          return json(res, 200, { ...result, settings: settingsView(getConfig()) });
+        } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          if (e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message, errors: e.errors });
+          throw e;
+        }
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', undefined, { Allow: POST_ONLY.includes(url.pathname) ? 'POST' : writable ? 'GET, HEAD, POST' : 'GET, HEAD' });
 
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname === '/api/home') {
@@ -62,7 +195,58 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           const date = url.searchParams.get('date');
           if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, 400, { error: 'bad_date', message: 'date must be YYYY-MM-DD' });
-          return json(res, 200, await homeData(cfg, { date }));
+          return json(res, 200, await homeData(cfg, { date, now: clock() }));
+        }
+        if (url.pathname === '/api/contacts') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          return json(res, 200, contactsData(cfg));
+        }
+        if (url.pathname === '/api/study') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          // ?probe=1: just whether study support is on (the nav asks on every page)
+          if (url.searchParams.get('probe')) return json(res, 200, { enabled: studyOn(cfg.settings) });
+          return json(res, 200, await studyData(cfg));
+        }
+        if (url.pathname === '/api/expenses') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          const month = url.searchParams.get('month');
+          if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json(res, 400, { error: 'bad_month', message: 'month must be YYYY-MM' });
+          return json(res, 200, expensesData(cfg, { month }));
+        }
+        if (url.pathname === '/api/duet') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          let plaid = null;
+          try { plaid = plaidSummary(); } catch { /* reported by the bank panel */ }
+          return json(res, 200, duetView(cfg, { plaid, timeTracking: cfg.settings.time_tracking !== false, now: clock() }));
+        }
+        if (url.pathname === '/api/inbox') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          return json(res, 200, inboxData(cfg));
+        }
+        if (url.pathname === '/api/chat') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          return json(res, 200, await chatView(cfg, chats));
+        }
+        if (ACTION_ROUTES.has(url.pathname) || CHAT_ROUTES.includes(url.pathname)) return send(res, 405, 'Method not allowed', undefined, { Allow: 'POST' });
+        if (url.pathname === '/api/features' || url.pathname === '/api/bank' || url.pathname === '/api/time') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          if (url.pathname === '/api/features') return json(res, 200, featuresView(cfg, links));
+          if (url.pathname === '/api/bank') return json(res, 200, bankView(cfg, links));
+          const days = url.searchParams.get('days');
+          if (days && !/^(7|30|90|365)$/.test(days)) return json(res, 400, { error: 'bad_days', message: 'days must be 7, 30, 90 or 365' });
+          return json(res, 200, timeView(cfg, { days: Number(days || 0), now: clock() }));
+        }
+        if (url.pathname === '/api/settings') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          return json(res, 200, settingsView(cfg));
         }
         return json(res, 404, { error: 'not_found' });
       }
@@ -80,6 +264,8 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig() } 
       else res.end();
     }
   });
+  server.on('close', () => { links.close(); chats.closeAll(); });
+  return server;
 }
 
 export function listen(server, port = DEFAULT_PORT) {

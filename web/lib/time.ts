@@ -82,3 +82,15 @@ export function money(n: number, currency = 'USD'): string {
 export function unlink(s: string | undefined): string {
   return String(s ?? '').replace(/\[\[([^\]|]+)\|?([^\]]*)\]\]/g, (_, a: string, b: string) => b || a);
 }
+
+export function daysBetween(a: string, b: string): number {
+  return Math.round((utc(b).getTime() - utc(a).getTime()) / 86400000);
+}
+
+export function daysAgo(d: string, today: string): string {
+  const n = daysBetween(d, today);
+  if (n === 0) return 'today';
+  if (n === 1) return 'yesterday';
+  if (n < 0) return relativeDay(d, today);
+  return `${n} days ago`;
+}
