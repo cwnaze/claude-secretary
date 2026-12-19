@@ -214,12 +214,16 @@ function typicalLengths(cfg) {
   };
 }
 
-export async function homeData(cfg, { date = null, now = Date.now() } = {}) {
+// The page polls every minute, so feeds are re-read at most a minute old instead of the CLI's 15
+// (#77); `refresh` downloads them now (the Refresh button, after a connector edit, #74).
+export const HOME_FEED_TTL_MS = 60000;
+
+export async function homeData(cfg, { date = null, now = Date.now(), refresh = false } = {}) {
   const st = cfg.settings; const tz = st.timezone;
   const day = date || todayIn(tz, now);
   const from = parseWhen(day, tz, now); const to = parseWhen(addDays(day, 1), tz, now);
-  let cal = { events: [], warnings: [] };
-  try { cal = await collectEvents(st, from, to); } catch (e) { cal.warnings.push(e.message); }
+  let cal = { events: [], warnings: [], feeds_as_of: null };
+  try { cal = await collectEvents(st, from, to, { feedTtlMs: refresh ? 0 : HOME_FEED_TTL_MS }); } catch (e) { cal.warnings.push(e.message); }
 
   const drafts = findNotes(cfg, { type: 'draft', where: { status: 'draft|' } })
     .map((n) => ({ path: n.path, title: n.title, to: s(n.to), subject: s(n.subject), channel: s(n.channel) || 'email', created: s(n.created) }))
@@ -241,6 +245,7 @@ export async function homeData(cfg, { date = null, now = Date.now() } = {}) {
     events: dayEvents(cfg, cal.events, tz),
     timelog: dashboardTimelog(cfg, now),
     calendar_warnings: cal.warnings,
+    calendar_as_of: cal.feeds_as_of ? formatLocal(cal.feeds_as_of, tz) : null,
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
     duet: (() => { let plaid = null; try { plaid = plaidSummary(); } catch { /* none */ } try { return duetIndicator(cfg, { now, plaid }); } catch { return { on: false }; } })(),

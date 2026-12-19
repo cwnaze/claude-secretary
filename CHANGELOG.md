@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Calendar feeds can be refreshed on demand (#74, #77): `sec ics refresh` downloads every `calendar_feeds` entry again now, and `--refresh` does the same for `sec ics list` / `sec ics free`. The calendar skill runs it after a connector edit. The dashboard reads feeds at most a minute old (it already polls every minute and on focus; the 15-minute cache hid changes), `GET /api/home?refresh=1` skips the cache, and the Today agenda shows when the calendar was last fetched with a Refresh button. `sec ics list` reports `feeds_as_of`.
+- Dashboard: triage counts ignore stray numbers in prose (#76). A bucket with no rows takes its count only from a heading ending in `(N)`, or prose that starts with the number; "None new … I-9 …" no longer shows as nine urgent.
 - `sec ui` help no longer calls the dashboard read-only (the 1.1.0 review fix only changed `claude-secretary ui`). New test: near midnight the time log refuses tomorrow's and yesterday's blocks, and still finishes a block started yesterday that is open.
 
 ## 1.1.0 — 2026-12-12

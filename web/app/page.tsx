@@ -77,6 +77,14 @@ export default function Home() {
     } finally { setPending(null); }
   }, []);
 
+  // Refresh: the server downloads the calendar feeds again now (skipping its cache), then the page reloads (#74, #77).
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try { await fetch(`/api/home?refresh=1${date ? `&date=${date}` : ''}`, { cache: 'no-store' }); } catch { /* the reload below shows offline */ }
+    setRefresh((n) => n + 1); setRefreshing(false);
+  }, [date]);
+
   const go = useCallback((d: string | null) => {
     setDate(d); setHover(null);
     window.history.replaceState(null, '', d ? `/?date=${d}` : '/');
@@ -98,7 +106,7 @@ export default function Home() {
   const { weekday, nth } = dayName(data.date);
   const timed = day.placed.length;
   const openEvent = (p: Placed) => setOpen(p.e);
-  const agenda = <Agenda data={data} day={day} hover={hover} onHover={setHover} onOpen={setOpen} onTrack={onTrack} pending={pending} trackError={trackError} />;
+  const agenda = <Agenda data={data} day={day} hover={hover} onHover={setHover} onOpen={setOpen} onTrack={onTrack} pending={pending} trackError={trackError} onRefresh={onRefresh} refreshing={refreshing} />;
 
   return (
     <>

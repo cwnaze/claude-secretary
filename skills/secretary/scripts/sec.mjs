@@ -11,7 +11,7 @@ import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
-import { readMain, writeMain, backup, collectEvents, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
+import { readMain, writeMain, backup, collectEvents, refreshFeeds, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
 import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
 import { parseInlineList } from './lib/yaml.mjs';
 import { upsertPeople } from './lib/people.mjs';
@@ -122,8 +122,10 @@ Bank sync through Plaid (keys and bank tokens stay on this computer, never in th
   plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
                                  (--forget: drop it locally even if Plaid can't revoke it)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
-  ics list [--from today] [--to +7d] [--no-feeds]
-  ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N]
+  ics list [--from today] [--to +7d] [--no-feeds] [--refresh]
+  ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N] [--refresh]
+  ics refresh                     Download every calendar feed again now (feeds are cached 15 minutes;
+                                  run it after changing a calendar through a connector). --refresh does the same first
   ics show <uid>
   ics add --summary S (--start T --end T | --start T --duration MIN | --all-day --date D [--end-date D])
           [--location L] [--description D] [--confirmed] [--publish]
@@ -673,13 +675,13 @@ async function icsCommand(cfg, sub, rest, flags) {
   switch (sub) {
     case 'list': {
       const from = parseWhen(flags.from || 'today', tz); const to = parseWhen(flags.to || '+7d', tz);
-      const r = await collectEvents(s, from, to, { feeds: !flags['no-feeds'] });
-      out({ timezone: tz, from: formatLocal(from, tz), to: formatLocal(to, tz), events: fmtEvents(r.events, tz, s.all_day_is_busy), warnings: r.warnings });
+      const r = await collectEvents(s, from, to, { feeds: !flags['no-feeds'], ...(flags.refresh ? { feedTtlMs: 0 } : {}) });
+      out({ timezone: tz, from: formatLocal(from, tz), to: formatLocal(to, tz), events: fmtEvents(r.events, tz, s.all_day_is_busy), ...(r.feeds_as_of ? { feeds_as_of: formatLocal(r.feeds_as_of, tz) } : {}), warnings: r.warnings });
       return;
     }
     case 'free': {
       const from = parseWhen(flags.from || 'now', tz); const to = parseWhen(flags.to || '+7d', tz);
-      const r = await collectEvents(s, from, to);
+      const r = await collectEvents(s, from, to, flags.refresh ? { feedTtlMs: 0 } : {});
       let busy = r.events.filter((e) => !(e.transparent || e.status === 'CANCELLED') && (!e.allDay || s.all_day_is_busy));
       if (flags['busy-json']) {
         const extra = JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8'));
@@ -764,7 +766,14 @@ async function icsCommand(cfg, sub, rest, flags) {
       return;
     }
     case 'pull': { requireRemoteIcs(cfg); out(await pull(s)); return; }
-    default: throw new Error('Usage: ics list|free|show|add|update|delete|publish|pull');
+    case 'refresh': {
+      // Both backends: the feed cache is what goes stale after a connector edit (#74).
+      const feeds = (await refreshFeeds(s)).map((f) => ({ ...f, ...(f.fetched_at ? { fetched_at: formatLocal(f.fetched_at, tz) } : {}) }));
+      out({ refreshed: feeds.filter((f) => f.ok).length, feeds, note: feeds.length ? 'Google\'s secret iCal address can lag behind the live calendar on its own, so a change may take a while to appear even after a refresh.' : 'No calendar_feeds to refresh.' });
+      if (feeds.some((f) => !f.ok)) process.exitCode = 1;
+      return;
+    }
+    default: throw new Error('Usage: ics list|free|refresh|show|add|update|delete|publish|pull');
   }
 }
 

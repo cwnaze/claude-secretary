@@ -1842,6 +1842,58 @@ test('dashboard timelog: only today\'s blocks near midnight; an overrun block fr
   } finally { server.close(); }
 });
 
+test('calendar feeds: the dashboard reads them at most a minute old, and refresh skips the cache (#74, #77)', async () => {
+  const { home, run } = sandbox();
+  const prevCache = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = path.join(home, '.cache');
+  let title = 'Old title';
+  const feed = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/calendar' });
+    res.end(['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:feed-1', 'DTSTART;TZID=America/New_York:20261110T140000',
+      'DTEND;TZID=America/New_York:20261110T150000', `SUMMARY:${title}`, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n'));
+  });
+  const feedPort = await listen(feed, 0);
+  const url = `http://127.0.0.1:${feedPort}/feed.ics`;
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'calendar_backend=connector', '--set', `calendar_feeds=${url}`).code, 0);
+  const getConfig = () => withHome(home, loadConfig);
+  const { collectEvents, refreshFeeds } = await import('../skills/secretary/scripts/lib/calendar.mjs');
+  const now = zonedToUtc(2026, 11, 10, 9, 0, 0, NY);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig, clock: () => now });
+  const port = await listen(server, 0);
+  const home1 = async (q = '') => (await fetch(`http://127.0.0.1:${port}/api/home?date=2026-11-10${q}`)).json();
+  const titles = (d) => d.events.map((e) => e.summary);
+  try {
+    let d = await home1();
+    assert.deepEqual(titles(d), ['Old title']);
+    assert.match(d.calendar_as_of, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'says how old the calendar is');
+
+    title = 'New title'; // changed in Google Calendar (or through the connector)
+    assert.deepEqual(titles(await home1()), ['Old title'], 'cached copy within the minute');
+    assert.deepEqual(titles(await home1('&refresh=1')), ['New title'], 'Refresh downloads it now');
+
+    // The CLI keeps its 15-minute cache, but `ics refresh` / --refresh skip it.
+    title = 'Third title';
+    const s = getConfig().settings; const from = zonedToUtc(2026, 11, 10, 0, 0, 0, NY); const to = from + 86400000;
+    assert.deepEqual((await collectEvents(s, from, to)).events.map((e) => e.summary), ['New title']);
+    const r = await refreshFeeds(s);
+    assert.equal(r.length, 1); assert.equal(r[0].ok, true); assert.ok(!r[0].feed.includes('feed.ics'), 'feed URLs stay redacted');
+    assert.deepEqual((await collectEvents(s, from, to)).events.map((e) => e.summary), ['Third title']);
+
+    // A failed download keeps the cached copy and reports it.
+    feed.close(); feed.closeAllConnections?.();
+    const bad = await refreshFeeds(s);
+    assert.equal(bad[0].ok, false);
+    assert.deepEqual((await collectEvents(s, from, to, { feedTtlMs: 0 })).events.map((e) => e.summary), ['Third title']);
+    const cli = run('ics', 'refresh');
+    assert.equal(cli.code, 1, 'a feed that fails makes ics refresh exit 1');
+    assert.equal(cli.json.refreshed, 0); assert.equal(cli.json.feeds[0].ok, false);
+    assert.equal(run('ics', 'list', '--from', '2026-11-10', '--to', '2026-11-11', '--refresh').json.events[0].summary, 'Third title', '--refresh falls back to the cached copy');
+  } finally {
+    server.close(); feed.close();
+    if (prevCache === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = prevCache;
+  }
+});
+
 test('time: Finish pairs by UID after a rename, and backslashes round-trip (#40 review)', async () => {
   const { home, run } = sandbox();
   const cal = path.join(home, 'cal.ics');

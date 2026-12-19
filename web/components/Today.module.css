@@ -61,6 +61,7 @@ span.evBtn { cursor: default; }
 .ev[data-hover] .what b { text-decoration: underline; text-decoration-color: var(--accent); }
 .notice { margin-top: 12px; color: var(--alert); font-size: 13.5px; }
 ul.notice li + li { margin-top: 4px; }
+.asOf { margin-top: 12px; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
 
 /* Briefing */
 .lead { margin-top: 14px; font-size: 18px; line-height: 1.5; color: var(--body); max-width: 66ch; text-wrap: pretty; }

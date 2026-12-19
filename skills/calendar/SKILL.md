@@ -30,7 +30,10 @@ Things to know and tell the user when relevant:
 
 **connector** — use the connected calendar tools for reads and writes. The
 `sec ics add/update/delete` commands refuse to run; `sec ics list/free` still
-include `calendar_feeds`.
+include `calendar_feeds`. Feeds are cached for 15 minutes, so after any change
+through the connector run `sec ics refresh` (or pass `--refresh` to the next
+`sec ics list/free`) so the secretary and the dashboard see it. A Google secret
+iCal address can still lag behind the live calendar on its own.
 
 **Feeds** — `calendar_feeds` are extra read-only calendars (e.g. Canvas, iCloud
 public calendar links) counted as busy. Never write to them.
