@@ -516,6 +516,16 @@ test('dashboard: briefing body, triage buckets, deadlines and event links', () =
   assert.deepEqual(buckets.map((b) => [b.name, b.count]), [['Urgent', 1], ['Reply', 2], ['Archive', 14]]);
   assert.deepEqual(buckets[0].items[0], { from: 'Jane', subject: 'Q3 plan', summary: 'Sign-off by Fri', action: 'Drafted' });
 
+  // #76: stray numbers in prose aren't counts; only "(N)" / a trailing number in the heading, or prose that starts with one
+  const counts = (md) => triageBuckets(md).map((b) => [b.name, b.count]);
+  assert.deepEqual(counts('## 🔴 Urgent\nNone new. (Still open from earlier: I-9 in Gusto for Nori Robotics, due today; tracked as a follow-up.)\n'), [['Urgent', 0]]);
+  assert.deepEqual(counts('## ✉️ Reply\nNothing due 12-15.\n'), [['Reply', 0]]);
+  assert.deepEqual(counts('## FYI\nA receipt for $42 and a note about Q3.\n'), [['FYI', 0]]);
+  assert.deepEqual(counts('## 🗑️ Archive\n6 (personal): Twitch, Steam and 4 others.\n'), [['Archive', 6]]);
+  assert.deepEqual(counts('## 🗑️ Archive\nArchive: 14 newsletters\n'), [['Archive', 14]]);
+  assert.deepEqual(counts('## 🔴 Urgent (2)\nBoth below the fold.\n'), [['Urgent', 2]]);
+  assert.deepEqual(counts('## Waiting 3\n'), [['Waiting', 3]]);
+
   // Canvas: all-day assignment = due 11:59 pm; zero-length timed event = due at that time
   assert.equal(deadlineOf({ uid: 'event-assignment-1', allDay: true, start: '2026-11-12', end: '2026-11-13' }), '2026-11-12T23:59');
   assert.equal(deadlineOf({ uid: 'event-assignment-2', allDay: false, start: '2026-11-12T15:00', end: '2026-11-12T15:00' }), '2026-11-12T15:00');
