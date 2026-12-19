@@ -146,6 +146,8 @@ const VOICE_MORE: Field[] = [
 
 const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, DUET, ...DUET_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
+// Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
+const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
 LABEL.calendar_feeds = 'Other calendars';
 LABEL.email_inboxes = 'Email inboxes';
 LABEL.email_default_inbox = 'Default inbox';
@@ -218,7 +220,7 @@ export function SettingsForm() {
     if (!view) return {} as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const [k, orig] of Object.entries(view.values)) {
-      const v = Array.isArray(orig) ? (k in listText ? splitList(listText[k]) : draft[k]) : draft[k];
+      const v = Array.isArray(orig) && TEXT_LISTS.has(k) && k in listText ? splitList(listText[k]) : draft[k];
       if (!same(v, orig)) out[k] = v;
     }
     const allKept = keepFeeds.length === view.calendar_feeds.length;

@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Dashboard Settings: the Working days and briefing day pickers save again (#61). Every list setting was compared through its comma-separated text box, which the day checkboxes don't use, so a toggled day never counted as a change.
+- Dashboard: a palette chosen in Settings or the top bar no longer switches back when moving to another tab (#62). The top bar re-applied the look it read when the page first loaded, and cached that look for the next visit.
+- Dashboard: the Inbox badge stays cleared on other tabs once the Inbox page shows nothing waiting (#67). A page's own counts now replace the cached ones, which are kept a minute instead of five.
 - Calendar feeds can be refreshed on demand (#74, #77): `sec ics refresh` downloads every `calendar_feeds` entry again now, and `--refresh` does the same for `sec ics list` / `sec ics free`. The calendar skill runs it after a connector edit. The dashboard reads feeds at most a minute old (it already polls every minute and on focus; the 15-minute cache hid changes), `GET /api/home?refresh=1` skips the cache, and the Today agenda shows when the calendar was last fetched with a Refresh button. `sec ics list` reports `feeds_as_of`.
 - Dashboard: triage counts ignore stray numbers in prose (#76). A bucket with no rows takes its count only from a heading ending in `(N)`, or prose that starts with the number; "None new … I-9 …" no longer shows as nine urgent.
 - `sec ui` help no longer calls the dashboard read-only (the 1.1.0 review fix only changed `claude-secretary ui`). New test: near midnight the time log refuses tomorrow's and yesterday's blocks, and still finishes a block started yesterday that is open.

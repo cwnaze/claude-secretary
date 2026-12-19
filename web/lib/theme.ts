@@ -72,7 +72,10 @@ export function useLook() {
     window.addEventListener('secretary:look', onLook);
     window.addEventListener(SAVED_EVENT, onSaved);
     loading ??= fetchView();
-    loading.then((v) => {
+    loading.then((first) => {
+      // The promise holds the view read when the page first loaded. After a save (here or on the
+      // Settings page) `view` is newer: use it, or moving to another tab puts the old look back (#62).
+      const v = view ?? first;
       if (!v) return;
       setAvailable(true);
       const saved = lookFrom(v.values);
