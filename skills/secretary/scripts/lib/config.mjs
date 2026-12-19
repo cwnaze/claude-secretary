@@ -9,6 +9,7 @@ import path from 'node:path';
 import { readNoteText, buildNote } from './yaml.mjs';
 import { localTz } from './tz.mjs';
 import { isSecretKey } from './email.mjs';
+import { updatePointer } from './pointer.mjs';
 
 export const ACTIONS = ['send_email', 'send_invites', 'contact_people', 'manage_calendar'];
 export const LEVELS = ['off', 'ask', 'auto'];
@@ -138,10 +139,11 @@ export function readPointer() {
   }
 }
 
+// Replaces the whole pointer, atomically and under the pointer lock (mode 600, also for an older,
+// wider file). `obj` may be a function of the current pointer, for a read-modify-write.
 export function writePointer(obj) {
   const p = pointerPath();
-  fs.writeFileSync(p, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 });
-  fs.chmodSync(p, 0o600); // `mode` only applies when the file is created; an older pointer may be wider
+  updatePointer(p, typeof obj === 'function' ? obj : () => obj);
   return p;
 }
 

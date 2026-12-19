@@ -17,8 +17,9 @@ export const SECTIONS = [
 
 export type Counts = Partial<Record<(typeof SECTIONS)[number]['href'], { n: number; label: string }>>;
 
-// Badges for every tab, from the home view. Pages pass their own fresher counts; elsewhere the
-// bar reads /api/home once and keeps the result for five minutes in the session.
+// Badges for every tab, from the home view. Pages pass their own fresher counts, which are kept
+// for the other tabs too (#67); elsewhere the bar reads /api/home and keeps the result for a minute
+// in the session.
 export function homeCounts(d: HomeData): Counts {
   const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const people = d.people.reconnect.length + d.people.birthdays.filter((b) => b.in_days === 0).length;
@@ -30,13 +31,30 @@ export function homeCounts(d: HomeData): Counts {
   };
 }
 
+const COUNTS_TTL_MS = 60_000;
+
+// A page's own counts are newer than the cached ones (the Inbox page after a draft was discarded):
+// write them back so the next tab doesn't show the old badge again (#67). Today passes every count.
+function useRememberCounts(counts: Counts, full: boolean) {
+  const key = JSON.stringify(counts);
+  useEffect(() => {
+    const fresh = JSON.parse(key) as Counts;
+    if (!Object.keys(fresh).length) return;
+    try {
+      const hit = JSON.parse(sessionStorage.getItem('nav-counts') || 'null');
+      if (!full && !hit) return;
+      sessionStorage.setItem('nav-counts', JSON.stringify({ at: full ? Date.now() : hit.at, counts: { ...(hit?.counts ?? {}), ...fresh } }));
+    } catch { /* storage blocked */ }
+  }, [key, full]);
+}
+
 function useHomeCounts(skip: boolean): Counts {
   const [c, setC] = useState<Counts>({});
   useEffect(() => {
     if (skip) return;
     try {
       const hit = JSON.parse(sessionStorage.getItem('nav-counts') || 'null');
-      if (hit && Date.now() - hit.at < 300_000) { setC(hit.counts); return; }
+      if (hit && Date.now() - hit.at < COUNTS_TTL_MS) { setC(hit.counts); return; }
     } catch { /* storage blocked */ }
     fetch('/api/home', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -67,6 +85,7 @@ function useStamp(now?: string): string {
 
 export function TopBar({ current, counts = {}, vault, now }: { current: string; counts?: Counts; vault?: string; now?: string }) {
   const fetched = useHomeCounts(current === '/');
+  useRememberCounts(counts, current === '/');
   const all: Counts = { ...fetched, ...counts };
   const stamp = useStamp(now);
   // On a phone the tabs scroll sideways: keep the current one in view.

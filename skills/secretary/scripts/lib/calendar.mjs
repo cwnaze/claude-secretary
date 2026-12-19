@@ -54,21 +54,26 @@ export function writeMain(file, text) {
 
 function feedUrl(u) { return String(u).replace(/^webcal:\/\//i, 'https://'); }
 
-export async function fetchFeed(url, { ttlMs = 15 * 60000 } = {}) {
+export const FEED_TTL_MS = 15 * 60000;
+
+// `ttlMs: 0` skips the cache (sec ics refresh, --refresh, the dashboard's Refresh). `fetched_at`
+// is when the copy returned was downloaded, so callers can say how old the calendar is (#74, #77).
+export async function fetchFeed(url, { ttlMs = FEED_TTL_MS } = {}) {
   const u = feedUrl(url);
   const key = crypto.createHash('sha256').update(u).digest('hex').slice(0, 16);
   const f = path.join(cacheDir(), `feed-${key}.ics`);
-  const fresh = fs.existsSync(f) && Date.now() - fs.statSync(f).mtimeMs < ttlMs;
-  if (fresh) return { text: fs.readFileSync(f, 'utf8'), cached: true };
+  const mtime = () => fs.statSync(f).mtimeMs;
+  const fresh = ttlMs > 0 && fs.existsSync(f) && Date.now() - mtime() < ttlMs;
+  if (fresh) return { text: fs.readFileSync(f, 'utf8'), cached: true, fetched_at: mtime() };
   try {
     const res = await fetch(u, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'claude-secretary' } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     if (!/BEGIN:VCALENDAR/i.test(text)) throw new Error('response is not an iCalendar file');
     fs.writeFileSync(f, text);
-    return { text, cached: false };
+    return { text, cached: false, fetched_at: Date.now() };
   } catch (e) {
-    if (fs.existsSync(f)) return { text: fs.readFileSync(f, 'utf8'), cached: true, stale: true, error: e.message };
+    if (fs.existsSync(f)) return { text: fs.readFileSync(f, 'utf8'), cached: true, stale: true, error: e.message, fetched_at: mtime() };
     throw new Error(`Could not fetch feed ${redact(u)}: ${e.message}`);
   }
 }
@@ -89,9 +94,23 @@ export function redact(u) {
 
 export function appleEnabled(settings) { return String(settings.calendar_apple || 'off').toLowerCase() === 'macos'; }
 
-export async function collectEvents(settings, fromMs, toMs, { feeds = true, main = true, apple = true } = {}) {
+// Re-download every calendar feed now, skipping the cache (`sec ics refresh`, #74).
+export async function refreshFeeds(settings) {
+  const out = [];
+  for (const url of settings.calendar_feeds || []) {
+    try {
+      const r = await fetchFeed(url, { ttlMs: 0 });
+      out.push({ feed: redact(url), ok: !r.stale, fetched_at: r.fetched_at, ...(r.stale ? { error: r.error } : {}) });
+    } catch (e) { out.push({ feed: redact(url), ok: false, error: e.message }); }
+  }
+  return out;
+}
+
+// `feedTtlMs` overrides the feed cache's age limit (0 = download now). `feeds_as_of` is when the
+// oldest feed copy used was downloaded (null without feeds).
+export async function collectEvents(settings, fromMs, toMs, { feeds = true, main = true, apple = true, feedTtlMs } = {}) {
   const tz = settings.timezone;
-  const all = []; const warnings = [];
+  const all = []; const warnings = []; let feedsAsOf = null;
   if (main && settings.calendar_backend === 'remote-ics' && settings.calendar_file) {
     const otherSources = (feeds && (settings.calendar_feeds || []).length) || (apple && appleEnabled(settings));
     if (otherSources && !fs.existsSync(calendarFile(settings))) {
@@ -105,8 +124,9 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
   if (feeds) {
     for (const url of settings.calendar_feeds || []) {
       try {
-        const { text, stale, error } = await fetchFeed(url);
+        const { text, stale, error, fetched_at: at } = await fetchFeed(url, feedTtlMs === undefined ? {} : { ttlMs: feedTtlMs });
         if (stale) warnings.push(`Using cached copy of ${redact(url)} (${error})`);
+        if (at && (feedsAsOf === null || at < feedsAsOf)) feedsAsOf = at;
         const r = occurrences(parseCalendar(text), fromMs, toMs, tz, { source: redact(url) });
         all.push(...r.events); warnings.push(...r.warnings);
       } catch (e) { warnings.push(e.message); }
@@ -123,7 +143,7 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
     } catch (e) { warnings.push(`Apple Calendar: ${e.message}`); }
   }
   all.sort((a, b) => a.start - b.start);
-  return { events: all, warnings };
+  return { events: all, warnings, feeds_as_of: feedsAsOf };
 }
 
 export function fillTemplate(tpl, vars) {

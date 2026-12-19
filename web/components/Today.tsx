@@ -255,9 +255,10 @@ export function InboxLine({ data, today }: { data: HomeData; today: string }) {
 
 /* ---------- Agenda: the dial's accessible twin ---------- */
 
-export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, trackError }: {
+export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, trackError, onRefresh, refreshing }: {
   data: HomeData; day: Day; hover: string | null; onHover: (k: string | null) => void;
   onOpen: (e: CalEvent) => void; onTrack: (p: Placed, a: TrackAction) => void; pending: string | null; trackError: string | null;
+  onRefresh?: () => void; refreshing?: boolean;
 }) {
   const count = day.placed.length + day.allDay.length;
   const dueGone = (e: CalEvent) => day.isPast || (day.isToday && e.due!.slice(0, 10) === data.date && minutesOf(e.due!) <= day.nowMin);
@@ -331,6 +332,12 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
       </h2>
       {data.calendar_backend === 'connector' && <p className={s.notice}>Your main calendar is a connector, so only your read-only feeds show here. Ask Claude for the full day.</p>}
       {trackError && <p className={s.notice} role="alert">{trackError}</p>}
+      {data.calendar_as_of && (
+        <p className={s.asOf}>
+          <span>Calendar feeds as of {data.calendar_as_of.slice(0, 10) === data.now.slice(0, 10) ? '' : `${shortDate(data.calendar_as_of.slice(0, 10))}, `}{hhmm(minutesOf(data.calendar_as_of))}</span>
+          {onRefresh && <button type="button" className="btn" data-small disabled={refreshing} aria-busy={refreshing || undefined} onClick={onRefresh}>Refresh</button>}
+        </p>
+      )}
       {data.calendar_warnings.length > 0 && <ul className={s.notice}>{data.calendar_warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
       {day.allDay.length > 0 && (
         <ul className={s.list} aria-label="All day">

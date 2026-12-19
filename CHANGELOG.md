@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.1.1 — 2026-12-19
+- The pointer file (`~/.claude-secretary.json`, where API keys and feeds live) is changed under a lock file beside it, so a `sec` command and the dashboard saving at the same moment no longer drop each other's change (1.1.0 review, high). The Settings page's feed save and `sec init` now re-read it under that lock instead of writing back the copy they read earlier. A lock left by a crash is taken over.
+- `ui/` rebuilt.
+- Dashboard Settings: the Working days and briefing day pickers save again (#61). Every list setting was compared through its comma-separated text box, which the day checkboxes don't use, so a toggled day never counted as a change.
+- Dashboard: a palette chosen in Settings or the top bar no longer switches back when moving to another tab (#62). The top bar re-applied the look it read when the page first loaded, and cached that look for the next visit.
+- Dashboard: the Inbox badge stays cleared on other tabs once the Inbox page shows nothing waiting (#67). A page's own counts now replace the cached ones, which are kept a minute instead of five.
+- Calendar feeds can be refreshed on demand (#74, #77): `sec ics refresh` downloads every `calendar_feeds` entry again now, and `--refresh` does the same for `sec ics list` / `sec ics free`. The calendar skill runs it after a connector edit. The dashboard reads feeds at most a minute old (it already polls every minute and on focus; the 15-minute cache hid changes), `GET /api/home?refresh=1` skips the cache, and the Today agenda shows when the calendar was last fetched with a Refresh button. `sec ics list` reports `feeds_as_of`.
+- Dashboard: triage counts ignore stray numbers in prose (#76). A bucket with no rows takes its count only from a heading ending in `(N)`, or prose that starts with the number; "None new … I-9 …" no longer shows as nine urgent.
+- `sec ui` help no longer calls the dashboard read-only (the 1.1.0 review fix only changed `claude-secretary ui`). New test: near midnight the time log refuses tomorrow's and yesterday's blocks, and still finishes a block started yesterday that is open.
+
 ## 1.1.0 — 2026-12-12
 - Review fixes: the time log only accepts today's blocks (a finish may still close a block started yesterday that is open); pointer-file writes use a unique temp name; `claude-secretary ui` help no longer calls the dashboard read-only. Releases are published as "Secretary X.Y.Z" with the CHANGELOG section as notes.
 - Materialize is slower (about 2.3s) and forms every element at once: its stars gather at the element's centre, then morph outward onto its shape while the element grows out from its middle. Every container (panels and any box with its own fill, border or shadow) is built by stars too, and the loader no longer shows panel shells, so nothing appears before its stars.

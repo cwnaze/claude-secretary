@@ -516,6 +516,16 @@ test('dashboard: briefing body, triage buckets, deadlines and event links', () =
   assert.deepEqual(buckets.map((b) => [b.name, b.count]), [['Urgent', 1], ['Reply', 2], ['Archive', 14]]);
   assert.deepEqual(buckets[0].items[0], { from: 'Jane', subject: 'Q3 plan', summary: 'Sign-off by Fri', action: 'Drafted' });
 
+  // #76: stray numbers in prose aren't counts; only "(N)" / a trailing number in the heading, or prose that starts with one
+  const counts = (md) => triageBuckets(md).map((b) => [b.name, b.count]);
+  assert.deepEqual(counts('## 🔴 Urgent\nNone new. (Still open from earlier: I-9 in Gusto for Nori Robotics, due today; tracked as a follow-up.)\n'), [['Urgent', 0]]);
+  assert.deepEqual(counts('## ✉️ Reply\nNothing due 12-15.\n'), [['Reply', 0]]);
+  assert.deepEqual(counts('## FYI\nA receipt for $42 and a note about Q3.\n'), [['FYI', 0]]);
+  assert.deepEqual(counts('## 🗑️ Archive\n6 (personal): Twitch, Steam and 4 others.\n'), [['Archive', 6]]);
+  assert.deepEqual(counts('## 🗑️ Archive\nArchive: 14 newsletters\n'), [['Archive', 14]]);
+  assert.deepEqual(counts('## 🔴 Urgent (2)\nBoth below the fold.\n'), [['Urgent', 2]]);
+  assert.deepEqual(counts('## Waiting 3\n'), [['Waiting', 3]]);
+
   // Canvas: all-day assignment = due 11:59 pm; zero-length timed event = due at that time
   assert.equal(deadlineOf({ uid: 'event-assignment-1', allDay: true, start: '2026-11-12', end: '2026-11-13' }), '2026-11-12T23:59');
   assert.equal(deadlineOf({ uid: 'event-assignment-2', allDay: false, start: '2026-11-12T15:00', end: '2026-11-12T15:00' }), '2026-11-12T15:00');
@@ -1806,6 +1816,110 @@ test('dashboard timelog: Start/Finish for a block on today\'s calendar, same-sit
     assert.equal((await post({ action: 'finish', summary: 'No uid', start: '2026-11-10T14:00' })).status, 403);
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/home`)).json()).timelog.enabled, false);
   } finally { server.close(); }
+});
+
+test('dashboard timelog: only today\'s blocks near midnight; an overrun block from yesterday still finishes (1.1.0 review)', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${path.join(home, 'cal.ics')}`).code, 0);
+  fs.writeFileSync(path.join(home, 'cal.ics'), ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:late-1', 'DTSTART;TZID=America/New_York:20261110T230000', 'DTEND;TZID=America/New_York:20261110T234500', 'SUMMARY:Late reading', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:skipped-1', 'DTSTART;TZID=America/New_York:20261110T231500', 'DTEND;TZID=America/New_York:20261110T235500', 'SUMMARY:Skipped', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:early-1', 'DTSTART;TZID=America/New_York:20261111T000000', 'DTEND;TZID=America/New_York:20261111T010000', 'SUMMARY:Early', 'END:VEVENT',
+    'END:VCALENDAR', ''].join('\r\n'));
+  let now = zonedToUtc(2026, 11, 10, 23, 5, 0, NY);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => withHome(home, loadConfig), clock: () => now });
+  const port = await listen(server, 0);
+  const post = (body) => fetch(`http://127.0.0.1:${port}/api/timelog`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post({ action: 'start', uid: 'late-1', start: '2026-11-10T23:00' })).status, 200);
+    now = zonedToUtc(2026, 11, 10, 23, 50, 0, NY); // tomorrow's 00:00 block is inside the 15-minute early window
+    assert.equal((await post({ action: 'start', uid: 'early-1', start: '2026-11-11T00:00' })).status, 404, 'tomorrow\'s block is refused');
+    now = zonedToUtc(2026, 11, 11, 0, 20, 0, NY); // past midnight
+    assert.equal((await post({ action: 'finish', uid: 'skipped-1', start: '2026-11-10T23:15' })).status, 404, 'yesterday\'s block that was never started');
+    const fin = await post({ action: 'finish', uid: 'late-1', start: '2026-11-10T23:00' });
+    assert.equal(fin.status, 200, 'a block started yesterday and still open can be finished');
+    assert.equal((await fin.json()).recorded.block, '2026-11-10T23:00');
+  } finally { server.close(); }
+});
+
+test('calendar feeds: the dashboard reads them at most a minute old, and refresh skips the cache (#74, #77)', async () => {
+  const { home, run } = sandbox();
+  const prevCache = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = path.join(home, '.cache');
+  let title = 'Old title';
+  const feed = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/calendar' });
+    res.end(['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:feed-1', 'DTSTART;TZID=America/New_York:20261110T140000',
+      'DTEND;TZID=America/New_York:20261110T150000', `SUMMARY:${title}`, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n'));
+  });
+  const feedPort = await listen(feed, 0);
+  const url = `http://127.0.0.1:${feedPort}/feed.ics`;
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'calendar_backend=connector', '--set', `calendar_feeds=${url}`).code, 0);
+  const getConfig = () => withHome(home, loadConfig);
+  const { collectEvents, refreshFeeds } = await import('../skills/secretary/scripts/lib/calendar.mjs');
+  const now = zonedToUtc(2026, 11, 10, 9, 0, 0, NY);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig, clock: () => now });
+  const port = await listen(server, 0);
+  const home1 = async (q = '') => (await fetch(`http://127.0.0.1:${port}/api/home?date=2026-11-10${q}`)).json();
+  const titles = (d) => d.events.map((e) => e.summary);
+  try {
+    let d = await home1();
+    assert.deepEqual(titles(d), ['Old title']);
+    assert.match(d.calendar_as_of, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'says how old the calendar is');
+
+    title = 'New title'; // changed in Google Calendar (or through the connector)
+    assert.deepEqual(titles(await home1()), ['Old title'], 'cached copy within the minute');
+    assert.deepEqual(titles(await home1('&refresh=1')), ['New title'], 'Refresh downloads it now');
+
+    // The CLI keeps its 15-minute cache, but `ics refresh` / --refresh skip it.
+    title = 'Third title';
+    const s = getConfig().settings; const from = zonedToUtc(2026, 11, 10, 0, 0, 0, NY); const to = from + 86400000;
+    assert.deepEqual((await collectEvents(s, from, to)).events.map((e) => e.summary), ['New title']);
+    const r = await refreshFeeds(s);
+    assert.equal(r.length, 1); assert.equal(r[0].ok, true); assert.ok(!r[0].feed.includes('feed.ics'), 'feed URLs stay redacted');
+    assert.deepEqual((await collectEvents(s, from, to)).events.map((e) => e.summary), ['Third title']);
+
+    // A failed download keeps the cached copy and reports it.
+    feed.close(); feed.closeAllConnections?.();
+    const bad = await refreshFeeds(s);
+    assert.equal(bad[0].ok, false);
+    assert.deepEqual((await collectEvents(s, from, to, { feedTtlMs: 0 })).events.map((e) => e.summary), ['Third title']);
+    const cli = run('ics', 'refresh');
+    assert.equal(cli.code, 1, 'a feed that fails makes ics refresh exit 1');
+    assert.equal(cli.json.refreshed, 0); assert.equal(cli.json.feeds[0].ok, false);
+    assert.equal(run('ics', 'list', '--from', '2026-11-10', '--to', '2026-11-11', '--refresh').json.events[0].summary, 'Third title', '--refresh falls back to the cached copy');
+  } finally {
+    server.close(); feed.close();
+    if (prevCache === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = prevCache;
+  }
+});
+
+test('pointer file: writes from several processes at once all land (1.1.0 review)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ptr-'));
+  const file = path.join(dir, 'pointer.json');
+  fs.writeFileSync(file, JSON.stringify({ vault: '/v' }), { mode: 0o600 });
+  const lib = path.join(here, '..', 'skills', 'secretary', 'scripts', 'lib', 'pointer.mjs');
+  // Each process bumps its own counter and a shared one, like `sec email key set` and the dashboard.
+  const code = `import { updatePointer } from ${JSON.stringify(lib)};
+    const me = process.argv[1];
+    for (let i = 0; i < 150; i++) updatePointer(${JSON.stringify(file)}, (p) => ({ ...p, [me]: (p[me] || 0) + 1, total: (p.total || 0) + 1 }));`;
+  const runOne = (name) => new Promise((resolve) => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', code, name], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = ''; c.stderr.on('data', (d) => { err += d; });
+    c.on('close', (status) => resolve({ status, err }));
+  });
+  const results = await Promise.all(['a', 'b', 'c', 'd'].map(runOne));
+  for (const r of results) assert.equal(r.status, 0, r.err);
+  const p = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([p.a, p.b, p.c, p.d, p.total, p.vault], [150, 150, 150, 150, 600, '/v'], 'no update lost');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['pointer.json'], 'no lock or temp file left behind');
+
+  // A lock left by a process that died is taken over instead of blocking every later write.
+  fs.writeFileSync(`${file}.lock`, '999999999');
+  const { updatePointer } = await import('../skills/secretary/scripts/lib/pointer.mjs');
+  assert.equal(updatePointer(file, (x) => ({ ...x, after: true })).after, true);
+  assert.ok(!fs.existsSync(`${file}.lock`));
 });
 
 test('time: Finish pairs by UID after a rename, and backslashes round-trip (#40 review)', async () => {
