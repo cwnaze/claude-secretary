@@ -1808,6 +1808,30 @@ test('dashboard timelog: Start/Finish for a block on today\'s calendar, same-sit
   } finally { server.close(); }
 });
 
+test('dashboard timelog: only today\'s blocks near midnight; an overrun block from yesterday still finishes (1.1.0 review)', async () => {
+  const { home, run } = sandbox();
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${path.join(home, 'cal.ics')}`).code, 0);
+  fs.writeFileSync(path.join(home, 'cal.ics'), ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:late-1', 'DTSTART;TZID=America/New_York:20261110T230000', 'DTEND;TZID=America/New_York:20261110T234500', 'SUMMARY:Late reading', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:skipped-1', 'DTSTART;TZID=America/New_York:20261110T231500', 'DTEND;TZID=America/New_York:20261110T235500', 'SUMMARY:Skipped', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:early-1', 'DTSTART;TZID=America/New_York:20261111T000000', 'DTEND;TZID=America/New_York:20261111T010000', 'SUMMARY:Early', 'END:VEVENT',
+    'END:VCALENDAR', ''].join('\r\n'));
+  let now = zonedToUtc(2026, 11, 10, 23, 5, 0, NY);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => withHome(home, loadConfig), clock: () => now });
+  const port = await listen(server, 0);
+  const post = (body) => fetch(`http://127.0.0.1:${port}/api/timelog`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post({ action: 'start', uid: 'late-1', start: '2026-11-10T23:00' })).status, 200);
+    now = zonedToUtc(2026, 11, 10, 23, 50, 0, NY); // tomorrow's 00:00 block is inside the 15-minute early window
+    assert.equal((await post({ action: 'start', uid: 'early-1', start: '2026-11-11T00:00' })).status, 404, 'tomorrow\'s block is refused');
+    now = zonedToUtc(2026, 11, 11, 0, 20, 0, NY); // past midnight
+    assert.equal((await post({ action: 'finish', uid: 'skipped-1', start: '2026-11-10T23:15' })).status, 404, 'yesterday\'s block that was never started');
+    const fin = await post({ action: 'finish', uid: 'late-1', start: '2026-11-10T23:00' });
+    assert.equal(fin.status, 200, 'a block started yesterday and still open can be finished');
+    assert.equal((await fin.json()).recorded.block, '2026-11-10T23:00');
+  } finally { server.close(); }
+});
+
 test('time: Finish pairs by UID after a rename, and backslashes round-trip (#40 review)', async () => {
   const { home, run } = sandbox();
   const cal = path.join(home, 'cal.ics');

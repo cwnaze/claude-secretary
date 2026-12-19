@@ -102,7 +102,7 @@ Study (only with study_support: on)
   study grades [<course>]         Weighted %, letter, counted vs remaining weight, needed for the next letter
   study whatif <course> [--target A-|85]   Score needed on the remaining work (every letter without --target)
 Dashboard
-  ui [--port ${DEFAULT_PORT}] [--open]      Serve the read-only web dashboard on localhost
+  ui [--port ${DEFAULT_PORT}] [--open]      Serve the web dashboard on localhost (actions follow your permissions)
 Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
   email status [--inbox N]        Every inbox: provider, sender, addresses, whether an API key is set (redacted)
   email key set|clear [--inbox N] Store a Resend API key on this computer (read from stdin), or remove it

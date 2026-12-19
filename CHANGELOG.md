@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `sec ui` help no longer calls the dashboard read-only (the 1.1.0 review fix only changed `claude-secretary ui`). New test: near midnight the time log refuses tomorrow's and yesterday's blocks, and still finishes a block started yesterday that is open.
 
 ## 1.1.0 — 2026-12-12
 - Review fixes: the time log only accepts today's blocks (a finish may still close a block started yesterday that is open); pointer-file writes use a unique temp name; `claude-secretary ui` help no longer calls the dashboard read-only. Releases are published as "Secretary X.Y.Z" with the CHANGELOG section as notes.
