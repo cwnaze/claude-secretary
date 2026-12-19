@@ -442,12 +442,16 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     errs.push(...validatePlaidCreds(secrets));
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
-    const ptr = { vault: vaultPath, root: rootFolder, ...Object.fromEntries(MACHINE_ONLY.map((k) => [k, s[k]])) };
     // Everything else already in the pointer (API keys, Plaid keys, keys written by other commands) is
-    // kept first; then the values given this run apply on top ('' removes one).
-    for (const [k, v] of Object.entries(prevPtr || {})) if (!(k in ptr) && v !== undefined && v !== null && v !== '') ptr[k] = v;
-    for (const [k, v] of Object.entries(secrets)) { if (v) ptr[k] = v; else delete ptr[k]; }
-    writePointer(ptr);
+    // kept first; then the values given this run apply on top ('' removes one). Merged with the
+    // pointer as it is when written, not as it was when the wizard started.
+    let ptr;
+    writePointer((cur) => {
+      ptr = { vault: vaultPath, root: rootFolder, ...Object.fromEntries(MACHINE_ONLY.map((k) => [k, s[k]])) };
+      for (const [k, v] of Object.entries(cur)) if (!(k in ptr) && v !== undefined && v !== null && v !== '') ptr[k] = v;
+      for (const [k, v] of Object.entries(secrets)) { if (v) ptr[k] = v; else delete ptr[k]; }
+      return ptr;
+    });
     const { type, tags, ...rest } = s;
     for (const k of MACHINE_ONLY) delete rest[k]; // rewriting Settings.md also drops any copy left there
     for (const k of Object.keys(rest)) if (isPointerOnly(k)) delete rest[k]; // and any API key or Plaid secret pasted into it by hand

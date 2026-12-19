@@ -1894,6 +1894,34 @@ test('calendar feeds: the dashboard reads them at most a minute old, and refresh
   }
 });
 
+test('pointer file: writes from several processes at once all land (1.1.0 review)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ptr-'));
+  const file = path.join(dir, 'pointer.json');
+  fs.writeFileSync(file, JSON.stringify({ vault: '/v' }), { mode: 0o600 });
+  const lib = path.join(here, '..', 'skills', 'secretary', 'scripts', 'lib', 'pointer.mjs');
+  // Each process bumps its own counter and a shared one, like `sec email key set` and the dashboard.
+  const code = `import { updatePointer } from ${JSON.stringify(lib)};
+    const me = process.argv[1];
+    for (let i = 0; i < 150; i++) updatePointer(${JSON.stringify(file)}, (p) => ({ ...p, [me]: (p[me] || 0) + 1, total: (p.total || 0) + 1 }));`;
+  const runOne = (name) => new Promise((resolve) => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', code, name], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = ''; c.stderr.on('data', (d) => { err += d; });
+    c.on('close', (status) => resolve({ status, err }));
+  });
+  const results = await Promise.all(['a', 'b', 'c', 'd'].map(runOne));
+  for (const r of results) assert.equal(r.status, 0, r.err);
+  const p = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([p.a, p.b, p.c, p.d, p.total, p.vault], [150, 150, 150, 150, 600, '/v'], 'no update lost');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['pointer.json'], 'no lock or temp file left behind');
+
+  // A lock left by a process that died is taken over instead of blocking every later write.
+  fs.writeFileSync(`${file}.lock`, '999999999');
+  const { updatePointer } = await import('../skills/secretary/scripts/lib/pointer.mjs');
+  assert.equal(updatePointer(file, (x) => ({ ...x, after: true })).after, true);
+  assert.ok(!fs.existsSync(`${file}.lock`));
+});
+
 test('time: Finish pairs by UID after a rename, and backslashes round-trip (#40 review)', async () => {
   const { home, run } = sandbox();
   const cal = path.join(home, 'cal.ics');

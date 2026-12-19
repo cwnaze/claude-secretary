@@ -3,6 +3,8 @@
 ## Unreleased
 
 ## 1.1.1 — 2026-12-19
+- The pointer file (`~/.claude-secretary.json`, where API keys and feeds live) is changed under a lock file beside it, so a `sec` command and the dashboard saving at the same moment no longer drop each other's change (1.1.0 review, high). The Settings page's feed save and `sec init` now re-read it under that lock instead of writing back the copy they read earlier. A lock left by a crash is taken over.
+- `ui/` rebuilt.
 - Dashboard Settings: the Working days and briefing day pickers save again (#61). Every list setting was compared through its comma-separated text box, which the day checkboxes don't use, so a toggled day never counted as a change.
 - Dashboard: a palette chosen in Settings or the top bar no longer switches back when moving to another tab (#62). The top bar re-applied the look it read when the page first loaded, and cached that look for the next visit.
 - Dashboard: the Inbox badge stays cleared on other tabs once the Inbox page shows nothing waiting (#67). A page's own counts now replace the cached ones, which are kept a minute instead of five.

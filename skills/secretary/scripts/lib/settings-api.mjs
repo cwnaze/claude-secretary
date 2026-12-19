@@ -10,6 +10,7 @@ import { defaultSettings, DEFAULT_PUBLISH_COMMAND, SETTINGS_BODY, MACHINE_ONLY }
 import { buildNote, setNoteFields } from './yaml.mjs';
 import { validateSettings } from './wizard.mjs';
 import { redact } from './calendar.mjs';
+import { updatePointer } from './pointer.mjs';
 import { inboxes, inboxKey, isInboxKey, parseInboxKey, usesInboxList, inboxKeyFor, isApiInbox, INBOX_FIELDS } from './email.mjs';
 
 // The upload command is run by a shell and the tool list decides what an unattended run may do,
@@ -53,11 +54,10 @@ export function settingsVersion(text, feeds = []) {
 
 const pointerFeeds = (cfg) => toList(cfg.pointer?.[FEEDS]);
 
-// Same as writePointer(), but to the pointer this config was loaded from, and atomically.
+// To the pointer this config was loaded from. Re-read under the pointer lock, so a key saved
+// meanwhile (`sec email key set`, Bank) isn't dropped by a copy read when the page loaded.
 function writeFeeds(cfg, feeds) {
-  const tmp = `${cfg.pointerPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ ...cfg.pointer, [FEEDS]: feeds }, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, cfg.pointerPath);
+  updatePointer(cfg.pointerPath, (p) => ({ ...p, [FEEDS]: feeds }));
 }
 
 export function settingsView(cfg) {
