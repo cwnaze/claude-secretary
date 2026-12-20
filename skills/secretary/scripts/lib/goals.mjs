@@ -137,14 +137,17 @@ export function readGoals(budget, budgetText = '') {
 
 // ---------- figures ----------
 
+// Days of saving before a pace is worked out (about a month).
+const MIN_PACE_DAYS = 28;
+
 // Whole months to plan for: a part month counts as one, at least one.
 const monthsUntil = (from, to) => Math.max(1, Math.ceil(daysBetween(from, to) / 30.44));
 
 // One goal with its numbers and state, for `sec expenses summary`, the dashboard and briefings.
 // `contributions`: savings expense notes for this goal ({date, amount}); `history`: dated
 // contributions from the note body. The pace (saved per month) comes from the start date when
-// there is one, else from the last 90 days of contributions; without either it's unknown and
-// the goal counts as on track.
+// there is one, else from the contributions of the last 90 days, over the months they span;
+// with under about a month of either it's unknown and the goal counts as on track.
 export function goalView(g, today, { contributions = [], history = [] } = {}) {
   const extra = r2(contributions.reduce((t, c) => t + (c.amount || 0), 0));
   const saved = r2((g.saved || 0) + extra);
@@ -156,12 +159,17 @@ export function goalView(g, today, { contributions = [], history = [] } = {}) {
   if (remaining <= 0 || g.status === 'done') return { ...base, remaining, monthly_needed: 0, pace: null, state: 'reached' };
   if (due && due < today) return { ...base, remaining, monthly_needed: remaining, pace: null, state: 'past_due' };
   const monthly = due ? Math.ceil(remaining / monthsUntil(today, due)) : null;
+  // Pace over the time it actually covers, and only once there's about a month of it: one
+  // deposit on day one says nothing about a monthly rate yet.
   let pace = null;
-  if (g.start && g.start < today) pace = r2(saved / monthsUntil(g.start, today));
-  else {
+  const monthsSince = (from) => daysBetween(from, today) / 30.44;
+  if (g.start && g.start < today) {
+    if (daysBetween(g.start, today) >= MIN_PACE_DAYS) pace = r2(saved / monthsSince(g.start));
+  } else {
     const since = addDays(today, -90);
     const recent = [...history, ...contributions].filter((c) => c.date && c.date >= since && c.date <= today);
-    if (recent.length) pace = r2(recent.reduce((t, c) => t + (c.amount || 0), 0) / 3);
+    const first = recent.map((c) => c.date).sort()[0];
+    if (first && daysBetween(first, today) >= MIN_PACE_DAYS) pace = r2(recent.reduce((t, c) => t + (c.amount || 0), 0) / Math.max(1, monthsSince(first)));
   }
   const behind = monthly !== null && pace !== null && pace < monthly;
   return { ...base, remaining, monthly_needed: monthly, pace, state: behind ? 'behind' : 'on_track' };

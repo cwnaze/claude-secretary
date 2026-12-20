@@ -58,7 +58,15 @@ test('goals: monthly amount, states, next payment', () => {
   assert.equal(goalView(g({ due: '2027-06-20' }), today).monthly_needed, 200);
   assert.equal(goalView(g({ due: '2027-06-20' }), today).state, 'on_track', 'no pace known');
   const behind = goalView(g({ due: '2027-06-20', start: '2026-09-20', saved: 300 }), today);
-  assert.deepEqual([behind.state, behind.pace, behind.monthly_needed], ['behind', 100, 150]);
+  assert.deepEqual([behind.state, Math.round(behind.pace), behind.monthly_needed], ['behind', 100, 150]);
+  // A first deposit on day one is no monthly rate yet (#71 review): pace unknown, still on track.
+  const fresh = goalView(g({ target: 1000, due: '2027-06-30' }), today, { history: [{ date: today, amount: 100 }] });
+  assert.deepEqual([fresh.pace, fresh.state], [null, 'on_track']);
+  assert.equal(goalView(g({ due: '2027-06-20', start: '2026-12-15', saved: 10 }), today).pace, null, 'started 5 days ago');
+  // Six weeks of history: the pace is over those six weeks, not a fixed 3 months.
+  const six = goalView(g({ due: '2027-06-20' }), today, { history: [{ date: '2026-11-08', amount: 100 }, { date: '2026-12-08', amount: 100 }] });
+  assert.equal(Math.round(six.pace), Math.round(200 / (42 / 30.44)));
+  assert.equal(six.state, 'behind', '~145 a month against 200 needed');
   assert.equal(goalView(g({ due: '2027-06-20' }), today, { history: [{ date: '2026-12-01', amount: 900 }] }).state, 'on_track');
   assert.equal(goalView(g({ due: '2026-12-01' }), today).state, 'past_due');
   assert.equal(goalView(g({ saved: 1200 }), today).state, 'reached');

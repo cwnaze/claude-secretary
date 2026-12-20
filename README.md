@@ -362,7 +362,10 @@ and use from the page:
   yes when calendar changes are set to Ask), done/missed on sessions, score entry with
   "what do I need?" per course, and engram's reviews, practice scores and links when it's installed.
 - **Expenses** has **Bank sync**: paste your Plaid keys (kept on this computer, never shown again),
-  **Link a bank**, **Sync now**, and unlink (with a confirmation).
+  **Link a bank**, **Sync now**, and unlink (with a confirmation). Its **Savings goals** panel shows
+  each goal from the budget note with how much is saved, what's left, the monthly amount needed
+  by its date, the next payment, and whether you're on track or behind. Money moved to savings
+  counts toward its goal, never as spending.
 - **Inbox** and **Contacts** show triage and your address book; rows open the note in Obsidian.
 
 The server only listens on 127.0.0.1 and refuses requests for any other host name. Its writes are
