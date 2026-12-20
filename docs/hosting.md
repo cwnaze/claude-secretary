@@ -88,7 +88,8 @@ Assumes your domain's DNS is on Cloudflare.
    prints. That starts `secretary-ui` (the dashboard, still on 127.0.0.1), `secretary-remote-control`
    (`claude remote-control` in tmux, as the Claude Code docs advise on a remote machine; systemd
    restarts it if it exits after a long network outage) and a timer that commits, pulls and pushes the
-   vault every 5 minutes.
+   vault every 5 minutes. `secretary-ui` starts a `sec` that follows updates (see
+   [After an update](#after-an-update)), never one version's plugin folder.
 9. **Phone.** Open `https://secretary.example.com` and sign in through Access: the dashboard's chat
    takes voice and typing. Or open the server's Remote Control session (named `Secretary`; change it
    with `sec hosting systemd --name`) in the Claude app.
@@ -148,6 +149,37 @@ is lost. Containers are a beta API: check the code against the docs before deplo
    request without an Access token, and the secretary verifies the token again.
 
 There is no Remote Control session in this setup, so use the dashboard and its chat from your phone.
+
+## After an update
+
+A running dashboard keeps serving the version it started with until it restarts. `sec update` (or
+`npx claude-secretary@latest update`) finds it, because `sec ui` records itself in
+`~/.cache/claude-secretary/dashboard-<port>.json` (pid, port, host, version, the folder it runs from
+and how it was started), and after your yes:
+
+- **The `secretary-ui` unit from `sec hosting systemd`**: its `ExecStart` runs the global `sec` (the npm
+  package's, which `npm install -g` updates in place) or, when there is none,
+  `~/.local/share/claude-secretary/sec-launch.mjs`, a small launcher that starts the plugin copy Claude
+  Code has installed. A unit written before 1.2.1 named one version's folder
+  (`~/.claude/plugins/cache/cwnaze/secretary/<version>/`), so every restart brought that version back
+  and the service broke once the folder was cleaned up. The update repoints such a unit (only
+  `ExecStart` changes, and only in a unit that `sec hosting systemd` wrote), then runs
+  `systemctl daemon-reload` and `systemctl try-restart`. A system unit needs root: it uses `sudo -n`,
+  which never asks for a password, and when that can't run the update prints the commands to type.
+- **A launchd agent or another systemd unit**: restarted through its service
+  (`launchctl kickstart -k gui/<uid>/<label>`, `systemctl restart <unit>`), then checked: the update
+  waits for the new process and says which version it serves. If the agent or unit starts sec from a
+  versioned folder itself, the update says so and leaves it alone, since it didn't write it: change
+  its command to `node ~/.local/share/claude-secretary/sec-launch.mjs ui …` (or the global `sec`).
+- **A dashboard started by hand** is never stopped by the update. It tells you to run
+  `sec ui restart` (`npx claude-secretary@latest ui restart` outside Claude Code), which stops it and
+  starts the newest version in the background with the same port and host, logging to
+  `~/.cache/claude-secretary/dashboard-<port>.log`. Or press Ctrl-C and start `sec ui` again.
+
+`sec ui status` lists the dashboards running on this computer. `GET /api/home` includes the server's
+`version`, the `installed_version` on disk and `restart_needed: true` once a newer version is installed
+than the one it runs. A dashboard started before 1.2.1 left no record, so the update only notices it
+when it answers on port 7410; restart that one yourself once.
 
 ## D. All Vercel: not possible
 
