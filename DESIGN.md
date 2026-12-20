@@ -308,7 +308,7 @@ Each palette is eight roles (ground, panel, panel-top, seam, muted, headline, bo
 - **Headline** (`*-headline`): the parchment, ice, cream or sea-foam tone of display type, panel-label figures, the sparkle mark, primary button fills and the selected segment. Darkest ink tone in light mode.
 
 ### Tertiary
-- **Alert** (`*-alert`): overdue, blocked, urgent, deadlines on the dial, over-budget strip steps, field errors, the "auto" permission segment.
+- **Alert** (`*-alert`): overdue, blocked, urgent, deadlines on the dial, over-budget meters, field errors, the "auto" permission segment.
 - **Ok** (`*-ok`): ready, done, the longest free stretch (agenda row and the dial's fourth ring).
 - **Waiting** (`*-waiting`): waiting-on and reconnect states.
 
@@ -324,7 +324,7 @@ Each palette is eight roles (ground, panel, panel-top, seam, muted, headline, bo
 ### Named Rules
 **The Role Variable Rule.** Components read `var(--ground)` through `var(--on-fill)` and nothing else; a literal hex in a component breaks seven of the eight palette-modes.
 
-**The One Accent Rule.** The accent means now, live or actionable. Static content, decoration and large fills never take it; the budget strip and tab counts are its largest areas.
+**The One Accent Rule.** The accent means now, live or actionable. Static content, decoration and large fills never take it; tab counts and near-limit budget meters are its largest areas.
 
 **The 3:1 Line Rule.** Every text pair clears 4.5:1 on ground, panel and panel-top. Control borders use the derived line colour, never the seam, which deliberately falls below 3:1.
 
@@ -359,9 +359,11 @@ Each palette is eight roles (ground, panel, panel-top, seam, muted, headline, bo
 
 Every page sits in one frame: max 1600px, centred, 40px gutters, 24px top, 112px foot; at 1760px and wider the frame grows to 1840px. Panels are spaced by a 20px gap. Below 760px the gutter drops to 16px, the gap to 14px, panel corners to 20px and panel padding to 20px; the top bar stops sticking and the tabs wrap to their own scrolling row (44px tall).
 
-**Today** is two columns from 1360px: the dial column (620px; 760px at 1760px and wider) with the dial panel (min 784px tall, 900px wide-frame) and the agenda, beside a column of Now, the inbox line, then panel pairs (held-for-you with ledger/study, then briefing with people at 3:2). From 1000 to 1359px the dial (500px column) spans the first two rows beside Now and the inbox line, keeping Finish above the fold; pairs, agenda and notes then run full width. From 700 to 999px it is one column with the dial beside the day title inside its panel. Below 700px everything stacks as a phone column, and below 640px pairs stack too.
+**Today** is two columns from 1360px: the dial column (620px; 760px at 1760px and wider) with the dial panel (min 784px tall, 900px wide-frame) and the agenda, beside a column of Now, the inbox line, held-for-you, one quiet line linking to the ledger, study and people tabs (only the parts that have something), then the briefing. From 1000 to 1359px the dial (500px column) spans the first two rows beside Now and the inbox line, keeping Finish above the fold; the rest, agenda included, then runs full width. From 700 to 999px it is one column with the dial beside the day title inside its panel. Below 700px everything stacks as a phone column, and below 640px pairs stack too.
 
-**Section pages** (Inbox, Contacts, Expenses, Study) split 5:7 under a full-width page head, going to one column at 1080px. Settings is a single 1040px column of grouped panels with labels left (17rem) and controls right, stacking at 760px.
+**Section pages** (Inbox, Contacts, Expenses, Study) split 5:7 under a full-width page head, going to one column at 1080px. Settings is a single 1040px column of grouped panels with labels left (17rem) and controls right, stacking at 760px; each group folds to its row (name, what it covers, its state in a word or two), and only the first, or the one in the URL hash, starts open.
+
+**Less on the page (#103).** Every page shows what needs the user: what another tab owns is at most a quiet line linking there, an empty part is one quiet muted line (`.quiet`) instead of a panel, setup lives in Settings, and what can wait (sent mail, earlier triages) is a panel folded to its label row (`components/Fold.tsx`).
 
 Rows inside panels run 12px vertical padding separated by seam hairlines; text never exceeds about 62–70ch.
 
@@ -432,7 +434,7 @@ One easing, `cubic-bezier(0.16, 1, 0.3, 1)`, plus a damped settle (`--settle`, a
 - **Empty states:** a few stars drift behind the sentence at 12fps and rest after 20s; the pointer wakes them.
 - **Palette wash:** a pressed palette or mode change spreads the new look from the control in a widening circle (root view transition, 900ms) with a ring of stars in the new accent on its edge.
 - **Transitions:** tab changes cross-fade with the tab underline and the page title morphing as shared elements; folds reveal (320ms clip) and close after their content leaves (160ms); outcomes write in from the left; confirm strips rise.
-- **Data:** figures and tab counts count to new values (600ms); meters, readiness and time bars fill with scaleX (900ms) and glide on change; ledger strip steps light in a 40ms stagger.
+- **Data:** figures and tab counts count to new values (600ms); meters, readiness and time bars fill with scaleX (900ms) and glide on change.
 - **Hands:** buttons give to 0.96 and settle back; segments pop on select; focus rings draw in (outline offset 7px to 2px).
 
 Budget: transform, opacity, filter and clip only; measured in WebKit at 1440px, an idle Today tab uses about 1.5% CPU (a blank page 0.4%) with no animation frames requested; a hidden tab runs nothing.
