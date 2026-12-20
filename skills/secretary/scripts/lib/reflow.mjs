@@ -97,10 +97,12 @@ export function applyReflow(text, plan, tz) {
     next = rewriteEvent(next, c.uid, (ev) => patchEventLines(ev, { startMs: parseWhen(c.to.start, tz), endMs: parseWhen(c.to.end, tz) }));
   }
   // The merge rule from #72: a pulled-in block of the same task now touches the trimmed one.
+  // The pulled-in block survives (stretched back to the finished block's start): the finished
+  // block's Finish row matches by UID, so keeping its UID would show the merged block as done.
   let merged = [];
   if (plan.choice === 'pull') {
     const day = formatLocal(parseWhen(plan.at, tz), tz).slice(0, 10);
-    const { runs } = mergeableRuns(parseCalendar(next), { fromMs: parseWhen(day, tz), toMs: parseWhen(addDays(day, 1), tz), tz, only: plan.next.uid });
+    const { runs } = mergeableRuns(parseCalendar(next), { fromMs: parseWhen(day, tz), toMs: parseWhen(addDays(day, 1), tz), tz, only: plan.next.uid, keepUid: plan.next.uid });
     if (runs.length) { next = applyMerges(next, runs); merged = runs; }
   }
   return { text: next, merged };

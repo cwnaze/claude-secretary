@@ -12,6 +12,8 @@ import { loadConfig, GateError } from '../skills/secretary/scripts/lib/config.mj
 import { reflow, isBreak, ReflowError } from '../skills/secretary/scripts/lib/reflow.mjs';
 import { classifyBash } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
+import { recordTime } from '../skills/secretary/scripts/lib/timelog.mjs';
+import { homeData } from '../skills/secretary/scripts/lib/dashboard.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
@@ -78,9 +80,20 @@ test('reflow: free time trims only the finished block; keep_length moves the cha
 
   assert.equal(run('init', '--non-interactive', '--set', 'time_pull_next=keep_end').status, 0);
   fs.writeFileSync(ics, calendar([['f1', 'Essay', T(13), T(15)], ['n1', 'Essay', T(15, 30), T(16, 30)]]));
+  // Started and finished on the dashboard first, as Finish → Pull next does.
+  recordTime(loadConfig(), { action: 'start', summary: 'Essay', uid: 'f1', block: '2026-11-10T13:00', at: T(13) });
+  recordTime(loadConfig(), { action: 'finish', uid: 'f1', summary: 'Essay', block: '2026-11-10T13:00', at: NOW });
   const m = await reflow(loadConfig(), { uid: 'f1', choice: 'pull', now: NOW });
-  assert.deepEqual(m.merged.map((x) => [x.kept, x.removed]), [['f1', ['n1']]]);
-  assert.deepEqual(spans(), { f1: '13:00-16:30' });
+  assert.deepEqual(m.merged.map((x) => [x.kept, x.removed]), [['n1', ['f1']]], 'the pulled-in block survives');
+  assert.deepEqual(spans(), { n1: '13:00-16:30' });
+  // Today matches time-log rows to a block by UID and start (sameBlock in web/lib/day.ts): the
+  // finished block's Finish row must not match the merged block, so Start is still offered on it.
+  const home = await homeData(loadConfig(), { now: NOW + 60000 });
+  const merged = home.events.find((e) => e.summary === 'Essay');
+  assert.equal(merged.uid, 'n1'); assert.equal(merged.start, '2026-11-10T13:00');
+  const sameBlock = (e, x) => (e.uid ? x.uid === e.uid : x.summary === e.summary) && (!x.block || x.block === e.start);
+  assert.ok(home.timelog.done.some((d) => d.uid === 'f1'), 'the finished session is still logged');
+  assert.ok(![...home.timelog.done, ...home.timelog.open].some((x) => sameBlock(merged, x)), 'merged block is not shown as done');
   assert.equal(run('init', '--non-interactive', '--set', 'time_pull_next=banana').status, 1);
 });
 

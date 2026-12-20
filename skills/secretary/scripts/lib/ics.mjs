@@ -414,7 +414,7 @@ export function patchEventLines(ev, patch, now = Date.now()) {
 // merged with `force`; a touching pair that needs it is listed in `skipped`.
 // Only events overlapping [fromMs, toMs) are considered, and `only` (a UID) limits the
 // result to runs that contain that event.
-export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = 'UTC', force = false, only = null } = {}) {
+export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = 'UTC', force = false, only = null, keepUid = null } = {}) {
   const warnings = [];
   const uidCount = new Map();
   for (const ev of cal.events) if (ev.uid) uidCount.set(ev.uid, (uidCount.get(ev.uid) || 0) + 1);
@@ -455,16 +455,19 @@ export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = '
     if (only && !run.some((r) => r.ev.uid === only)) continue;
     // Nothing the user wrote on a dropped block is lost: its description is added to the kept
     // block's (each distinct text once), and its location fills in a kept block that has none.
-    const descs = [...new Set(run.map((r) => r.ev.description.trim()).filter(Boolean))];
-    const location = run.map((r) => r.ev.location.trim()).find(Boolean) || '';
+    // The survivor is the first block, or `keepUid` when it is in the run (a reflow keeps the
+    // pulled-in block, so the finished block's time-log rows don't mark the merged block done).
+    const keeper = (keepUid && run.find((r) => r.ev.uid === keepUid)) || first;
+    const descs = [...new Set([keeper, ...run.filter((r) => r !== keeper)].map((r) => r.ev.description.trim()).filter(Boolean))];
+    const location = [keeper, ...run].map((r) => r.ev.location.trim()).find(Boolean) || '';
     const fold = {};
-    if (descs.join('\n\n') !== first.ev.description.trim()) fold.description = descs.join('\n\n');
-    if (location !== first.ev.location.trim()) fold.location = location;
+    if (descs.join('\n\n') !== keeper.ev.description.trim()) fold.description = descs.join('\n\n');
+    if (location !== keeper.ev.location.trim()) fold.location = location;
     runs.push({
       fold,
       summary: first.ev.summary,
-      keep: first.ev.uid,
-      drop: run.slice(1).map((r) => r.ev.uid),
+      keep: keeper.ev.uid,
+      drop: run.filter((r) => r !== keeper).map((r) => r.ev.uid),
       start: first.start,
       end: run[run.length - 1].end,
       before: run.map((r) => ({ uid: r.ev.uid, start: r.start, end: r.end })),
