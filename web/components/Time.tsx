@@ -26,7 +26,7 @@ export function Time() {
   const bar = <TopBar current="/time" />;
   if (st.status === 'not_set_up') return <>{bar}<Message title="Secretary isn't set up yet"><p>Run <code>/secretary:setup</code> in Claude Code, then reload this page.</p></Message></>;
   if (st.status === 'offline') return <>{bar}<Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>;
-  if (st.status === 'loading') return <>{bar}<Loading label="Loading your time log" columns="1fr" /></>;
+  if (st.status === 'loading') return <>{bar}<Loading label="Loading your time log" columns="1fr" width="1180px" /></>;
   const d = st.data;
   const total = d.kinds.reduce((t, k) => t + k.sessions, 0);
   const max = Math.max(1.5, ...d.kinds.map((k) => k.ratio ?? 0));
