@@ -182,7 +182,7 @@ Four palettes, light or dark, from the dots in the top bar.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/expenses.png" alt="Expenses: a donut of the month's spending, a ring per budget category and savings goals"><br><b>Expenses.</b> Where the money went, budget rings, savings goals on track or behind, and bank sync.</td>
+    <td width="50%"><img src="docs/images/expenses.png" alt="Expenses: a donut of the month's spending, a ring per budget category and savings goals"><br><b>Expenses.</b> Where the money went and how each budget stands, with savings goals and bank sync on the same page.</td>
     <td width="50%"><img src="docs/images/inbox.png" alt="Inbox: the latest triage in buckets, with drafts waiting for approval"><br><b>Inbox.</b> The latest triage, by bucket and by inbox, with drafts waiting for your OK.</td>
   </tr>
   <tr>
