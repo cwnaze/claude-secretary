@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
-import { FeaturesPanel, InboxKey, ScheduleRow } from './Features';
+import { FeaturesPanel, InboxKey, ScheduleRow, VoiceKey } from './Features';
+import { ReadAloud } from './ReadAloud';
 import { BankPanel } from './Bank';
 import { DuetNote, DuetSetup } from './Duet';
 import { VoicePicker } from './VoicePicker';
@@ -139,12 +140,35 @@ const VOICE: Field = {
   ],
 };
 const VOICE_MORE: Field[] = [
-  { key: 'voice_name', label: 'Voice', hint: 'The voices this browser has. Other browsers use their default.', kind: 'voice' },
-  { key: 'voice_rate', label: 'Speaking speed', kind: 'rate' },
   { key: 'voice_handsfree', label: 'Hands-free', hint: 'Keeps listening after each reply, so you can just keep talking.', kind: 'bool' },
 ];
+// Reading aloud (1.2.0): which voice reads briefings and replies.
+const TTS: Field = {
+  key: 'tts_provider', label: 'Read aloud with', kind: 'choice', options: [
+    { value: 'browser', label: 'Browser', hint: 'The voices this browser has. Free, and nothing leaves the page. Only the dashboard can use it.' },
+    { value: 'kokoro', label: 'Kokoro', hint: 'The open-weight Kokoro model on your own computer, through a Kokoro server. Free and private.' },
+    { value: 'elevenlabs', label: 'ElevenLabs', hint: 'ElevenLabs’ cloud voices. The text goes to ElevenLabs and uses your account’s credits.' },
+  ],
+};
+const TTS_BROWSER: Field[] = [
+  { key: 'voice_name', label: 'Voice', hint: 'The voices this browser has. Other browsers use their default.', kind: 'voice' },
+];
+const TTS_KOKORO: Field[] = [
+  { key: 'tts_kokoro_url', label: 'Kokoro server', hint: 'Start one with: docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest', kind: 'text', placeholder: 'http://127.0.0.1:8880' },
+  { key: 'tts_kokoro_voice', label: 'Kokoro voice', hint: 'Such as af_heart, af_bella, am_michael or bf_emma.', kind: 'text', placeholder: 'af_heart' },
+];
+const TTS_ELEVEN: Field[] = [
+  { key: 'tts_elevenlabs_voice_id', label: 'ElevenLabs voice ID', hint: 'Shown on the voice’s page in ElevenLabs.', kind: 'text' },
+  { key: 'tts_elevenlabs_model', label: 'ElevenLabs model', kind: 'text', placeholder: 'eleven_multilingual_v2' },
+];
+const TTS_MORE: Field[] = [
+  { key: 'voice_rate', label: 'Speaking speed', kind: 'rate' },
+  { key: 'tts_fallback', label: 'Fall back when a voice fails', hint: 'If ElevenLabs fails or runs out of credits, Kokoro reads instead, then the browser voice. Each fallback is written to the log.', kind: 'bool' },
+  { key: 'tts_read_briefings', label: 'Read briefings aloud in Claude Code', hint: 'Plays a brief you ask for in Claude Code (needs Kokoro or ElevenLabs). Never in Duet or scheduled runs.', kind: 'bool' },
+];
+const TTS_KEYS = ['tts_provider', 'voice_name', 'voice_rate', 'tts_fallback', ...TTS_KOKORO.map((f) => f.key), ...TTS_ELEVEN.map((f) => f.key)];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, DUET, ...DUET_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, DUET, ...DUET_MORE, ...TIME, VOICE, ...VOICE_MORE, TTS, ...TTS_BROWSER, ...TTS_KOKORO, ...TTS_ELEVEN, ...TTS_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 // Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
 const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
@@ -387,7 +411,28 @@ export function SettingsForm() {
             <DuetSetup on={String(view.values.duet) === 'on'} version={view.version} />
           </Section>
 
-          <Section id="voice" title="Voice" aside="Talk with the secretary from the chat button">
+          <Section id="voice" title="Voice" aside="Reading aloud, and talking with the secretary">
+            {rows([TTS])}
+            {String(draft.tts_provider) === 'browser' && rows(TTS_BROWSER)}
+            {String(draft.tts_provider) === 'kokoro' && rows(TTS_KOKORO)}
+            {String(draft.tts_provider) === 'elevenlabs' && (
+              <>
+                <div className={s.row}>
+                  <div className={s.label}><span>ElevenLabs API key</span><small>Typed here once and kept on this computer, outside the vault. Never shown again.</small></div>
+                  <div className={s.control}><VoiceKey /></div>
+                </div>
+                {rows(TTS_ELEVEN)}
+              </>
+            )}
+            {rows(TTS_MORE)}
+            <div className={s.row}>
+              <div className={s.label}><span>Hear it</span><small>A short sample with the saved settings.</small></div>
+              <div className={s.control}>
+                {TTS_KEYS.some((k) => k in changes)
+                  ? <p className={s.sub}>Save to hear a sample with these settings.</p>
+                  : <ReadAloud key={view.version} fresh text="Good morning. Here is how your briefings will sound." label="Play a sample" />}
+              </div>
+            </div>
             {rows([VOICE])}
             {String(draft.voice) === 'on' && rows(VOICE_MORE)}
           </Section>

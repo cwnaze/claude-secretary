@@ -111,6 +111,11 @@ Two things need you today: the Q3 sign-off and slides for Jane by 3.
 4. **Reply in chat** with a 5–10 line summary (priorities, first event, anything
    urgent) and the note path. Offer the obvious next action (e.g. "Want me to
    draft the reply to Jane?") — don't take it.
+5. **Read it aloud** only if `tts_read_briefings` is true (`sec config`) and this
+   run isn't `duet` or `scheduled`: `sec speak --note "<note path>"`. If it fails
+   (exit 1), say why in one line and carry on; the brief is already written. If its
+   output has `fallback_from`, say in one line which voice read it instead and why.
+   The user can also ask for any brief to be read: `sec speak --briefing [YYYY-MM-DD]`.
 
 ## Evening recap: what got done, what's left
 
@@ -156,6 +161,7 @@ Most of today landed; the Acme contract is the one thing that carries over.
    Omit empty sections. If nothing is left over, say so in one line; that's
    the good news.
 4. **Reply in chat** with 3–6 lines: what's left and tomorrow's first thing.
+5. **Read it aloud** as in the morning brief's step 5.
 
 ## Weekly review / preview
 

@@ -56,7 +56,7 @@ export interface HomeData {
   calendar_warnings: string[];
   calendar_as_of: string | null; // when the oldest calendar feed copy shown was downloaded, local "YYYY-MM-DDTHH:MM"
   timelog: Timelog;
-  briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null } | null;
+  briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null; spoken?: string | null } | null;
   duet?: { on: boolean; health?: 'set_up' | 'running' | 'stale'; last_brief?: { job: string; when: string } | null; last_run?: { job: string; when: string } | null };
   triage: {
     title: string; date: string; created: string | null; path: string; summary: string | null;

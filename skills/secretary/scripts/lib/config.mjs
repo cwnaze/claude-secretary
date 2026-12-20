@@ -82,6 +82,14 @@ export function defaultSettings() {
     voice_name: '',
     voice_rate: 1,
     voice_handsfree: false,
+    // Reading aloud (1.2.0): browser speech, a local Kokoro server, or ElevenLabs. See lib/tts.mjs.
+    tts_provider: 'browser',
+    tts_kokoro_url: 'http://127.0.0.1:8880',
+    tts_kokoro_voice: 'af_heart',
+    tts_elevenlabs_voice_id: '',
+    tts_elevenlabs_model: 'eleven_multilingual_v2',
+    tts_read_briefings: false,
+    tts_fallback: true,
     // Student support (off unless the user says they're a student). See references/settings.md.
     study_support: 'off',
     school: '',
@@ -118,7 +126,7 @@ export const MACHINE_ONLY = ['calendar_feeds'];
 // Secrets kept only in the pointer file and never put in the settings object, so
 // `sec config`, briefings and the dashboard can't print them. Read with inboxKeyFor() / plaidCreds().
 // Per-inbox Resend keys are resend_api_key_<inbox> (isSecretKey matches them all).
-export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret'];
+export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret', 'elevenlabs_api_key'];
 export { isSecretKey };
 export const isMachineSecret = (k) => MACHINE_SECRETS.includes(k) || isSecretKey(k);
 // Every key that lives only in the pointer file: the secrets plus plaid_env (which Plaid
@@ -330,6 +338,23 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
   speech recognition and speech; Chrome sends audio to Google, Safari to Apple). Typing works
   either way. **voice_name** (blank: the system voice), **voice_rate** (0.8 to 1.4) and
   **voice_handsfree** (keep listening after each reply) tune it.
+
+## Reading aloud
+Briefings (and, in the dashboard, anything with a Read aloud button) can be read to you.
+- **tts_provider** — **browser** (the dashboard uses your browser's voices; free, nothing leaves
+  the page), **kokoro** (the open-weight Kokoro model on your own computer, through a Kokoro
+  server such as Kokoro-FastAPI at \`tts_kokoro_url\`; free) or **elevenlabs** (ElevenLabs' cloud
+  voices: the text goes to ElevenLabs and uses your account's credits).
+- **tts_kokoro_url** (default \`http://127.0.0.1:8880\`) and **tts_kokoro_voice** (e.g. \`af_heart\`).
+- **tts_elevenlabs_voice_id** and **tts_elevenlabs_model** (default \`eleven_multilingual_v2\`).
+  The API key is never stored in this note: set \`ELEVENLABS_API_KEY\` or run
+  \`sec speak key set\` on each computer (it is kept in \`~/.claude-secretary.json\`).
+- **voice_rate** above is the speaking speed for every provider (ElevenLabs allows 0.7 to 1.2).
+- **tts_fallback** (default true) — if ElevenLabs fails (no key, out of quota, rate limited, down),
+  Kokoro reads instead when its server answers, and otherwise the browser's voice in the dashboard;
+  a failed Kokoro falls back to the browser too. The fallback is written to [[Log]].
+- **tts_read_briefings** — when you ask for a brief in Claude Code, also play it aloud
+  (\`sec speak\`). Never in Duet or scheduled runs.
 
 ## Study (students only)
 Off unless \`study_support: on\`. Then the secretary reads exams and assignments from your

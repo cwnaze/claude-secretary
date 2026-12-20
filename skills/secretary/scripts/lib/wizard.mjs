@@ -20,6 +20,7 @@ import { unsafeValue } from './schedule.mjs';
 import { validateDuetSettings, duetOn } from './duet.mjs';
 import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resend.mjs';
 import { CRED_FIELDS, ENVS as PLAID_ENVS, plaidCreds, redactId, validClientId, validSecret, CATEGORY_ENTRY } from './plaid.mjs';
+import { validateTtsSettings, validElevenKey, KEY_FIELD as ELEVEN_KEY_FIELD } from './tts.mjs';
 import {
   isInboxKey, parseInboxKey, inboxKey, isSecretKey, inboxSecretField, inboxKeyFor, validateInboxes, usesInboxList, inboxes,
   INBOX_NAME, PROVIDERS,
@@ -135,6 +136,7 @@ export function validateSettings(s) {
   errs.push(...validatePlaidSettings(s));
   errs.push(...validateDuetSettings(s));
   errs.push(...validateVoiceSettings(s));
+  errs.push(...validateTtsSettings(s));
   return errs;
 }
 
@@ -440,6 +442,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       if (k !== KEY_FIELD && !list(s.email_inboxes).includes(name)) errs.push(`${k}: there is no inbox "${name}" in email_inboxes`);
     }
     errs.push(...validatePlaidCreds(secrets));
+    if (secrets[ELEVEN_KEY_FIELD] && !validElevenKey(secrets[ELEVEN_KEY_FIELD])) errs.push(`${ELEVEN_KEY_FIELD} does not look like an ElevenLabs API key`);
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
     // Everything else already in the pointer (API keys, Plaid keys, keys written by other commands) is
