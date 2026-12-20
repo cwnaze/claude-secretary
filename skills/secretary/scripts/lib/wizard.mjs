@@ -1,6 +1,7 @@
 // Setup wizard: interactive in a terminal, or non-interactive with --set flags
 // (used when Claude runs setup inside a chat, where stdin prompts are impossible).
 
+import { validateHostingValues } from './hosting.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -434,6 +435,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       if (k !== KEY_FIELD && !list(s.email_inboxes).includes(name)) errs.push(`${k}: there is no inbox "${name}" in email_inboxes`);
     }
     errs.push(...validatePlaidCreds(secrets));
+    errs.push(...validateHostingValues(secrets));
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
     // Everything else already in the pointer (API keys, Plaid keys, keys written by other commands) is
