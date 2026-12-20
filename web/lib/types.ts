@@ -60,7 +60,7 @@ export interface HomeData {
   // calendar_backend: connector (#64): the local copy of the connector's events. null otherwise.
   connector?: { label: string; server: string; as_of: string | null; events: number; error: string | null; error_text: string | null; stale: boolean; cache_minutes: number } | null;
   timelog: Timelog;
-  briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null } | null;
+  briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null; spoken?: string | null } | null;
   triage: {
     title: string; date: string; created: string | null; path: string; summary: string | null;
     buckets: { name: string; count: number; items: { from: string; subject: string; summary: string }[] }[];

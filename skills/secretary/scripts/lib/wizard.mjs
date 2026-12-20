@@ -23,6 +23,7 @@ import { validateUnattendedSettings, RETIRED_SETTINGS } from './unattended.mjs';
 import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resend.mjs';
 import { validateDayPlan } from './dayplan.mjs';
 import { CRED_FIELDS, ENVS as PLAID_ENVS, plaidCreds, redactId, validClientId, validSecret, CATEGORY_ENTRY } from './plaid.mjs';
+import { validateTtsSettings, validElevenKey, KEY_FIELD as ELEVEN_KEY_FIELD } from './tts.mjs';
 import {
   isInboxKey, parseInboxKey, inboxKey, isSecretKey, inboxSecretField, inboxKeyFor, validateInboxes, usesInboxList, inboxes,
   INBOX_NAME, PROVIDERS, EMAIL_MODES,
@@ -146,6 +147,7 @@ export function validateSettings(s) {
   errs.push(...validatePlaidSettings(s));
   errs.push(...validateUnattendedSettings(s));
   errs.push(...validateVoiceSettings(s));
+  errs.push(...validateTtsSettings(s));
   errs.push(...validateNewsSettings(s));
   return errs;
 }
@@ -448,6 +450,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       if (k !== KEY_FIELD && !list(s.email_inboxes).includes(name)) errs.push(`${k}: there is no inbox "${name}" in email_inboxes`);
     }
     errs.push(...validatePlaidCreds(secrets));
+    if (secrets[ELEVEN_KEY_FIELD] && !validElevenKey(secrets[ELEVEN_KEY_FIELD])) errs.push(`${ELEVEN_KEY_FIELD} does not look like an ElevenLabs API key`);
     errs.push(...validateHostingValues(secrets));
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 

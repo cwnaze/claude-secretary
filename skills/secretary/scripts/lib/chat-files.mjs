@@ -82,10 +82,11 @@ function writeRefusal(f, pp) {
   return null;
 }
 
-// sec flags whose value is a file sec reads (or a program it runs): --body-file and --attach
-// copy a file into a note, --busy-json reads one, --claude/--sec/--vault name programs and
-// folders. In the chat each must be a plain path to an ordinary file inside the vault.
-export const SEC_PATH_FLAGS = ['body-file', 'attach', 'busy-json', 'claude', 'sec', 'vault'];
+// sec flags whose value is a file sec reads or writes (or a program it runs): --body-file and
+// --attach copy a file into a note, --busy-json reads one, --out writes one (`sec speak`'s MP3),
+// --claude/--sec/--vault name programs and folders. In the chat each must be a plain path to an
+// ordinary file inside the vault.
+export const SEC_PATH_FLAGS = ['body-file', 'attach', 'busy-json', 'out', 'claude', 'sec', 'vault'];
 // Characters the shell expands (variables, ~, globs, braces, substitution): a path with any of
 // them could name another file once the shell has run, so it is refused rather than guessed at.
 const EXPANDS = /[$`~*?[\]{}\\]/;

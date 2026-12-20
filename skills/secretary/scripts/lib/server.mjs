@@ -13,6 +13,8 @@
 // POST /api/chat/message talks to the user's own Claude Code (lib/chat.mjs) and streams the reply
 // back as NDJSON; POST /api/chat/reset ends that conversation. Calendar changes it proposes run
 // only through the same gate as `sec ics` (ask: after the user's yes on the page).
+// POST /api/tts turns text into speech with tts_provider (Kokoro on this computer, or ElevenLabs) and
+// returns the MP3; it writes nothing but a Log.md row when a fallback voice had to read instead.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -26,6 +28,7 @@ import { studyData } from './study.mjs';
 import { plaidSummary } from './plaid.mjs';
 import { createChatManager, chatView, ChatError, LIMITS as CHAT_LIMITS } from './chat.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
+import { synthesize, ttsView, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
 import { LOCAL_ONLY, isAllowedHost, isAllowedOrigin, createAccessVerifier, accessToken, createPasswordAuth, parseCookies, SESSION_COOKIE, LOGIN_HTML } from './hosting.mjs';
 
 export const DEFAULT_PORT = 7410;
@@ -101,8 +104,49 @@ export function resolveStatic(uiDir, urlPath) {
 
 const ACTION_ROUTES = new Map(ACTION_NAMES.map((n) => [`/api/${n}`, n]));
 const CHAT_ROUTES = ['/api/chat/message', '/api/chat/reset'];
-const WRITES = ['/api/settings', '/api/timelog', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const WRITES = ['/api/settings', '/api/timelog', '/api/tts', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
 const POST_ONLY = ['/api/timelog', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+
+// Read aloud: at most this much text per request (the page sends a briefing a few sentences at a
+// time) and this many requests at once, so a stuck page can't run up an ElevenLabs bill.
+export const TTS_LIMITS = { maxBody: 16 * 1024, maxText: 4000, inFlight: 3 };
+
+// The page reads a sentence at a time, so one Log.md row per kind of fallback every few minutes.
+function logOnce(state, cfg, r, key) {
+  const k = `${r.fallback_from}>${r.provider}:${(r.failures || [])[0]?.code}`;
+  if ((state.logged.get(k) || 0) > state.clock()) return;
+  if (logFallback(cfg, r, key)) state.logged.set(k, state.clock() + SKIP_MS);
+}
+
+async function ttsSpeak(req, res, cfg, state) {
+  let body;
+  try { body = await readJson(req, TTS_LIMITS.maxBody); } catch (e) {
+    if (e.status === 413) res.setHeader('Connection', 'close');
+    return json(res, e.status || 400, { error: e.code || 'bad_json', message: e.message });
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: 'bad_request', message: 'Expected a JSON object' });
+  for (const k of Object.keys(body)) if (k !== 'text') return json(res, 400, { error: 'unknown', message: `Unknown field "${k}"` });
+  if (typeof body.text !== 'string' || !body.text.trim()) return json(res, 400, { error: 'missing', message: 'text is required' });
+  if (body.text.length > TTS_LIMITS.maxText) return json(res, 413, { error: 'too_long', message: `At most ${TTS_LIMITS.maxText} characters at a time` });
+  if (state.busy >= TTS_LIMITS.inFlight) return json(res, 429, { error: 'busy', message: 'Already reading aloud. Try again in a moment.' });
+  const key = elevenKey(cfg.pointer).key;
+  const ctrl = new AbortController();
+  res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+  state.busy++;
+  try {
+    const r = await synthesize(cfg, body.text, { signal: ctrl.signal, skip: state.skip, now: state.clock() });
+    if (r.fallback_from) logOnce(state, cfg, r, key);
+    return send(res, 200, r.audio, r.mime, {
+      'X-Secretary-TTS-Provider': r.provider,
+      ...(r.fallback_from ? { 'X-Secretary-TTS-Fallback-From': r.fallback_from, 'X-Secretary-TTS-Reason': encodeURIComponent(scrubElevenKey(r.reason, key).slice(0, 300)) } : {}),
+    });
+  } catch (e) {
+    if (!(e instanceof TtsError)) throw e;
+    // Only the browser's voice is left: the page speaks it, and says why.
+    if (e.code === 'browser' && e.fallback_from) logOnce(state, cfg, { provider: 'browser', fallback_from: e.fallback_from, failures: e.failures }, key);
+    return json(res, e.status, { error: e.code, message: scrubElevenKey(e.message, key), ...(e.fallback_from ? { fallback_from: e.fallback_from, reason: scrubElevenKey(e.reason, key) } : {}) });
+  } finally { state.busy--; }
+}
 
 // The chat reply as it is made: one JSON object per line (session, status, delta, proposal,
 // action, notice, done, error). Errors found before the first line go out as plain JSON.
@@ -169,6 +213,7 @@ async function passwordRoute(req, res, url, hosting, auth) {
 export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined } = {}) {
   const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
   const chats = chat || createChatManager({ getConfig });
+  const tts = { busy: 0, skip: new Map(), logged: new Map(), clock };
   const auth = createAuth(hosting, { fetchImpl, clock });
   const server = http.createServer(async (req, res) => {
     try {
@@ -219,6 +264,12 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           if (e instanceof ChatError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
           throw e;
         }
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tts') {
+        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Reading aloud only works from the dashboard page.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        return await ttsSpeak(req, res, cfg, tts);
       }
       if (req.method === 'POST' && url.pathname === '/api/settings') {
         if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });
@@ -281,6 +332,13 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           const days = url.searchParams.get('days');
           if (days && !/^(7|30|90|365)$/.test(days)) return json(res, 400, { error: 'bad_days', message: 'days must be 7, 30, 90 or 365' });
           return json(res, 200, timeView(cfg, { days: Number(days || 0), now: clock() }));
+        }
+        if (url.pathname === '/api/tts') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          const v = ttsView(cfg);
+          const until = skippedUntil(tts.skip, v.provider, skipSig(cfg), clock());
+          return json(res, 200, { ...v, elevenlabs_key: elevenKeyState(cfg), ...(until ? { skipping: { provider: v.provider, until: new Date(until).toISOString() } } : {}), limits: { max_text: TTS_LIMITS.maxText } });
         }
         if (url.pathname === '/api/settings') {
           let cfg;

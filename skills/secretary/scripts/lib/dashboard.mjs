@@ -13,6 +13,7 @@ import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
 import { planDay, dayPlanningOn } from './dayplan.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
 import { plaidSummary } from './plaid.mjs';
+import { speakable, MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
 
 // First prose paragraph of a note body: skips headings, callouts, lists and embeds.
 export function leadParagraph(body) {
@@ -53,11 +54,14 @@ function datedNotes(cfg, type, prefix, date) {
 }
 const latestDated = (cfg, type, prefix, date) => datedNotes(cfg, type, prefix, date)[0] || null;
 
-function latestBriefing(cfg, date) {
+// The latest briefing on or before `date`. `spoken` is the whole brief as plain words, for Read aloud
+// (lib/tts.mjs speakable()); with full: true, `text` is the note's whole body (for `sec speak`).
+export function latestBriefing(cfg, date, { full = false } = {}) {
   const hit = latestDated(cfg, 'briefing', 'Briefing', date);
   if (!hit) return null;
   const body = noteBody(cfg, hit.n);
-  return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: body ? leadParagraph(body) : null, body: body ? briefingRest(body) : null };
+  const spoken = body ? speakable(body).slice(0, MAX_SPOKEN) : null;
+  return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: body ? leadParagraph(body) : null, body: body ? briefingRest(body) : null, spoken: spoken || null, ...(full ? { text: body || '' } : {}) };
 }
 
 // ---------- inbox triage ----------

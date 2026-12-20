@@ -10,6 +10,7 @@ import { addDays, fromCreated, isoWeek, minutesOf, money, monthName, relativeDay
 import { obsidian } from '@/lib/obsidian';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
+import { ReadAloud } from './ReadAloud';
 import s from './Today.module.css';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -522,6 +523,7 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
       {mine ? (
         <>
           {b.summary && <p className={s.lead}>{b.summary}</p>}
+          {b.spoken && <ReadAloud text={b.spoken} label="Read the briefing aloud" />}
           {first && (
             <div className={s.section}>
               {first.heading && <h3 className={s.h3}>{first.heading}</h3>}

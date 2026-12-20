@@ -235,6 +235,20 @@ Settings page. Set them with `sec hosting set` / `sec hosting password` (or `sec
 | `dashboard_hosts` | (blank) | Extra Host names to accept behind a proxy that rewrites Host. Env `SECRETARY_DASHBOARD_HOSTS` |
 | `dashboard_password_hash` | (blank) | scrypt hash written by `sec hosting password`; never the passphrase. Env `SECRETARY_DASHBOARD_PASSWORD_HASH` |
 
+## Reading aloud
+Briefings, and in the dashboard anything with a Read aloud button, can be read to you. `sec speak` reads from the terminal.
+| Key | Default | Meaning |
+|---|---|---|
+| `tts_provider` | browser | `browser` (the dashboard's own browser voices; free, nothing leaves the page; `sec speak` can't use it), `kokoro` (the open-weight Kokoro model on this computer, through a Kokoro server such as Kokoro-FastAPI; free) or `elevenlabs` (ElevenLabs' cloud API: the text goes to ElevenLabs and uses the account's credits) |
+| `tts_kokoro_url` | http://127.0.0.1:8880 | The Kokoro server (OpenAI-compatible `POST /v1/audio/speech`). Start one with `docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest`. http(s), no user name, password, `?` or `#` |
+| `tts_kokoro_voice` | af_heart | A Kokoro voice (`af_bella`, `am_michael`, `bf_emma`…) or a mix such as `af_bella(2)+af_sky` |
+| `tts_elevenlabs_voice_id` | (blank) | The ElevenLabs voice ID (from the voice's page in ElevenLabs). Needed for `elevenlabs` |
+| `tts_elevenlabs_model` | eleven_multilingual_v2 | The ElevenLabs model ID |
+| `tts_fallback` | true | When ElevenLabs fails (no key, out of quota, rate limited, a bad key, down), Kokoro reads instead if its server answers, then the browser voice in the dashboard; a failing Kokoro falls back to the browser too. Each fallback writes a `tts_fallback` row to Log.md naming who read and why (the dashboard writes one per kind of fallback every few minutes, and skips ElevenLabs for 5 minutes after a quota, rate-limit or key error) |
+| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in scheduled runs |
+
+`voice_rate` is the speaking speed for every provider (ElevenLabs takes 0.7 to 1.2, so it is clamped there). The ElevenLabs API key is a secret: `ELEVENLABS_API_KEY`, or `elevenlabs_api_key` in `~/.claude-secretary.json` set with `sec speak key set` (reads stdin) or the dashboard's Settings. Never in Settings.md; `sec` and the dashboard only say whether it is set.
+
 ## Other
 | Key | Default | Meaning |
 |---|---|---|

@@ -141,7 +141,7 @@ test('chat: claude command line keeps the session to sec and read/draft tools', 
   assert.ok(allowed.includes('mcp__claude_ai_Gmail__search_threads') && allowed.includes('mcp__claude_ai_Gmail__create_draft'));
   assert.ok(!allowed.some((t) => /send|reply|forward|create_event|update_event|delete_event/.test(t)), allowed.join());
   for (const d of ['Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec email send *)',
-    'Bash(sec plaid key *)', 'Bash(sec plaid link *)', 'Bash(sec plaid unlink *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec init *)',
+    'Bash(sec plaid key *)', 'Bash(sec plaid link *)', 'Bash(sec plaid unlink *)', 'Bash(sec email key *)', 'Bash(sec speak key *)', 'Bash(sec log *)', 'Bash(sec init *)',
     'Bash(sec schedule install *)', 'Bash(sec schedule remove *)', 'Bash(sec uninstall *)', 'Bash(sec ui *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec hosting *)', 'Bash(sec cal google *)', 'Bash(sec update *)']) assert.ok(denied.includes(d), d);
   // Reading settings and everyday sec commands are allowed now (#68): sec's own gates still apply.
   for (const ok of ['config', 'followups', 'note', 'time', 'study status', 'plaid sync', 'schedule show']) assert.ok(!denied.some((d) => d === `Bash(sec ${ok} *)` || d === `Bash(sec ${ok.split(' ')[0]} *)`), ok);
@@ -489,6 +489,8 @@ test('chat (#68): the guard checks protected files by real path, any spelling (c
     'sec note new --type note --title x --body-file ~/.claude-secretary.json',
     'sec note new --type note --title x --body-file Notes/*.md',
     'sec ics free --busy-json /etc/hosts',
+    'sec speak hello --out /tmp/x.mp3',
+    'sec speak hello --out Secretary/Settings.md',
     'sec find --type person | xargs sec note show',
   ]) assert.ok(deny('Bash', { command: c }), c);
   assert.match(hook('Bash', { command: 'sec note new --title x --body-file ../.claude-secretary.json' }).permissionDecisionReason, /--body-file/);

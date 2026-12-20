@@ -64,7 +64,7 @@ export const DENIED_SEC = [
   // Keys, linking and unlinking banks, setup, the dashboard server, the scheduler, hosting, updates
   // and the audit log are never touched from a browser page. Reading settings (`sec config`,
   // secrets left out) is fine.
-  'Bash(sec plaid key *)', 'Bash(sec plaid link *)', 'Bash(sec plaid unlink *)', 'Bash(sec email key *)', 'Bash(sec cal google *)',
+  'Bash(sec plaid key *)', 'Bash(sec plaid link *)', 'Bash(sec plaid unlink *)', 'Bash(sec email key *)', 'Bash(sec speak key *)', 'Bash(sec cal google *)',
   'Bash(sec log *)',
   'Bash(sec schedule install *)', 'Bash(sec schedule remove *)', 'Bash(sec init *)', 'Bash(sec ui *)', 'Bash(sec uninstall *)', 'Bash(sec hosting *)',
   'Bash(sec update)', 'Bash(sec update *)',

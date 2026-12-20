@@ -1,0 +1,4 @@
+.wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.wrap :global(.btn) { gap: 6px; }
+.note { font-size: 12px; line-height: 1.4; color: var(--muted); max-width: 60ch; }
+.note[data-error='true'] { color: var(--alert, var(--muted)); }

@@ -18,6 +18,7 @@ import { reflow, ReflowError } from './reflow.mjs';
 import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
 import { scrub as scrubResend } from './resend.mjs';
+import { storeElevenKey, scrubElevenKey, elevenKey, elevenKeyState } from './tts.mjs';
 import {
   plaidCreds, plaidStatus, readStore, writeStore, userId, publicItem, clientFor, syncAll, completeLink,
   storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS, plaidSummary,
@@ -267,6 +268,16 @@ async function emailTest(cfg, body) {
   }
 }
 
+// ---------- reading aloud (the ElevenLabs key; never speaks) ----------
+
+function voiceKey(cfg, body) {
+  fields(body, ['key', 'clear']);
+  if (flag(body, 'clear')) { storeElevenKey(cfg, null); return { key: elevenKeyState(cfg) === 'environment' ? 'environment' : 'missing' }; }
+  const key = text(body, 'key', { required: true, max: 220 });
+  try { storeElevenKey(cfg, key); } catch (e) { throw new ActionError(422, 'invalid', scrubElevenKey(e.message, key)); }
+  return { key: 'set' };
+}
+
 // ---------- scheduled jobs ----------
 
 export function scheduleView(cfg) {
@@ -359,7 +370,7 @@ async function timeReflow(cfg, body, { now }) {
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'schedule', 'time/reflow', 'calendar/connector-sync',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'schedule', 'time/reflow', 'calendar/connector-sync',
 ];
 
 export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
@@ -378,6 +389,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
       case 'bank/unlink': return await bankUnlink(cfg, body);
       case 'email/key': return emailKey(cfg, body);
       case 'email/test': return await emailTest(cfg, body);
+      case 'voice/key': return voiceKey(cfg, body);
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
       // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing
@@ -400,7 +412,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
     // Errors from the lib functions are the user's to fix ("no assessment matches…"). Scrub any
     // key this computer knows before the text leaves.
     const c = plaidCreds(cfg.pointer);
-    const msg = allKeys(cfg.pointer).reduce((t, k) => scrubResend(t, k), scrubPlaid(String(e.message || 'Failed'), [c.clientId, c.secret]));
+    const msg = scrubElevenKey(allKeys(cfg.pointer).reduce((t, k) => scrubResend(t, k), scrubPlaid(String(e.message || 'Failed'), [c.clientId, c.secret])), elevenKey(cfg.pointer).key);
     throw new ActionError(422, e.code === 'NEEDS_UNITS' ? 'needs_units' : 'failed', msg);
   }
 }

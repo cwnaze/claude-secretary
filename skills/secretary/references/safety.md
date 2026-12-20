@@ -75,11 +75,11 @@ scoped to the vault; `Settings.md` and `Log.md`, `.obsidian`, `.git`, `.claude`,
 The guard hook checks those files by real path with case folded, so `SETTINGS.md` or
 a symlink can't reach them on a case-insensitive disk, and in the chat the shell runs
 only `sec` commands (no other program, no redirects), whose file options
-(`--body-file`, `--attach`, `--busy-json`) must name a plain path to a note inside the
+(`--body-file`, `--attach`, `--busy-json`, `--out`) must name a plain path to a note inside the
 vault, never `Settings.md`, `Log.md` or a key file.
 Denied in `sec`: the calendar and study writes (`ics add|update|delete|merge|publish|pull`,
 `time reflow`, `study plan --book`, `study reschedule`, `study engram link`), `email send`, keys
-(`plaid key|link|unlink`, `email key`, `cal google`), `init`, `uninstall`, `ui`, `hosting`,
+(`plaid key|link|unlink`, `email key`, `speak key`, `cal google`), `init`, `uninstall`, `ui`, `hosting`,
 `update`, `schedule install|remove` and `log`. Nobody can answer a permission prompt there, so a calendar
 or study change comes back as a proposal; the dashboard server checks it field by
 field and applies `manage_calendar`: `off` refuses, `ask` shows a confirm card and runs
@@ -92,6 +92,15 @@ turn gets that one write tool and a one-time pass (`lib/chat-confirm.mjs`, in th
 folder the session can't read) that the guard spends on the single matching call.
 Email, invites and messages can never be sent from there. Actions are logged with
 "(via voice)" (`SECRETARY_SOURCE=voice` in that session's environment).
+
+**Reading aloud** (`sec speak`, the dashboard's Read aloud and `POST /api/tts`)
+never sends, invites or messages anyone; it turns text into audio. With
+`tts_provider: elevenlabs` the text goes to ElevenLabs (and uses the account's
+credits), so only read aloud what the user asked to hear. Kokoro runs on the
+user's own computer. The ElevenLabs key is handled like the Resend keys below
+(`ELEVENLABS_API_KEY` or `elevenlabs_api_key` in the pointer file; printed
+redacted at most, scrubbed from errors and Log.md). The dashboard caps it at
+4000 characters a request and 3 requests at once.
 
 On exit 4, show the user the exact email (`--dry-run` prints it) and add
 `--confirmed` only after an explicit yes. Never add `--confirmed` on your own,

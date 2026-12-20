@@ -7,14 +7,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadConfig, permission, ACTIONS, pointerPath, writePointer, readPointer, checkGate, GateError, expandHome } from './lib/config.mjs';
 import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
-import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
+import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, resolveNotePath, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots, mergeableRuns, applyMerges, parseDateProp } from './lib/ics.mjs';
 import { readMain, writeMain, backup, collectEvents, refreshFeeds, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
 import { connectorStatus, storeEvents, storeError, syncOnce } from './lib/connector-cal.mjs';
 import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
-import { parseInlineList } from './lib/yaml.mjs';
+import { parseInlineList, readNoteText } from './lib/yaml.mjs';
 import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
@@ -34,6 +34,9 @@ import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login a
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
+import { synthesize, ttsView, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
+import { playAudio, findPlayer } from './lib/audio.mjs';
+import { latestBriefing } from './lib/dashboard.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
 import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
@@ -131,6 +134,12 @@ Study (only with study_support: on)
                                  Scores: 18/20, 88%, 88 (keeps the note's max). Edits the note in place
   study grades [<course>]         Weighted %, letter, counted vs remaining weight, needed for the next letter
   study whatif <course> [--target A-|85]   Score needed on the remaining work (every letter without --target)
+Reading aloud (tts_provider: browser | kokoro | elevenlabs, in Settings)
+  speak [TEXT] [--text T | --stdin | --note PATH | --briefing [DATE]] [--out FILE] [--no-play] [--provider P]
+                                 Read text, a note or a briefing (default: the latest) aloud with kokoro or elevenlabs.
+                                 Markdown is read as plain words. --out keeps the MP3; --no-play only writes it
+  speak status                   Provider, whether it is ready, and the audio player found
+  speak key set|clear            Store the ElevenLabs API key on this computer (read from stdin), or remove it
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--host 127.0.0.1] [--open]   Serve the web dashboard (actions follow your permissions).
                                  Only 127.0.0.1 unless dashboard_auth is set; see docs/hosting.md
@@ -720,6 +729,7 @@ async function main() {
     case 'email': return emailCommand(cfg, sub, rest, flags);
     case 'study': return studyCommand(cfg, sub, rest, flags);
     case 'plaid': return plaidCommand(cfg, sub, rest, flags);
+    case 'speak': return speakCommand(cfg, sub, rest, flags);
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
     case 'day': {
@@ -733,6 +743,52 @@ async function main() {
 
     default: throw new Error(`Unknown command "${cmd}". Run \`sec help\`.`);
   }
+}
+
+// ---------- reading aloud ----------
+async function speakCommand(cfg, sub, rest, flags) {
+  const str = (v) => (v && v !== true ? String(v) : '');
+  if (sub === 'key') {
+    if (rest[0] === 'clear') { out({ ...storeElevenKey(cfg, null), pointer: cfg.pointerPath }); return; }
+    if (rest[0] !== 'set') throw new Error('Usage: speak key set|clear  (set reads the key from stdin, e.g. `pbpaste | sec speak key set`)');
+    const key = readStdin().trim();
+    if (!validElevenKey(key)) throw new Error('Pipe an ElevenLabs API key into `sec speak key set`. Nothing was saved.');
+    storeElevenKey(cfg, key);
+    out({ key: redactElevenKey(key), field: 'elevenlabs_api_key', stored_in: cfg.pointerPath, note: 'Kept on this computer only (mode 600), never in the vault. ELEVENLABS_API_KEY overrides it.' }); return;
+  }
+  if (sub === 'status') {
+    const p = findPlayer();
+    out({ ...ttsView(cfg), player: p ? path.basename(p[0]) : null }); return;
+  }
+  // What to read: positional words, --text, --stdin, --note or --briefing.
+  let text = ''; let source = 'text';
+  if (sub) text = [sub, ...rest].join(' ');
+  else if (str(flags.text)) text = str(flags.text);
+  else if (flags.stdin) text = readStdin();
+  else if (str(flags.note)) {
+    const f = resolveNotePath(cfg, str(flags.note));
+    text = readNoteText(fs.readFileSync(f, 'utf8')).body; source = path.relative(cfg.vault, f);
+  } else if (flags.briefing !== undefined) {
+    const want = str(flags.briefing);
+    if (want && !/^\d{4}-\d{2}-\d{2}$/.test(want)) throw new Error('--briefing takes a date (YYYY-MM-DD), or nothing for the latest');
+    const b = latestBriefing(cfg, want || todayIn(cfg.settings.timezone), { full: true });
+    if (!b || (want && b.date !== want)) throw new Error(want ? `No briefing for ${want}.` : 'No briefing yet. Ask for one first.');
+    text = b.text; source = b.path;
+  } else throw new Error('Usage: speak [TEXT] [--text T | --stdin | --note PATH | --briefing [DATE]] [--out FILE] [--no-play]');
+  const provider = str(flags.provider);
+  if (provider && !TTS_PROVIDERS.includes(provider)) throw new Error(`--provider must be ${TTS_PROVIDERS.join(', ')}`);
+  const key = elevenKey(cfg.pointer).key;
+  let r;
+  try {
+    r = await synthesize(cfg, text, { ...(provider ? { provider } : {}) });
+  } catch (e) {
+    if (e instanceof TtsError) throw new Error(scrubElevenKey(e.message, key));
+    throw e;
+  }
+  if (r.fallback_from) logFallback(cfg, r, key);
+  const outFile = str(flags.out) ? path.resolve(str(flags.out)) : null;
+  const played = playAudio(r.audio, { out: outFile, play: !flags['no-play'] });
+  out({ provider: r.provider, ...(r.fallback_from ? { fallback_from: r.fallback_from, reason: scrubElevenKey(r.reason, key) } : {}), source, chars: r.chars, parts: r.parts, bytes: r.audio.length, ...played });
 }
 
 // ---------- email ----------

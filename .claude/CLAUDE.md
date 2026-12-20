@@ -77,6 +77,11 @@ skills/secretary/scripts/lib/
                 ($SECRETARY_GDELT_API_URL, loopback only; SECRETARY_NEWS_FAST=1 drops the waits) in test/news.test.mjs
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
+  tts.mjs       reading aloud (1.2.0): providers kokoro (local Kokoro-FastAPI, POST /v1/audio/speech) and elevenlabs
+                (POST /v1/text-to-speech/{voice}, xi-api-key), browser = the page's own speech; speakable() Markdown → words,
+                chunks(), synthesize() with the fallback chain (elevenlabs → kokoro → browser, tts_fallback), ElevenLabs key
+                (env ELEVENLABS_API_KEY > pointer elevenlabs_api_key), logFallback() → Log.md tts_fallback rows
+  audio.mjs     plays an MP3 for `sec speak` (afplay / mpg123 / ffplay / mpv / cvlc, argv only; $SECRETARY_AUDIO_PLAYER in tests)
   chat-files.mjs  dashboard chat only (SECRETARY_CHAT_SESSION): the guard's real-path, case-folded checks on file tools and the shell (protected files, sec-only shell)
   server.mjs    `sec ui`: http server (127.0.0.1 unless hosting auth is on), Host check, GET/HEAD except POST /api/settings and POST /api/timelog (allowed Origin + JSON + size cap), serves ui/ + /api/*
   hosting.mjs   cloud hosting: hostingConfig() (pointer/env: dashboard_auth, dashboard_public_url, access_team/aud, dashboard_hosts, password hash),
@@ -103,7 +108,7 @@ test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; das
   `<vault>/<root>/Settings.md` (default root `Secretary`). `loadConfig()` = `defaultSettings()`
   overlaid with Settings.md frontmatter, then with the pointer's machine-only keys. A Settings.md
   that still holds feeds is read but flagged by `sec check`; `sec init` moves them out.
-  Secrets (`MACHINE_SECRETS`: `resend_api_key`, `plaid_client_id`, `plaid_secret`, plus per-inbox
+  Secrets (`MACHINE_SECRETS`: `resend_api_key`, `plaid_client_id`, `plaid_secret`, `elevenlabs_api_key`, plus per-inbox
   `resend_api_key_<inbox>` matched by `isSecretKey()`; `isMachineSecret()` covers both) also live only
   in the pointer (env `RESEND_API_KEY[_<INBOX>]` / `PLAID_*` override) but are kept out of the settings
   object entirely, so `sec config`/the dashboard can't print them. `isPointerOnly()` adds `plaid_env`;
@@ -253,7 +258,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      only appends one row to that day's `timelog` note. Body `action`, `uid`, `summary`, `start`;
      must name a timed block on today's calendar; the time is the server's clock.
   3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
-     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
+     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
      `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault).
      Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
      e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same
@@ -281,6 +286,11 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      Email drafts: on request the session saves one with a connector create-draft tool or `sec email
      draft`; `draftCall()`/`draftSaved()` turn the tool result into an `action` event ("Draft saved,
      not sent"). `draftPrompt()` adds the lock when `email_mode` is `draft_only`.
+  5. Reading aloud (`POST /api/tts`, `lib/tts.mjs` via server.mjs, 16 KB body, `{text}` only, 4000 characters,
+     3 at once): returns an MP3 from Kokoro or ElevenLabs, 409 `browser` when only the page's own voice is left
+     (the page then speaks it), and writes nothing but a `tts_fallback` Log.md row. `voice/key` (dashboard-actions)
+     stores the ElevenLabs key like `email/key`. Read view `GET /api/tts` (key state only). Tests: `test/tts.test.mjs`
+     (Kokoro and ElevenLabs mocked on 127.0.0.1; never a real key).
   Never add an endpoint that sends email, sends invites or messages anyone, or edits the calendar
   without `checkGate()`. Secrets (Plaid keys, Resend keys) go in through `bank/keys` / `email/key`
   to the pointer file and never come back out: responses say `set` or show the last four characters
