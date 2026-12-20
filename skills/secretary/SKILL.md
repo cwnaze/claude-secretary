@@ -127,7 +127,7 @@ Every job also runs when the user asks in Claude Code
 
 When the user asks to hear something (their brief, the triage, a note, your last
 answer), read it with `sec speak`, the voice set by `tts_provider`:
-- a brief: `sec speak --briefing [YYYY-MM-DD]` (default: the latest);
+- a brief: `sec speak --briefing [YYYY-MM-DD]` (default: the latest; it reads the brief's *Read aloud* version, written for the ear);
 - a note: `sec speak --note "<path>"`;
 - anything you wrote: `sec speak --stdin <<'EOF'` … `EOF` (Markdown is fine; it is read as words).
 
