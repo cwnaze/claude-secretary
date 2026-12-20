@@ -179,8 +179,8 @@ Each is `off` (draft only), `ask` (Claude Code's approval prompt) or `auto`
 
 **Draft-only email.** Set `email_mode: draft_only` to lock email to drafts: nothing can
 send email, whatever `permission_send_email` says. `sec email send` refuses (exit 3), the
-Resend client refuses, the guard denies every send tool in every session (scheduled briefs,
-Claude Duet runs and the dashboard chat included), and drafts keep working (the email tool's
+Resend client refuses, the guard denies every send tool in every session (scheduled briefs
+and the dashboard chat included), and drafts keep working (the email tool's
 drafts, or `sec email draft`). Only you can lift it: in Settings.md, on the dashboard's Settings
 page, or with `sec init --set email_mode=normal` in your own terminal. Claude can't: `sec init` refuses
 to unlock (or switch to another vault) without a terminal, and the guard denies it in every session.

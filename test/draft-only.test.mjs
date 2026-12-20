@@ -14,7 +14,6 @@ import { API_BACKENDS, DraftOnlyError, EMAIL_MODES } from '../skills/secretary/s
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
 import { decide, classify, classifyBash, decideSettings } from '../skills/secretary/scripts/lib/guard.mjs';
 import { claudeArgs } from '../skills/secretary/scripts/lib/schedule.mjs';
-import { sessionTools } from '../skills/secretary/scripts/lib/duet.mjs';
 import { saveSettings, settingsView } from '../skills/secretary/scripts/lib/settings-api.mjs';
 import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
 import { chatArgs, chatTools, voicePrompt, draftCall, draftSaved, createChatManager, DENIED_SEC } from '../skills/secretary/scripts/lib/chat.mjs';
@@ -219,15 +218,15 @@ test('draft-only: sec init settings changes are classified for the guard', () =>
   assert.equal(decideSettings({ ...unlock, unlock: false, loosen: true }, true).permissionDecision, 'ask');
 });
 
-test('draft-only: unattended runs (scheduled briefs, Duet) never get a send tool', () => {
+test('draft-only: unattended runs and the chat never get a send tool', () => {
   const tools = ['Bash(sec *)', 'mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__create_draft', 'mcp__claude_ai_Gmail__send_email', 'mcp__claude_ai_Gmail__send_draft'];
   const allowed = (s) => { const a = claudeArgs('morning', s); const i = a.indexOf('--allowedTools'); return i < 0 ? [] : a.slice(i + 1); };
   const locked = allowed({ ...LOCKED, briefing_allowed_tools: tools });
   assert.ok(locked.includes('mcp__claude_ai_Gmail__create_draft') && locked.includes('mcp__claude_ai_Gmail__search_threads'));
   assert.ok(!locked.some((t) => /send/.test(t)), locked.join(' '));
   assert.ok(allowed({ ...LOCKED, email_mode: 'normal', briefing_allowed_tools: tools }).includes('mcp__claude_ai_Gmail__send_email'), 'normal mode leaves the user\'s list alone');
-  // Duet routines and the chat agent share sessionTools(), which never lists a gated tool.
-  const st = sessionTools({ ...LOCKED, ...GMAIL, briefing_allowed_tools: tools }).tools;
+  // The chat agent's allow list never holds a gated tool.
+  const st = chatTools({ ...LOCKED, ...GMAIL, briefing_allowed_tools: tools }).allowed;
   assert.ok(st.includes('mcp__claude_ai_Gmail__create_draft'));
   assert.ok(!st.some((t) => t.startsWith('mcp__') && classify(t, {}) !== null), st.join(' '));
 });

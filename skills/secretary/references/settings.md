@@ -140,7 +140,7 @@ Values: `off`, `ask`, `auto`. Anything else is treated as `off`.
 With `draft_only`, `permission()` reports `send_email` as `off` everywhere, so every send path
 refuses: `sec email send` (exit 3, even with `--confirmed` or `--dry-run`, before any request), the
 Resend client itself, the guard hook on MCP send tools and on `sec email send` in Bash (in every
-session: interactive, scheduled, Duet), unattended runs (`sec schedule` drops send tools from
+session: interactive and scheduled), unattended runs (`sec schedule` drops send tools from
 `--allowedTools`) and the dashboard chat. Drafts still work: the email tool's create-draft tool,
 or `sec email draft` (a `draft` note). Any value other than `normal` counts as `draft_only`, so a
 typo locks rather than unlocks; `validateSettings()` rejects it. Only the user lifts it: in

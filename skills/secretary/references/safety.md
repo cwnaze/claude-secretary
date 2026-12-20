@@ -116,7 +116,7 @@ Sync never deletes a note: a transaction the bank drops gets `status: removed`.
 `email_mode: draft_only` is a lock, not a permission level: email can only be drafted, whatever
 `permission_send_email` says. `permission()` reports `send_email` as `off`, so `sec email send`
 exits 3 before any request, the Resend client refuses to send, and the guard hook denies every
-MCP send tool and `sec email send` in Bash in every session (interactive, scheduled, Duet, the
+MCP send tool and `sec email send` in Bash in every session (interactive, scheduled, the
 dashboard chat). Drafts (the email tool's create-draft tool, `sec email draft`) still work. Any
 value but `normal` counts as locked. Only the user lifts it: in Settings.md, on the dashboard's
 Settings page, or with `sec init` in their own terminal. Skills and unattended runs pre-allow
