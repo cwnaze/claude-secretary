@@ -90,7 +90,20 @@ for (const [summary, s, e, off] of [['CS 3101 Midterm', '10:00', '11:15', 6], ['
   sec(['ics', 'add', '--summary', summary, '--start', at(s, off), '--end', at(e, off), '--confirmed', '--no-merge']);
 }
 
-// ---- time log: the morning blocks already done ----
+// ---- time log: two weeks of blocks, so Time has kinds to compare, then this morning's ----
+const history = [
+  // [title, planned min, actual min, days ago, start]
+  ['Problem set 3', 90, 125, 13, '14:30'], ['Problem set 4', 90, 118, 6, '14:30'], ['Problem set 5', 90, 131, 2, '15:00'],
+  ['Deep work: pricing page', 120, 104, 12, '08:30'], ['Deep work: Q1 roadmap', 120, 112, 5, '08:30'], ['Deep work: hiring plan', 120, 98, 1, '08:30'],
+  ['Standup', 15, 22, 9, '10:30'], ['Standup', 15, 19, 8, '10:30'], ['Standup', 15, 24, 7, '10:30'],
+  ['Inbox zero', 30, 45, 11, '17:00'], ['Inbox zero', 30, 38, 4, '17:00'], ['Inbox zero', 30, 52, 3, '17:00'],
+  ['Reading: CS 3101', 60, 55, 10, '20:00'], ['Reading: CS 3101', 60, 49, 6, '20:00'], ['Reading: CS 3101', 60, 63, 2, '20:00'],
+];
+const addMin = (hhmm, min) => { const [h, m] = hhmm.split(':').map(Number); const t = h * 60 + m + min; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+for (const [title, planned, actual, ago, start] of history) {
+  sec(['time', 'start', title, '--planned', String(planned), '--at', at(start, -ago)]);
+  sec(['time', 'finish', title, '--at', at(addMin(start, actual), -ago)]);
+}
 sec(['time', 'start', 'Deep work: launch plan', '--at', at('08:34')]);
 sec(['time', 'finish', 'Deep work: launch plan', '--at', at('10:22')]);
 
@@ -194,6 +207,9 @@ sec(['note', 'new', '--type', 'briefing', '--title', `Briefing ${T}`, '--field',
 // ---- study: course and an upcoming exam with a plan ----
 try { sec(['study', 'courses', 'sync']); } catch { /* fine without */ }
 try { sec(['study', 'scan']); } catch { /* fine without */ }
+try { sec(['study', 'plan', 'CS 3101 Midterm', '--units', 'Recursion, Linked lists, Trees, Big-O', '--book', '--confirmed']); } catch { /* fine without */ }
+try { sec(['study', 'grade', 'CS 3101', 'Quiz 1', '18/20', '--weight', '10']); } catch { /* fine without */ }
+try { sec(['study', 'grade', 'CS 3101', 'Homework 1', '47/50', '--weight', '15']); } catch { /* fine without */ }
 
 // ---- serve ----
 const server = spawn(process.execPath, [SEC, 'ui', '--port', String(PORT)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -232,9 +248,26 @@ const shots = [
   ['today', '/'], ['expenses', '/expenses'], ['inbox', '/inbox'], ['contacts', '/contacts'],
   ['study', '/study'], ['time', '/time'], ['settings', '/settings'],
 ];
+// Per page: show the part the README talks about.
+const prepare = {
+  // The spending donut, budget rings and savings goals, below the bank sync panel.
+  expenses: async (p) => {
+    await p.evaluate(() => {
+      const el = document.querySelector('section[aria-label="Budget"]');
+      if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 24);
+    });
+    await p.waitForTimeout(500);
+  },
+  // Open one person so the detail side isn't empty.
+  contacts: async (p) => {
+    const link = p.getByRole('link', { name: /Priya Shah/ }).first();
+    if (await link.count()) { await link.click(); await p.waitForTimeout(600); }
+  },
+};
 for (const [name, path] of shots.filter(([n]) => !ONLY.length || ONLY.includes(n))) {
   await page.goto(base + path, { waitUntil: 'networkidle' });
   await page.waitForTimeout(800);
+  await prepare[name]?.(page);
   await page.screenshot({ path: join(OUT, `${name}.png`) });
   console.log(join(OUT, `${name}.png`));
 }
