@@ -48,6 +48,7 @@ export interface HomeData {
   name: string;
   work_start: string; // "HH:MM"
   work_end: string;
+  break_words?: string[]; // dial_break_words: titles with these words are meals or breaks (#69)
   vault: string;
   root: string;
   settings_found: boolean;
@@ -55,9 +56,11 @@ export interface HomeData {
   events: CalEvent[];
   calendar_warnings: string[];
   calendar_as_of: string | null; // when the oldest calendar feed copy shown was downloaded, local "YYYY-MM-DDTHH:MM"
+  google_calendar?: { synced_at: string | null; reauth: boolean }; // only with the Google Calendar API on (#78); synced_at is local
+  // calendar_backend: connector (#64): the local copy of the connector's events. null otherwise.
+  connector?: { label: string; server: string; as_of: string | null; events: number; error: string | null; error_text: string | null; stale: boolean; cache_minutes: number } | null;
   timelog: Timelog;
   briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null; spoken?: string | null } | null;
-  duet?: { on: boolean; health?: 'set_up' | 'running' | 'stale'; last_brief?: { job: string; when: string } | null; last_run?: { job: string; when: string } | null };
   triage: {
     title: string; date: string; created: string | null; path: string; summary: string | null;
     buckets: { name: string; count: number; items: { from: string; subject: string; summary: string }[] }[];
@@ -78,7 +81,12 @@ export interface HomeData {
     reimbursable_outstanding: number;
   };
   permissions: Record<'send_email' | 'send_invites' | 'contact_people' | 'manage_calendar', Level>;
+  day_plan?: DayPlan; // only with day_planning: on
 }
+
+// The minute-by-minute day (#70): planDay() in lib/dayplan.mjs. Times are local "YYYY-MM-DDTHH:MM".
+export interface DayPlanItem { kind: 'event' | 'routine' | 'travel' | 'free' | 'sleep'; title: string; start: string; end: string; minutes: number; uid?: string; location?: string }
+export interface DayPlan { enabled: boolean; date?: string; wake?: string; bed?: string; items: DayPlanItem[]; conflicts: { item: string; reason: string }[]; free_min?: number; error?: string; incomplete?: boolean; note?: string }
 
 export type HomeState = import('./useApi').ApiState<HomeData>;
 
@@ -110,6 +118,14 @@ export interface Invoice {
   path: string; title: string; direction: 'payable' | 'receivable'; counterparty?: string; number?: string;
   amount: number | null; currency: string; issued: string | null; due: string | null; status: string; overdue: boolean; days: number | null;
 }
+// A savings goal (#71): goalView() in lib/goals.mjs.
+export interface GoalPayment { label: string; due: string | null; amount: number | null }
+export interface Goal {
+  name: string; target: number | null; saved: number; remaining: number | null; priority: number | null;
+  status: 'active' | 'planned' | 'paused' | 'done'; due: string | null; start: string | null; note?: string;
+  payments?: GoalPayment[]; next_payment: GoalPayment | null; monthly_needed: number | null; pace: number | null;
+  state: 'on_track' | 'behind' | 'past_due' | 'reached' | 'no_target';
+}
 export interface ExpensesData {
   today: string; month: string; current_month: string; months: string[]; currency: string; vault: string; root: string;
   total: number; totals_by_currency: Record<string, number>;
@@ -120,6 +136,7 @@ export interface ExpensesData {
   unreadable: string[];
   reimbursements: { items: Expense[]; totals_by_currency: Record<string, number> };
   invoices: Invoice[];
+  goals: Goal[]; goals_total_saved: number; goal_warnings: string[];
   bank_sync: BankSync | null;
 }
 

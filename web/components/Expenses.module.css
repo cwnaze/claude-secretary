@@ -52,7 +52,7 @@ p.sub { margin-top: 8px; }
 .right[data-stale] { opacity: 0.55; transition: opacity 160ms var(--ease); }
 
 /* The month in a sentence: one figure in the grotesque, its words in the serif, then prose. */
-.summary[data-stale] { opacity: 0.55; }
+.summary[data-stale], .part[data-stale] { opacity: 0.55; }
 .fig { font: 900 clamp(40px, 3.6vw, 56px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); overflow-wrap: anywhere; }
 .fig em { font: 400 italic 0.46em/1 var(--serif); letter-spacing: 0; color: var(--body); white-space: nowrap; }
 .prose { margin-top: 16px; display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 14px; max-width: 60ch; }
@@ -70,6 +70,7 @@ p.sub { margin-top: 8px; }
 .fill { height: 100%; border-radius: 3px; background: var(--headline); }
 .meter[data-tone='due'] .fill { background: var(--accent); }
 .meter[data-tone='alert'] .fill { background: var(--alert); }
+.meter[data-tone='ok'] .fill { background: var(--ok); }
 .meterStatus { display: block; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
 .meter[data-tone='due'] .meterStatus { color: var(--accent); font-weight: 600; }
 .meter[data-tone='alert'] .meterStatus { color: var(--alert); font-weight: 600; }

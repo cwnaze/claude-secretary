@@ -209,20 +209,37 @@ export function logAction(cfg, { action, target = '', summary = '', status = 'do
   return f;
 }
 
-export function ensureLayout(cfg) {
-  fs.mkdirSync(cfg.rootDir, { recursive: true });
+// Creates the secretary folder, the folders for each note type and the Budget note, when missing.
+// Returns what it created (vault-relative), or with dryRun what it would create, writing nothing.
+export function ensureLayout(cfg, { dryRun = false } = {}) {
+  const made = [];
+  const rel = (p) => path.relative(cfg.vault, p).split(path.sep).join('/') || '.';
+  const mkdir = (dir) => {
+    if (fs.existsSync(dir)) return;
+    made.push(`${rel(dir)}/`);
+    if (!dryRun) fs.mkdirSync(dir, { recursive: true });
+  };
+  mkdir(cfg.rootDir);
   if (cfg.settings.organize_by !== 'tags') {
     const over = folderOverrides(cfg); // mapped types use the user's folder; don't make an empty twin
     // Study folders only for students: with study_support off nothing study-related appears.
     const types = TYPES.filter((t) => !over[t] && (studyOn(cfg.settings) || !STUDY_TYPES.includes(t)));
-    for (const sub of new Set(types.map((t) => TYPE_FOLDERS[t]))) fs.mkdirSync(path.join(cfg.rootDir, sub), { recursive: true });
+    for (const sub of new Set(types.map((t) => TYPE_FOLDERS[t]))) mkdir(path.join(cfg.rootDir, sub));
   }
-  const budget = findNotes(cfg, { type: 'budget' });
+  const budget = fs.existsSync(cfg.rootDir) ? findNotes(cfg, { type: 'budget' }) : [];
   if (budget.length === 0) {
-    createNote(cfg, {
-      type: 'budget', title: 'Budget',
-      fields: { currency: cfg.settings.currency || 'USD' },
-      body: '# Monthly budget\n\nAdd one property per category, e.g. `limit_food: 300`.\nClaude compares each month\'s expenses against these limits.\n',
-    });
+    if (dryRun) made.push('Budget note');
+    else {
+      const file = createNote(cfg, {
+        type: 'budget', title: 'Budget',
+        fields: { currency: cfg.settings.currency || 'USD' },
+        body: '# Monthly budget\n\nAdd one property per category, e.g. `limit_food: 300`.\nClaude compares each month\'s expenses against these limits.\n\n'
+          + 'Savings goals go in a `goals:` property (or ask Claude: "save $1,000 for an emergency fund by June"):\n\n'
+          + '```yaml\ngoals:\n  - name: Emergency fund\n    target: 1000\n    saved: 0\n    due: 2027-06-30\n    priority: 1\n'
+          + '  - name: Summer trip\n    target: 900\n    payments: ["Deposit 2027-03-01 300", "Balance 2027-05-15 600"]\n```\n',
+      });
+      made.push(rel(file));
+    }
   }
+  return made;
 }

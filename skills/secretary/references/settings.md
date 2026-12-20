@@ -40,11 +40,16 @@ backends", "Several inboxes" and "Bank sync" below.
 | Key | Default | Meaning |
 |---|---|---|
 | `calendar_backend` | remote-ics | `remote-ics` or `connector` |
+| `calendar_connector` | claude_ai_Google_Calendar | The MCP server name of the calendar connector (`mcp__<name>__list_events`), used with `calendar_backend: connector` |
+| `connector_cache_minutes` | 15 | With `calendar_backend: connector`, the dashboard reads the connector's events again (a short `claude -p` on your plan) when its copy is older than this. `0`: only on Refresh or `sec ics connector sync` |
 | `calendar_file` | `<root>/calendar.ics` | Local master ICS (remote-ics) |
 | `calendar_public_url` | — | URL clients subscribe to; used by `sec ics pull` |
 | `calendar_bucket` / `calendar_key` | — | Filled into `{bucket}` / `{key}` |
 | `calendar_publish_command` | wrangler R2 put | Upload command; `{file}`, `{bucket}`, `{key}` placeholders |
 | `calendar_feeds` | [] | Extra read-only ICS URLs counted as busy (any OS; includes iCloud public calendar `webcal://` links). Stored in the pointer file on this computer, not in Settings.md |
+| `google_calendar` | off | Pointer file only, set with `sec cal google on\|off`. `api` reads Google Calendar through its API with incremental sync (live, unlike the secret iCal link) in `ics list/free`, briefings and the dashboard. Writes still go through the connector |
+| `google_calendar_ids` | [primary] | Pointer file only (`sec cal google calendars a,b`). Which Google calendars the API reads |
+| `google_client_id` | — | Pointer file only (`sec cal google setup --client-id`). Your own OAuth client, type Desktop app. Its secret and the refresh token are in the OS secret store, never here |
 | `calendar_apple` | off | `macos` = also read Apple Calendar (Calendar.app) directly via EventKit. macOS only; other systems skip it with a warning, so a synced Settings.md is safe on a PC |
 | `calendar_apple_names` | [] | Calendar titles to read with `calendar_apple` (case-insensitive); empty = all |
 | `all_day_is_busy` | false | Whether all-day events block scheduling |
@@ -73,6 +78,7 @@ Values substituted into `{bucket}`/`{key}`/`{file}` may not contain `"`, `` ` ``
   sends (gated by `permission_send_email` exactly like `sec ics` writes: exit 3 when off,
   4 without `--confirmed` when ask); `sec email list` / `sec email read <id>` read mail
   Resend received (`GET /emails/receiving`). Each send is logged in `Log.md`.
+  `sec email draft` saves a draft note for any inbox (Resend has no drafts folder) and never sends.
 - **none** — no email; triage only what the user pastes.
 
 | Key | Default | Where | Meaning |
@@ -106,7 +112,7 @@ inbox_work_addresses: [you@your-domain.com]
 |---|---|
 | `inbox_<name>_provider` | `connector` (an email MCP tool) or `resend` |
 | `inbox_<name>_addresses` | The inbox's own addresses. They count as the user's own (like `my_emails`), and for an API inbox `sec email list` keeps only mail sent to them (blank = everything its key can see) |
-| `inbox_<name>_server` | Connector only, optional: the MCP server name (`claude_ai_Gmail` for `mcp__claude_ai_Gmail__*`) |
+| `inbox_<name>_server` | Connector only, optional: the MCP server name (`claude_ai_Gmail` for `mcp__claude_ai_Gmail__*`). Left out, scheduled runs and the chat get `claude_ai_Gmail`'s read/draft tools |
 | `inbox_<name>_from` | Resend only, required: the sender for this inbox |
 | `resend_api_key_<name>` | Pointer file only: this inbox's own Resend key. `$RESEND_API_KEY_<NAME>` overrides it; without either the shared `RESEND_API_KEY` / `resend_api_key` is used. Set with `pbpaste \| sec email key set --inbox <name>` |
 
@@ -131,40 +137,54 @@ Setting `email_inboxes` doesn't delete those keys; they are just ignored.
 
 Values: `off`, `ask`, `auto`. Anything else is treated as `off`.
 
+## Draft-only email
+| Key | Default | Meaning |
+|---|---|---|
+| `email_mode` | normal | `normal`: sending follows `permission_send_email`. `draft_only`: email is locked to drafts and nothing can send, whatever `permission_send_email` says |
+
+With `draft_only`, `permission()` reports `send_email` as `off` everywhere, so every send path
+refuses: `sec email send` (exit 3, even with `--confirmed` or `--dry-run`, before any request), the
+Resend client itself, the guard hook on MCP send tools and on `sec email send` in Bash (in every
+session: interactive and scheduled), unattended runs (`sec schedule` drops send tools from
+`--allowedTools`) and the dashboard chat. Drafts still work: the email tool's create-draft tool,
+or `sec email draft` (a `draft` note). Any value other than `normal` counts as `draft_only`, so a
+typo locks rather than unlocks; `validateSettings()` rejects it. Only the user lifts it: in
+Settings.md, on the dashboard's Settings page, or with `sec init` in their own terminal. While it is
+on, `sec init` without a terminal refuses (exit 3) to set `email_mode` to anything else or to switch
+`--vault` / `--root`, and the guard denies those `sec init` calls in Bash (`change_settings` in
+`lib/guard.mjs`). A `sec init` that sets a `permission_*` to `ask` or `auto` always asks first.
+`sec note` refuses Settings.md, and the dashboard chat can't run `sec init` or `sec config`.
+
 ## Automatic briefings
 | Key | Default | Meaning |
 |---|---|---|
 | `briefing_morning` | 07:30 | Time of the morning brief (what to do today); blank = off |
 | `briefing_evening` | 18:00 | Time of the evening recap (done today, left over, tomorrow); blank = off |
 | `briefing_days` | mon–fri | Days both run |
-| `briefing_allowed_tools` | [`Bash(sec *)`] | Tools a scheduled run may use (`--allowedTools`); add connector read tools to include mail/calendar |
+| `briefing_allowed_tools` | [`Bash(sec *)`] | Tools a scheduled brief or triage run may use (`--allowedTools`). Left at the default, the configured connectors' read and draft tools are added (Gmail, Google Calendar); set your own list to replace them |
+| `triage_every_hours` | 3 | Scheduled inbox triage every N hours from `work_start` to `work_end` on `work_days`, skipping slots within an hour of a brief. `0`: triage only with the morning and evening briefs (0–12) |
 
-These times drive the Claude Duet routines (below). With the **legacy local scheduler**, nothing
-runs until `sec schedule install` (re-run it after changes; `sec schedule remove` stops them).
-macOS uses launchd agents, Linux crontab. `briefing_allowed_tools` entries may not contain quotes,
-`$`, `%`, `\` or other shell characters; with Duet they are the tools the session should be
-allowed to use without asking.
-
-## Claude Duet (always-on)
-| Key | Default | Meaning |
-|---|---|---|
-| `duet` | off | `on` if you use Claude Duet to run secretary jobs on a schedule. `sec duet setup` then prints the Remote Control session to start, Duet's standing rule and the routines to paste into Duet; `sec duet test` prints the one-off connection check. Also on the dashboard (Settings → Claude Duet) |
-| `duet_session_name` | Secretary | Name of the Claude Code Remote Control session Duet messages (`claude remote-control --name "<name>"`). Letters, numbers, spaces and `. _ -`, up to 60 characters |
-| `duet_triage_every_hours` | 3 | Inbox triage every N hours from `work_start` to `work_end` on `work_days`, skipping slots within an hour of a brief on days that have that brief. `0`: triage only with the morning and evening briefs (0–12) |
-
-Routines are generated only for what is on: the morning brief at `briefing_morning` and the
-evening wrap at `briefing_evening` on `briefing_days` (both include inbox triage when there is an
-inbox), triage every `duet_triage_every_hours`, bank sync every 4 hours from `work_start` to
-`hard_stop` while a bank is linked through Plaid, and the study scan at `study_scan_time` when
-`study_support` is on. Re-run `sec duet setup` after changing any of these and update the routines
-in Duet. Without Duet, none of these run on their own; each still works when asked in Claude Code.
+Nothing runs on its own until `sec schedule install` (re-run it after changes; `sec schedule remove`
+stops them). macOS uses launchd agents, Linux crontab. It installs the morning brief and the
+evening recap (both with inbox triage when there is an inbox), inbox triage every
+`triage_every_hours`, a bank sync every 4 hours from `work_start` to `hard_stop` while a bank is
+linked through Plaid, and the study scan at `study_scan_time` when `study_support` is on. Each still
+works when asked in Claude Code. `briefing_allowed_tools` entries may not contain quotes, `$`, `%`,
+`\` or other shell characters. The old Claude Duet settings (`duet`, `duet_session_name`,
+`duet_triage_every_hours`) are ignored if an older Settings.md still has them.
 
 ## Time tracking
 | Key | Default | Meaning |
 |---|---|---|
+| `day_planning` | off | `on` lays out the whole day from wake to bed to the minute (`sec day plan`, the morning brief, Today): calendar events, travel, routines and free time, and makes `sec ics free` and study planning leave routines and sleep alone. `off` changes nothing anywhere |
+| `day_wake` / `day_bed` | 07:00 / 23:00 | Wake-up and bedtime on working days (`work_days`) |
+| `day_wake_weekend` / `day_bed_weekend` | 08:30 / 23:30 | The same on the other days |
+| `day_routines` | Get going 20 after wake, Shower 15 after wake, Breakfast 20 06:30-10:00, Lunch 30-45 11:30-13:30, Dinner 45 17:30-19:30, Wind down 30 before bed | One routine per item: `<name> <minutes>[-<max minutes>] [after wake \| before bed \| HH:MM-HH:MM]`. After wake ones run back to back from wake-up in order, before bed ones end at bedtime, windowed ones take the earliest free time in the window, the rest anywhere between wake and bed. Lengths grow from the time log up to the max. A routine that can't fit is reported as a conflict, never squeezed |
+| `day_travel_min` | 15 | 0–240. Kept free before and after events that have a location |
 | `time_tracking` | true | Log start/finish times of calendar blocks (dashboard Start/Finish buttons, `sec time start` / `finish`) to a Time log note per day. `false` hides the buttons, refuses new records and leaves estimates at the planned length |
 | `time_group_by` | summary | Which blocks count as the same kind of task for estimates. `summary`: the title without numbers, dates and punctuation ("Homework 4" = "Homework 5"). `prefix`: the part before the first `:`, ` - `, `\|` or `(` ("Lecture 12: Entropy" → "lecture"). `code`: the first course-style code (`PHY2048`, `EEL 3701`). `tag`: the first `#tag` or leading `[tag]`. Titles a mode can't read fall back to `summary` |
 | `time_min_samples` | 3 | 1–20. Finished blocks of a kind needed before `sec time estimate` / `ics free --for` change a length; with fewer, the plan (or `default_meeting_min`) is used |
+| `time_pull_next` | keep_end | After an early Finish, "Start the next task now" moves the next work block to start now. `keep_end`: it keeps its end time. `keep_length`: it keeps its length, and secretary-made blocks right after it (back to back) move up by the same amount |
 
 Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 
@@ -173,10 +193,47 @@ Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 |---|---|---|
 | `ui_theme` | bronze | The `sec ui` dashboard's palette: `bronze`, `midnight`, `aubergine` or `deepsea`. Also set from the palette dots in the dashboard's top bar or its Settings page |
 | `ui_mode` | system | `system` follows the computer's light/dark setting; `dark` or `light` forces one |
+| `dial_break_words` | [breakfast, brunch, lunch, dinner, supper, break, meal, snack] | Whole words (or phrases) in a block's title that mark it as a meal or break, in any language. Those blocks sit on the day dial's outer ring and read quietly in the agenda, so the work blocks read as one band. `[]`: none |
 | `voice` | off | `on` lets you talk to the secretary from the dashboard chat (browser speech recognition and speech; Chrome sends audio to Google, Safari to Apple). Typing works either way |
 | `voice_name` | (blank) | Browser voice name for spoken replies; blank = the system voice. Up to 100 characters |
 | `voice_rate` | 1 | Speaking speed, 0.8 to 1.4 |
 | `voice_handsfree` | false | Keep listening after each reply (continuous conversation) |
+| `chat_max_turns` | 25 | Steps the dashboard chat may take for one message before it stops (5–60) |
+
+## News recap
+A *Last 24 hours* section in the morning brief (and `sec news`): stories from the
+[GDELT Project](https://www.gdeltproject.org/) DOC 2.0 API (free, no key; cite GDELT with a
+link), grouped by event, with each outlet tagged left / center / right from
+[AllSides Media Bias Ratings™](https://www.allsides.com/media-bias/ratings) so stories covered
+across the spectrum come first and one-sided coverage is labelled.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `news` | on | `off` leaves news out of briefs; `sec news` then returns nothing |
+| `news_topics` | [us, world] | Preset topics, in order: `us` (US news), `world` (breaking world news), `politics`, `ai`, `tech`, `security`, `trade`, `business`, `science`, `health`, `climate` (`sec news topics` lists them) |
+| `news_custom_topics` | [] | Your own topics, each searched as one phrase, e.g. `global supply chain`: 3–60 letters, digits, spaces or `. & ' + -` |
+| `news_stories_per_topic` | 4 | 1–10 stories per topic |
+
+At most 8 topics in all: GDELT asks for one request every 5 seconds, so each topic is one
+request, spaced 5 s apart, retried on errors and rate limits, within 90 seconds per run
+(`sec news --timeout`). Results are cached for 60 minutes in `~/.cache/claude-secretary/news`;
+when GDELT is slow or down the last good result (up to 36 hours old) is used and marked, or
+the topic says news is unavailable. Queries are English-language sources only. GDELT returns
+headlines, not article text, and headlines are treated as untrusted. The ratings file
+(`scripts/lib/news-ratings.json`) is AllSides' work under CC BY-NC 4.0, not MIT: fine for
+this free tool with attribution; commercial use needs AllSides' written consent.
+
+## Cloud hosting (this computer only)
+Kept in `~/.claude-secretary.json` (or the env var shown), never in Settings.md or the dashboard's
+Settings page. Set them with `sec hosting set` / `sec hosting password` (or `sec init --set`).
+| Key | Default | Meaning |
+|---|---|---|
+| `dashboard_auth` | off | `off`: localhost only. `cloudflare-access`: every request needs a valid Cloudflare Access token. `password`: a passphrase login. Env `SECRETARY_DASHBOARD_AUTH` |
+| `dashboard_public_url` | (blank) | The https address the dashboard is reached at, e.g. `https://secretary.example.com`. Needs `dashboard_auth`. Env `SECRETARY_PUBLIC_URL` |
+| `access_team` | (blank) | Cloudflare One team name (the part before `.cloudflareaccess.com`). Env `SECRETARY_ACCESS_TEAM` |
+| `access_aud` | (blank) | The Access application's AUD tag (comma-separated for several). Env `SECRETARY_ACCESS_AUD` |
+| `dashboard_hosts` | (blank) | Extra Host names to accept behind a proxy that rewrites Host. Env `SECRETARY_DASHBOARD_HOSTS` |
+| `dashboard_password_hash` | (blank) | scrypt hash written by `sec hosting password`; never the passphrase. Env `SECRETARY_DASHBOARD_PASSWORD_HASH` |
 
 ## Reading aloud
 Briefings, and in the dashboard anything with a Read aloud button, can be read to you. `sec speak` reads from the terminal.
@@ -188,7 +245,7 @@ Briefings, and in the dashboard anything with a Read aloud button, can be read t
 | `tts_elevenlabs_voice_id` | (blank) | The ElevenLabs voice ID (from the voice's page in ElevenLabs). Needed for `elevenlabs` |
 | `tts_elevenlabs_model` | eleven_multilingual_v2 | The ElevenLabs model ID |
 | `tts_fallback` | true | When ElevenLabs fails (no key, out of quota, rate limited, a bad key, down), Kokoro reads instead if its server answers, then the browser voice in the dashboard; a failing Kokoro falls back to the browser too. Each fallback writes a `tts_fallback` row to Log.md naming who read and why (the dashboard writes one per kind of fallback every few minutes, and skips ElevenLabs for 5 minutes after a quota, rate-limit or key error) |
-| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in Duet or scheduled runs |
+| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in scheduled runs |
 
 `voice_rate` is the speaking speed for every provider (ElevenLabs takes 0.7 to 1.2, so it is clamped there). The ElevenLabs API key is a secret: `ELEVENLABS_API_KEY`, or `elevenlabs_api_key` in `~/.claude-secretary.json` set with `sec speak key set` (reads stdin) or the dashboard's Settings. Never in Settings.md; `sec` and the dashboard only say whether it is set.
 
@@ -242,7 +299,7 @@ In Settings.md:
 | `study_days` | [] | Days study may be booked; blank = work_days |
 | `study_debrief` | true | Book a 30-minute debrief the day before each exam |
 | `study_office_hours` | avoid | Office hours in course notes (`office_hours`) when booking study blocks: `avoid` keeps them free unless no study window that day has room (the session then shows `over_office_hours`), `busy` never books over them, `off` ignores them |
-| `study_scan_time` | 06:30 | HH:MM each day the study scan runs (a Claude Duet routine, or the legacy `sec schedule install`); blank or `off` disables it. Only while `study_support` is on |
+| `study_scan_time` | 06:30 | HH:MM each day the study scan runs (installed by `sec schedule install`); blank or `off` disables it. Only while `study_support` is on |
 | `exam_patterns` | exam, midterm, final, quiz, test | Whole words (any case) that mark an event as an assessment |
 | `course_pattern` | `\b[A-Z]{2,4}[ -]?\d{3,4}[A-Z]?\b` | Regular expression for course codes in event titles (CS101, COP3530, MATH 2210). Codes are compared ignoring spaces and hyphens |
 | `engram_home` | "" | Optional engram app (lessons, spaced-repetition reviews, practice exams). Blank: auto-detect from `$ENGRAM_CONFIG` or `~/.engram.json`; a path: that install (a folder with `engram.sh`); `off`: never use it. Only an `http://` URL on 127.0.0.1 / localhost / ::1 is used. Read-only: the secretary never runs engram or writes its files |
@@ -251,7 +308,7 @@ In Settings.md:
 School calendars come in through `calendar_feeds`: any LMS that exports an iCalendar link
 (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) works the same way.
 
-With Duet, the study scan routine sends `/secretary:study scan duet`. The legacy local study job
+The study job (from `sec schedule install`)
 runs `claude -p "/secretary:study scan scheduled"` (only `Bash(sec *)`),
 or `sec study scan` directly when the npm package's `sec` is installed globally (outside the
 plugin cache, and verified to be claude-secretary's own `sec.mjs`). Its log is `~/.cache/claude-secretary/study-scan.log`.
