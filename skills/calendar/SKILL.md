@@ -127,8 +127,10 @@ and keep their times: never shrink or split them.
 - **remote-ics**: `sec ics add` and `sec ics update` already merge touching
   blocks with exactly the same title on that day (secretary-made only) and list
   them under `merged` (before → after; `kept_from_removed` says the kept block
-  took their description or location). Blocks with different locations are
-  never merged and show under `skipped`. Include that in your report.
+  took their description or location). The added or edited block keeps its
+  UID, so the `added`/`updated` UID is the merged block. Blocks with different
+  locations, and a run with a block whose timer is running (merge it once it's
+  finished), are never merged and show under `skipped`. Include that in your report.
   `sec ics merge --date <day> --dry-run` shows what else would merge; run it
   with `--confirmed --publish` after the user's yes under `ask` (it deletes
   events). Events made elsewhere need `--force`, after confirming.
