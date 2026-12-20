@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pointerPath } from './config.mjs';
 import { shellCommands, secCommandOf } from './guard.mjs';
+import { parseArgs } from './args.mjs';
 
 export const CHAT_SESSION_ENV = 'SECRETARY_CHAT_SESSION';
 export const inChatSession = (env = process.env) => env[CHAT_SESSION_ENV] === '1';
@@ -81,10 +82,34 @@ function writeRefusal(f, pp) {
   return null;
 }
 
+// sec flags whose value is a file sec reads (or a program it runs): --body-file and --attach
+// copy a file into a note, --busy-json reads one, --claude/--sec/--vault name programs and
+// folders. In the chat each must be a plain path to an ordinary file inside the vault.
+export const SEC_PATH_FLAGS = ['body-file', 'attach', 'busy-json', 'claude', 'sec', 'vault'];
+// Characters the shell expands (variables, ~, globs, braces, substitution): a path with any of
+// them could name another file once the shell has run, so it is refused rather than guessed at.
+const EXPANDS = /[$`~*?[\]{}\\]/;
+
+// Why a sec argument list is refused in the chat, or null. `pp` null: config unreadable.
+function secArgsRefusal(args, pp, cwd) {
+  const { flags } = parseArgs(args);
+  for (const k of SEC_PATH_FLAGS) {
+    if (flags[k] === undefined || flags[k] === true) continue;
+    const v = String(flags[k]);
+    if (!pp) return `--${k} (config unreadable)`;
+    if (EXPANDS.test(v)) return `--${k} ${v}`;
+    const f = fold(realPath(v, cwd));
+    if (!inside(f, pp.vault) || f === pp.vault || secretRead(f, pp) || f === pp.log) return `--${k} ${v}`;
+  }
+  return null;
+}
+
 // The chat shell runs only `sec` (directly, or through env/timeout-style wrappers and sh -c).
 // Anything else, or a redirect to or from a file, is refused: the shell's read-only commands
-// would otherwise reach files by any spelling, a variable or a glob.
-export function shellRefusal(command) {
+// would otherwise reach files by any spelling, a variable or a glob. sec's own file flags must
+// point inside the vault and never at Settings.md, Log.md or a key file (they copy a file into a
+// note the Read tool can then show), and xargs may not add arguments to sec at run time.
+export function shellRefusal(command, { pp = null, cwd = process.cwd() } = {}) {
   const bad = [];
   const walk = (src, depth) => {
     if (depth > 4) { bad.push('nested too deep'); return; }
@@ -94,17 +119,20 @@ export function shellRefusal(command) {
     for (const words of cmds) {
       const r = secCommandOf(words);
       if (!r) { bad.push(words[0]); continue; }
-      if (r.nested !== undefined) walk(r.nested, depth + 1);
+      if (r.nested !== undefined) { walk(r.nested, depth + 1); continue; }
+      if (r.appends) { bad.push('xargs sec'); continue; }
+      const why = secArgsRefusal(r.args, pp, cwd);
+      if (why) bad.push(why);
     }
   };
   walk(String(command ?? ''), 0);
-  return bad.length ? `In the dashboard chat the shell runs only \`sec\` commands, with no redirects (refused: ${bad.slice(0, 3).join(', ')}). Use the Read, Edit, Write, Glob and Grep tools for files.` : null;
+  return bad.length ? `In the dashboard chat the shell runs only \`sec\` commands, with no redirects, and sec's file options (--body-file, --attach, --busy-json) take plain paths to notes inside the vault, never Settings.md, Log.md or key files (refused: ${bad.slice(0, 3).join(', ')}). Use the Read, Edit, Write, Glob and Grep tools for files.` : null;
 }
 
 // Decision for one tool call in a chat session: { reason } to deny, or null.
 // `cfg` null means the config could not be read: file writes and shell commands are refused.
 export function chatFileRefusal(toolName, toolInput = {}, { cfg, cwd = process.cwd() } = {}) {
-  if (toolName === 'Bash') return shellRefusal(toolInput.command);
+  if (toolName === 'Bash') return shellRefusal(toolInput.command, { pp: cfg ? protectedPaths(cfg) : null, cwd });
   if (!FILE_TOOLS.has(toolName) || toolName === 'Glob') return null; // Glob lists names only
   if (!cfg) return WRITE_TOOLS.has(toolName) || toolName === 'Read' || toolName === 'Grep' ? 'The secretary\'s config could not be read, so file tools are off in the dashboard chat.' : null;
   const pp = protectedPaths(cfg);

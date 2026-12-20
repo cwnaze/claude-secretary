@@ -240,7 +240,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      (`vaultRules()`: scoped to the vault, Settings.md/Log.md/.obsidian/.git/.claude/.mcp.json/CLAUDE.md
      write-denied, Settings.md and key files read-denied; the cwd is the vault and never falls back;
      the rules match by spelling, so the guard also checks those files by real, case-folded path in
-     chat sessions and lets the shell run only `sec`: `lib/chat-files.mjs`)
+     chat sessions and lets the shell run only `sec`, with its file options kept to plain vault paths:
+     `lib/chat-files.mjs`; a new sec option that reads a file goes in `SEC_PATH_FLAGS`)
      allowed and `DENIED_SEC` denied, and streams NDJSON back. Calendar and study changes come
      back as a `<proposal>` that `checkProposal()` validates strictly; the server applies
      `permission_manage_calendar` (off refuses, ask holds it until the page sends

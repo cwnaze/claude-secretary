@@ -476,6 +476,22 @@ test('chat (#68): the guard checks protected files by real path, any spelling (c
     assert.ok(deny('Bash', { command: c }), c);
   }
   assert.match(hook('Bash', { command: 'ls' }).permissionDecisionReason, /only `sec`/);
+  // sec's own file options: only plain paths to ordinary files inside the vault.
+  fs.writeFileSync(path.join(V, 'Notes', 'Groceries.md'), 'milk\n');
+  assert.equal(hook('Bash', { command: 'sec note new --type note --title x --body-file Notes/Groceries.md' }), null);
+  for (const c of [
+    `sec note new --type note --title x --body-file ${path.join(home, '.claude-secretary.json')}`,
+    'sec note new --type note --title x --body-file=Secretary/SETTINGS.md',
+    'sec note new --type note --title x --body-file Secretary/Log.md',
+    'sec note new --type note --title x --body-file Notes/innocent.md',
+    'sec note new --type note --title x --attach ../.claude-secretary.json',
+    'sec note new --type note --title x --body-file "$HOME/.claude-secretary.json"',
+    'sec note new --type note --title x --body-file ~/.claude-secretary.json',
+    'sec note new --type note --title x --body-file Notes/*.md',
+    'sec ics free --busy-json /etc/hosts',
+    'sec find --type person | xargs sec note show',
+  ]) assert.ok(deny('Bash', { command: c }), c);
+  assert.match(hook('Bash', { command: 'sec note new --title x --body-file ../.claude-secretary.json' }).permissionDecisionReason, /--body-file/);
   assert.match(fs.readFileSync(path.join(V, 'Secretary', 'Log.md'), 'utf8'), /chat_files \| Write \| blocked by guard/);
   // Outside a chat session the guard leaves files and the shell alone.
   assert.equal(hook('Write', { file_path: path.join(V, 'Secretary', 'SETTINGS.md'), content: 'x' }, { chat: false }), null);
@@ -483,6 +499,7 @@ test('chat (#68): the guard checks protected files by real path, any spelling (c
   // Unreadable config in a chat session: file tools and the shell are refused.
   fs.writeFileSync(path.join(home, '.claude-secretary.json'), '{broken');
   assert.ok(deny('Read', { file_path: path.join(V, 'Notes', 'Groceries.md') }));
+  assert.ok(deny('Bash', { command: 'sec note new --title x --body-file Notes/Groceries.md' }), 'file options refused too');
   assert.equal(shellRefusal('sec ics list && sec followups'), null);
   assert.ok(shellRefusal('node -e "1"'));
 });

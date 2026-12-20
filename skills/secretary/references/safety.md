@@ -74,7 +74,9 @@ scoped to the vault; `Settings.md` and `Log.md`, `.obsidian`, `.git`, `.claude`,
 `.mcp.json` and `CLAUDE.md` write-denied; `Settings.md` and the key files read-denied).
 The guard hook checks those files by real path with case folded, so `SETTINGS.md` or
 a symlink can't reach them on a case-insensitive disk, and in the chat the shell runs
-only `sec` commands (no other program, no redirects).
+only `sec` commands (no other program, no redirects), whose file options
+(`--body-file`, `--attach`, `--busy-json`) must name a plain path to a note inside the
+vault, never `Settings.md`, `Log.md` or a key file.
 Denied in `sec`: the calendar and study writes (`ics add|update|delete|publish|pull`,
 `study plan --book`, `study reschedule`, `study engram link`), `email send`, keys
 (`plaid key|link|unlink`, `email key`), `init`, `uninstall`, `ui`, `schedule install|remove`,
