@@ -414,7 +414,7 @@ export function patchEventLines(ev, patch, now = Date.now()) {
 // merged with `force`; a touching pair that needs it is listed in `skipped`.
 // Only events overlapping [fromMs, toMs) are considered, and `only` (a UID) limits the
 // result to runs that contain that event.
-export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = 'UTC', force = false, only = null, keepUid = null } = {}) {
+export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = 'UTC', force = false, only = null, keepUid = null, running = [] } = {}) {
   const warnings = [];
   const uidCount = new Map();
   for (const ev of cal.events) if (ev.uid) uidCount.set(ev.uid, (uidCount.get(ev.uid) || 0) + 1);
@@ -430,7 +430,8 @@ export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = '
   }
   cands.sort((a, b) => a.start - b.start || a.end - b.end);
   const runs = []; const skipped = [];
-  const used = new Set();
+  const used = new Set(); const runningSet = new Set(running);
+  const fmtHm = (ms, z) => new Intl.DateTimeFormat('en-GB', { timeZone: z, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ms);
   for (const first of cands) {
     if (used.has(first)) continue;
     const run = [first];
@@ -452,13 +453,21 @@ export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = '
     }
     if (run.length < 2) continue;
     for (const r of run) used.add(r);
+    // A block with a running timer (a time-log start, keyed by its UID and start) can't change its
+    // UID or start, or the dashboard couldn't finish it: merge after it's finished.
+    const timed = run.filter((r) => runningSet.has(r.ev.uid));
+    if (timed.length) {
+      skipped.push({ summary: first.ev.summary, uids: run.map((r) => r.ev.uid), reason: `a timer is running on the ${fmtHm(timed[0].start, tz)} block (finish it, then merge)` });
+      continue;
+    }
     if (only && !run.some((r) => r.ev.uid === only)) continue;
+    // The survivor is the first block, or `keepUid` when it is in the run (the block just added or
+    // edited keeps its UID, so what the command reports still exists; a reflow keeps the pulled-in
+    // block, so the finished block's time-log rows don't mark the merged block done).
+    const keeper = (keepUid && run.find((r) => r.ev.uid === keepUid)) || first;
     // Nothing the user wrote on a dropped block is lost: its description is added to the kept
     // block's (each distinct text once), and its location fills in a kept block that has none.
-    // The survivor is the first block, or `keepUid` when it is in the run (a reflow keeps the
-    // pulled-in block, so the finished block's time-log rows don't mark the merged block done).
-    const keeper = (keepUid && run.find((r) => r.ev.uid === keepUid)) || first;
-    const descs = [...new Set([keeper, ...run.filter((r) => r !== keeper)].map((r) => r.ev.description.trim()).filter(Boolean))];
+    const descs = [...new Set(run.map((r) => r.ev.description.trim()).filter(Boolean))]; // in time order
     const location = [keeper, ...run].map((r) => r.ev.location.trim()).find(Boolean) || '';
     const fold = {};
     if (descs.join('\n\n') !== keeper.ev.description.trim()) fold.description = descs.join('\n\n');
@@ -476,7 +485,7 @@ export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = '
   return { runs, skipped: only ? skipped.filter((s) => s.uids.includes(only)) : skipped, warnings: [...new Set(warnings)] };
 }
 
-// Apply runs from mergeableRuns(): the first block of each run is extended to the run's end and
+// Apply runs from mergeableRuns(): the kept block of each run is stretched over the whole run and
 // takes the others' descriptions (and a location if it had none); the rest are deleted. Its other
 // properties stay. Surgical like every edit.
 export function applyMerges(text, runs, now = Date.now()) {

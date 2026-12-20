@@ -7,7 +7,7 @@ import http from 'node:http';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseCalendar, occurrences, addEvent, rewriteEvent, freeSlots, mergeableRuns, applyMerges } from '../skills/secretary/scripts/lib/ics.mjs';
-import { zonedToUtc, formatLocal } from '../skills/secretary/scripts/lib/tz.mjs';
+import { zonedToUtc, formatLocal, todayIn } from '../skills/secretary/scripts/lib/tz.mjs';
 import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secretary/scripts/lib/yaml.mjs';
 import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
@@ -2080,7 +2080,8 @@ test('CLI: ics merge, and add/update merge blocks that now touch (#72)', () => {
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.json.merged.map((m) => [m.summary, m.after]), [['Essay', '2026-11-10T09:00 → 11:00']]);
   let cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
-  assert.ok(!cal.events.some((e) => e.uid === 'b2'));
+  assert.equal(r.json.updated, 'b2');
+  assert.ok(cal.events.some((e) => e.uid === 'b2') && !cal.events.some((e) => e.uid === 'b1'), 'the edited block survives, so `updated` names a real event');
   // add: a block that touches an existing block of the same task becomes part of it
   r = run('ics', 'add', '--summary', 'Task', '--start', '2026-11-10T18:00', '--duration', '30', '--confirmed', '--no-merge');
   assert.equal(r.code, 0, r.err); assert.equal(r.json.merged, undefined, '--no-merge');
@@ -2103,18 +2104,54 @@ test('merge keeps what the user wrote on every block; different locations stay a
   // The reviewer's case: the new block's description and location are not lost.
   let r = run('ics', 'add', '--summary', 'Task', '--start', '2026-11-10T10:00', '--end', '2026-11-10T11:00', '--description', 'chapter 3 notes', '--location', 'Library');
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.json.merged[0].kept_from_removed, ['description', 'location']);
+  assert.deepEqual(r.json.merged[0].kept_from_removed, ['description']);
   let cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
   const task = cal.events.filter((e) => e.summary === 'Task');
   assert.equal(task.length, 1);
+  assert.equal(task[0].uid, r.json.added, 'added names the merged block (#72 review)');
+  assert.ok(run('ics', 'show', r.json.added).code === 0);
   assert.equal(task[0].description, 'first\n\nchapter 3 notes');
   assert.equal(task[0].location, 'Library');
   // Same title, different places: not merged, reported as skipped.
   r = run('ics', 'add', '--summary', 'Gym', '--start', '2026-11-10T13:00', '--end', '2026-11-10T14:00', '--location', 'South gym');
   assert.equal(r.code, 0, r.err);
   assert.equal(r.json.merged, undefined);
+  assert.match(r.json.skipped?.[0]?.reason || '', /different locations/, 'add reports what it left apart (#72 review)');
   cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
   assert.equal(cal.events.filter((e) => e.summary === 'Gym').length, 2);
   const m = run('ics', 'merge', '--date', '2026-11-10', '--dry-run');
   assert.match(m.json.skipped[0].reason, /different locations/);
+});
+
+test('merge leaves a block with a running timer alone; added/updated always name a real event (#72 review)', () => {
+  const { home, run } = sandbox();
+  const ics = path.join(home, 'cal.ics');
+  // Today, so the time log counts the start as running (an older start is stale).
+  const today = todayIn(NY);
+  const [y, mo, d] = today.split('-').map(Number);
+  const at = (h, m = 0) => zonedToUtc(y, mo, d, h, m, 0, NY);
+  let text = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nEND:VCALENDAR\r\n';
+  text = addEvent(text, { uid: 'early', summary: 'Task', startMs: at(10), endMs: at(11) });
+  text = addEvent(text, { uid: 'late', summary: 'Task', startMs: at(13, 30), endMs: at(15) });
+  fs.writeFileSync(ics, text);
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `calendar_file=${ics}`, '--set', `timezone=${NY}`, '--set', 'permission_manage_calendar=auto').code, 0);
+  // Adding after an existing block: the new block survives and `added` is that block.
+  let r = run('ics', 'add', '--summary', 'Task', '--start', `${today}T11:00`, '--end', `${today}T12:00`);
+  assert.equal(r.code, 0, r.err);
+  const cal = () => parseCalendar(fs.readFileSync(ics, 'utf8'));
+  assert.deepEqual(r.json.merged[0].removed, ['early']);
+  assert.ok(cal().events.some((e) => e.uid === r.json.added));
+  assert.equal(run('ics', 'show', r.json.added).code, 0);
+  // Start pressed on the 13:30 block; moving the other block to touch it doesn't merge them.
+  const st = run('time', 'start', '--event', 'late');
+  assert.equal(st.code, 0, st.err);
+  r = run('ics', 'update', r.json.added, '--start', `${today}T12:30`, '--end', `${today}T13:30`);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.merged, undefined);
+  assert.match(r.json.skipped[0].reason, /timer is running on the 13:30 block/);
+  assert.deepEqual(cal().events.map((e) => e.uid).sort(), [r.json.updated, 'late'].sort());
+  assert.match(run('ics', 'merge', '--date', today, '--dry-run').json.skipped[0].reason, /timer is running/);
+  // Finished: now it merges.
+  assert.equal(run('time', 'finish', '--event', 'late').code, 0);
+  assert.equal(run('ics', 'merge', '--date', today).json.merges.length, 1);
 });
