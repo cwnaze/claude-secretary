@@ -40,12 +40,15 @@ creating notes.
 
 ## Bank sync (Plaid)
 
-**Duet runs.** `/secretary:expenses sync duet` comes from Claude Duet every few
-hours while a bank is linked. Follow the core skill's **Duet mode**: run
-`sec plaid sync` (nothing else: no link, unlink or settings changes), then
-`sec expenses summary` for budget categories at 80% or more. Log it with
-`sec duet log bank --summary "<n new, n updated>"` (`--status "failed: <why>"`
-on an error; a bank that needs signing in again is reported, not relinked) and
+**Scheduled runs.** `/secretary:expenses sync scheduled` comes from the local
+scheduler (`sec schedule install`) every 4 hours while a bank is linked (when a
+global `sec` is installed the job runs `sec plaid sync` itself, with no model
+call); the older `... sync duet` means the same. Follow the core skill's
+**Unattended mode**: run `sec plaid sync` (nothing else: no link, unlink or
+settings changes), then `sec expenses summary` for budget categories at 80% or
+more. Log it with `sec log --action bank_sync --summary "<n new, n updated>"`
+(`--status "failed: <why>"` on an error; a bank that needs signing in again is
+reported, not relinked) and
 reply in at most 5 plain lines: new expenses, budget warnings, banks that need
 attention. No banks linked: log that and say so in one line. Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 
@@ -102,9 +105,28 @@ with `sec plaid status` (`configured`, linked `items` with `last_sync`).
 ## Budget and summaries
 
 - Budget: find the note with `sec find --type budget`, then
-  `sec note set "<path>" limit_food=300 limit_software=50`.
+  `sec note set "<path>" limit_food=300 limit_software=50`. Spending limits are
+  the `limit_*` keys; savings goals are below.
 - Month: `sec expenses summary --month 2026-11` → totals by category vs. limits,
   reimbursable outstanding, notes with unreadable amounts. Present as a table,
   flag categories ≥ 80% of limit, and note mixed currencies.
+- **Savings goals** live in the budget note's `goals:` list (name, target,
+  saved, due, start, priority, status active/planned/paused/done, note, and
+  `payments` for several deadlines, one line each: "Deposit 2027-03-01 300").
+  - New: "save $1,000 for an emergency fund by June" →
+    `sec goals new "Emergency fund" target=1000 due=2027-06-30 [priority=1]`.
+    No amount decided yet: leave `target` out (`status=planned` if they're not
+    saving yet).
+  - Money put aside: `sec goals add "<name>" <amount> [--date D]` bumps `saved`
+    and writes a dated line under "Savings history" in the note. A transfer the
+    bank synced can instead be an expense with `category=savings` and
+    `goal=<name>`: it adds to that goal and never counts as spending.
+  - Change: `sec goals set "<name>" due=2027-08-01 priority=2` (`name=` renames).
+  - `sec goals list` (also in `sec expenses summary`): each goal's `remaining`,
+    `monthly_needed`, `next_payment`, `pace` and `state` (on_track, behind,
+    past_due, reached, no_target). Lead with goals that are behind.
+  - Old notes with `goal_<slug>` keys are read as they are. Before editing
+    them, run `sec goals migrate --dry-run`, show the user the new list, and
+    `sec goals migrate --confirmed` after their yes (it backs the note up).
 - These are the user's records, not financial advice; don't recommend
   investments or tax treatment.

@@ -40,6 +40,8 @@ backends", "Several inboxes" and "Bank sync" below.
 | Key | Default | Meaning |
 |---|---|---|
 | `calendar_backend` | remote-ics | `remote-ics` or `connector` |
+| `calendar_connector` | claude_ai_Google_Calendar | The MCP server name of the calendar connector (`mcp__<name>__list_events`), used with `calendar_backend: connector` |
+| `connector_cache_minutes` | 15 | With `calendar_backend: connector`, the dashboard reads the connector's events again (a short `claude -p` on your plan) when its copy is older than this. `0`: only on Refresh or `sec ics connector sync` |
 | `calendar_file` | `<root>/calendar.ics` | Local master ICS (remote-ics) |
 | `calendar_public_url` | — | URL clients subscribe to; used by `sec ics pull` |
 | `calendar_bucket` / `calendar_key` | — | Filled into `{bucket}` / `{key}` |
@@ -73,6 +75,7 @@ Values substituted into `{bucket}`/`{key}`/`{file}` may not contain `"`, `` ` ``
   sends (gated by `permission_send_email` exactly like `sec ics` writes: exit 3 when off,
   4 without `--confirmed` when ask); `sec email list` / `sec email read <id>` read mail
   Resend received (`GET /emails/receiving`). Each send is logged in `Log.md`.
+  `sec email draft` saves a draft note for any inbox (Resend has no drafts folder) and never sends.
 - **none** — no email; triage only what the user pastes.
 
 | Key | Default | Where | Meaning |
@@ -106,7 +109,7 @@ inbox_work_addresses: [you@your-domain.com]
 |---|---|
 | `inbox_<name>_provider` | `connector` (an email MCP tool) or `resend` |
 | `inbox_<name>_addresses` | The inbox's own addresses. They count as the user's own (like `my_emails`), and for an API inbox `sec email list` keeps only mail sent to them (blank = everything its key can see) |
-| `inbox_<name>_server` | Connector only, optional: the MCP server name (`claude_ai_Gmail` for `mcp__claude_ai_Gmail__*`) |
+| `inbox_<name>_server` | Connector only, optional: the MCP server name (`claude_ai_Gmail` for `mcp__claude_ai_Gmail__*`). Left out, scheduled runs and the chat get `claude_ai_Gmail`'s read/draft tools |
 | `inbox_<name>_from` | Resend only, required: the sender for this inbox |
 | `resend_api_key_<name>` | Pointer file only: this inbox's own Resend key. `$RESEND_API_KEY_<NAME>` overrides it; without either the shared `RESEND_API_KEY` / `resend_api_key` is used. Set with `pbpaste \| sec email key set --inbox <name>` |
 
@@ -131,33 +134,41 @@ Setting `email_inboxes` doesn't delete those keys; they are just ignored.
 
 Values: `off`, `ask`, `auto`. Anything else is treated as `off`.
 
+## Draft-only email
+| Key | Default | Meaning |
+|---|---|---|
+| `email_mode` | normal | `normal`: sending follows `permission_send_email`. `draft_only`: email is locked to drafts and nothing can send, whatever `permission_send_email` says |
+
+With `draft_only`, `permission()` reports `send_email` as `off` everywhere, so every send path
+refuses: `sec email send` (exit 3, even with `--confirmed` or `--dry-run`, before any request), the
+Resend client itself, the guard hook on MCP send tools and on `sec email send` in Bash (in every
+session: interactive and scheduled), unattended runs (`sec schedule` drops send tools from
+`--allowedTools`) and the dashboard chat. Drafts still work: the email tool's create-draft tool,
+or `sec email draft` (a `draft` note). Any value other than `normal` counts as `draft_only`, so a
+typo locks rather than unlocks; `validateSettings()` rejects it. Only the user lifts it: in
+Settings.md, on the dashboard's Settings page, or with `sec init` in their own terminal. While it is
+on, `sec init` without a terminal refuses (exit 3) to set `email_mode` to anything else or to switch
+`--vault` / `--root`, and the guard denies those `sec init` calls in Bash (`change_settings` in
+`lib/guard.mjs`). A `sec init` that sets a `permission_*` to `ask` or `auto` always asks first.
+`sec note` refuses Settings.md, and the dashboard chat can't run `sec init` or `sec config`.
+
 ## Automatic briefings
 | Key | Default | Meaning |
 |---|---|---|
 | `briefing_morning` | 07:30 | Time of the morning brief (what to do today); blank = off |
 | `briefing_evening` | 18:00 | Time of the evening recap (done today, left over, tomorrow); blank = off |
 | `briefing_days` | mon–fri | Days both run |
-| `briefing_allowed_tools` | [`Bash(sec *)`] | Tools a scheduled run may use (`--allowedTools`); add connector read tools to include mail/calendar |
+| `briefing_allowed_tools` | [`Bash(sec *)`] | Tools a scheduled brief or triage run may use (`--allowedTools`). Left at the default, the configured connectors' read and draft tools are added (Gmail, Google Calendar); set your own list to replace them |
+| `triage_every_hours` | 3 | Scheduled inbox triage every N hours from `work_start` to `work_end` on `work_days`, skipping slots within an hour of a brief. `0`: triage only with the morning and evening briefs (0–12) |
 
-These times drive the Claude Duet routines (below). With the **legacy local scheduler**, nothing
-runs until `sec schedule install` (re-run it after changes; `sec schedule remove` stops them).
-macOS uses launchd agents, Linux crontab. `briefing_allowed_tools` entries may not contain quotes,
-`$`, `%`, `\` or other shell characters; with Duet they are the tools the session should be
-allowed to use without asking.
-
-## Claude Duet (always-on)
-| Key | Default | Meaning |
-|---|---|---|
-| `duet` | off | `on` if you use Claude Duet to run secretary jobs on a schedule. `sec duet setup` then prints the Remote Control session to start, Duet's standing rule and the routines to paste into Duet; `sec duet test` prints the one-off connection check. Also on the dashboard (Settings → Claude Duet) |
-| `duet_session_name` | Secretary | Name of the Claude Code Remote Control session Duet messages (`claude remote-control --name "<name>"`). Letters, numbers, spaces and `. _ -`, up to 60 characters |
-| `duet_triage_every_hours` | 3 | Inbox triage every N hours from `work_start` to `work_end` on `work_days`, skipping slots within an hour of a brief on days that have that brief. `0`: triage only with the morning and evening briefs (0–12) |
-
-Routines are generated only for what is on: the morning brief at `briefing_morning` and the
-evening wrap at `briefing_evening` on `briefing_days` (both include inbox triage when there is an
-inbox), triage every `duet_triage_every_hours`, bank sync every 4 hours from `work_start` to
-`hard_stop` while a bank is linked through Plaid, and the study scan at `study_scan_time` when
-`study_support` is on. Re-run `sec duet setup` after changing any of these and update the routines
-in Duet. Without Duet, none of these run on their own; each still works when asked in Claude Code.
+Nothing runs on its own until `sec schedule install` (re-run it after changes; `sec schedule remove`
+stops them). macOS uses launchd agents, Linux crontab. It installs the morning brief and the
+evening recap (both with inbox triage when there is an inbox), inbox triage every
+`triage_every_hours`, a bank sync every 4 hours from `work_start` to `hard_stop` while a bank is
+linked through Plaid, and the study scan at `study_scan_time` when `study_support` is on. Each still
+works when asked in Claude Code. `briefing_allowed_tools` entries may not contain quotes, `$`, `%`,
+`\` or other shell characters. The old Claude Duet settings (`duet`, `duet_session_name`,
+`duet_triage_every_hours`) are ignored if an older Settings.md still has them.
 
 ## Time tracking
 | Key | Default | Meaning |
@@ -165,6 +176,7 @@ in Duet. Without Duet, none of these run on their own; each still works when ask
 | `time_tracking` | true | Log start/finish times of calendar blocks (dashboard Start/Finish buttons, `sec time start` / `finish`) to a Time log note per day. `false` hides the buttons, refuses new records and leaves estimates at the planned length |
 | `time_group_by` | summary | Which blocks count as the same kind of task for estimates. `summary`: the title without numbers, dates and punctuation ("Homework 4" = "Homework 5"). `prefix`: the part before the first `:`, ` - `, `\|` or `(` ("Lecture 12: Entropy" → "lecture"). `code`: the first course-style code (`PHY2048`, `EEL 3701`). `tag`: the first `#tag` or leading `[tag]`. Titles a mode can't read fall back to `summary` |
 | `time_min_samples` | 3 | 1–20. Finished blocks of a kind needed before `sec time estimate` / `ics free --for` change a length; with fewer, the plan (or `default_meeting_min`) is used |
+| `time_pull_next` | keep_end | After an early Finish, "Start the next task now" moves the next work block to start now. `keep_end`: it keeps its end time. `keep_length`: it keeps its length, and secretary-made blocks right after it (back to back) move up by the same amount |
 
 Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 
@@ -200,6 +212,18 @@ the topic says news is unavailable. Queries are English-language sources only. G
 headlines, not article text, and headlines are treated as untrusted. The ratings file
 (`scripts/lib/news-ratings.json`) is AllSides' work under CC BY-NC 4.0, not MIT: fine for
 this free tool with attribution; commercial use needs AllSides' written consent.
+
+## Cloud hosting (this computer only)
+Kept in `~/.claude-secretary.json` (or the env var shown), never in Settings.md or the dashboard's
+Settings page. Set them with `sec hosting set` / `sec hosting password` (or `sec init --set`).
+| Key | Default | Meaning |
+|---|---|---|
+| `dashboard_auth` | off | `off`: localhost only. `cloudflare-access`: every request needs a valid Cloudflare Access token. `password`: a passphrase login. Env `SECRETARY_DASHBOARD_AUTH` |
+| `dashboard_public_url` | (blank) | The https address the dashboard is reached at, e.g. `https://secretary.example.com`. Needs `dashboard_auth`. Env `SECRETARY_PUBLIC_URL` |
+| `access_team` | (blank) | Cloudflare One team name (the part before `.cloudflareaccess.com`). Env `SECRETARY_ACCESS_TEAM` |
+| `access_aud` | (blank) | The Access application's AUD tag (comma-separated for several). Env `SECRETARY_ACCESS_AUD` |
+| `dashboard_hosts` | (blank) | Extra Host names to accept behind a proxy that rewrites Host. Env `SECRETARY_DASHBOARD_HOSTS` |
+| `dashboard_password_hash` | (blank) | scrypt hash written by `sec hosting password`; never the passphrase. Env `SECRETARY_DASHBOARD_PASSWORD_HASH` |
 
 ## Other
 | Key | Default | Meaning |
@@ -251,7 +275,7 @@ In Settings.md:
 | `study_days` | [] | Days study may be booked; blank = work_days |
 | `study_debrief` | true | Book a 30-minute debrief the day before each exam |
 | `study_office_hours` | avoid | Office hours in course notes (`office_hours`) when booking study blocks: `avoid` keeps them free unless no study window that day has room (the session then shows `over_office_hours`), `busy` never books over them, `off` ignores them |
-| `study_scan_time` | 06:30 | HH:MM each day the study scan runs (a Claude Duet routine, or the legacy `sec schedule install`); blank or `off` disables it. Only while `study_support` is on |
+| `study_scan_time` | 06:30 | HH:MM each day the study scan runs (installed by `sec schedule install`); blank or `off` disables it. Only while `study_support` is on |
 | `exam_patterns` | exam, midterm, final, quiz, test | Whole words (any case) that mark an event as an assessment |
 | `course_pattern` | `\b[A-Z]{2,4}[ -]?\d{3,4}[A-Z]?\b` | Regular expression for course codes in event titles (CS101, COP3530, MATH 2210). Codes are compared ignoring spaces and hyphens |
 | `engram_home` | "" | Optional engram app (lessons, spaced-repetition reviews, practice exams). Blank: auto-detect from `$ENGRAM_CONFIG` or `~/.engram.json`; a path: that install (a folder with `engram.sh`); `off`: never use it. Only an `http://` URL on 127.0.0.1 / localhost / ::1 is used. Read-only: the secretary never runs engram or writes its files |
@@ -260,7 +284,7 @@ In Settings.md:
 School calendars come in through `calendar_feeds`: any LMS that exports an iCalendar link
 (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) works the same way.
 
-With Duet, the study scan routine sends `/secretary:study scan duet`. The legacy local study job
+The study job (from `sec schedule install`)
 runs `claude -p "/secretary:study scan scheduled"` (only `Bash(sec *)`),
 or `sec study scan` directly when the npm package's `sec` is installed globally (outside the
 plugin cache, and verified to be claude-secretary's own `sec.mjs`). Its log is `~/.cache/claude-secretary/study-scan.log`.

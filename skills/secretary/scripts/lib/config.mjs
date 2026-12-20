@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readNoteText, buildNote } from './yaml.mjs';
 import { localTz } from './tz.mjs';
-import { isSecretKey } from './email.mjs';
+import { isSecretKey, emailDraftOnly, DRAFT_ONLY_MESSAGE } from './email.mjs';
 import { updatePointer } from './pointer.mjs';
 
 export const ACTIONS = ['send_email', 'send_invites', 'contact_people', 'manage_calendar'];
@@ -34,6 +34,8 @@ export function defaultSettings() {
     organize_by: 'folders',
     tag_prefix: 'secretary',
     calendar_backend: 'remote-ics',
+    calendar_connector: 'claude_ai_Google_Calendar',
+    connector_cache_minutes: 15,
     calendar_file: '',
     calendar_bucket: '',
     calendar_key: '',
@@ -44,6 +46,8 @@ export function defaultSettings() {
     calendar_apple_names: [],
     all_day_is_busy: false,
     email_backend: 'connector',
+    // normal: sending follows permission_send_email. draft_only: nothing can send email, ever.
+    email_mode: 'normal',
     resend_from: '',
     email_inboxes: [],
     email_default_inbox: '',
@@ -67,13 +71,14 @@ export function defaultSettings() {
     briefing_evening: '18:00',
     briefing_days: ['mon', 'tue', 'wed', 'thu', 'fri'],
     briefing_allowed_tools: ['Bash(sec *)'],
-    // Claude Duet as the always-on scheduler (#48): `sec duet setup` prints the routines.
-    duet: 'off',
-    duet_session_name: 'Secretary',
-    duet_triage_every_hours: 3,
+    // Scheduled inbox triage (#66): every N hours in work hours on work_days (0: only with the briefs).
+    triage_every_hours: 3,
     time_tracking: true,
     time_group_by: 'summary',
     time_min_samples: 3,
+    // Finish early, then "Start the next task now" (#73): keep the next block's end time, or keep
+    // its length and move the blocks right after it up too.
+    time_pull_next: 'keep_end',
     // Dashboard look (#11): one of four palettes, and light/dark or follow the system.
     ui_theme: 'bronze',
     ui_mode: 'system',
@@ -123,13 +128,17 @@ export const MACHINE_ONLY = ['calendar_feeds'];
 // Secrets kept only in the pointer file and never put in the settings object, so
 // `sec config`, briefings and the dashboard can't print them. Read with inboxKeyFor() / plaidCreds().
 // Per-inbox Resend keys are resend_api_key_<inbox> (isSecretKey matches them all).
-export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret'];
+// dashboard_password_hash is a scrypt hash, not the passphrase, but it is treated like a secret.
+export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret', 'dashboard_password_hash'];
 export { isSecretKey };
 export const isMachineSecret = (k) => MACHINE_SECRETS.includes(k) || isSecretKey(k);
 // Every key that lives only in the pointer file: the secrets plus plaid_env (which Plaid
 // environment this computer's keys and linked banks belong to). One test for init, loadConfig
 // and Settings.md rewrites, so Resend inbox keys and Plaid keys are handled the same way.
-export const POINTER_ONLY = [...MACHINE_SECRETS, 'plaid_env'];
+// The cloud hosting keys (lib/hosting.mjs) are per machine and must never be editable from the
+// dashboard (it must not be able to unlock itself), so they live here too.
+export const HOSTING_POINTER_KEYS = ['dashboard_auth', 'dashboard_public_url', 'dashboard_hosts', 'access_team', 'access_aud'];
+export const POINTER_ONLY = [...MACHINE_SECRETS, 'plaid_env', ...HOSTING_POINTER_KEYS];
 export const isPointerOnly = (k) => POINTER_ONLY.includes(k) || isSecretKey(k);
 
 export function pointerPath() {
@@ -208,9 +217,13 @@ function stripNulls(o) {
 
 export function permission(settings, action) {
   if (!ACTIONS.includes(action)) throw new Error(`Unknown action "${action}". Known: ${ACTIONS.join(', ')}`);
+  // Draft-only mode locks sending off, whatever permission_send_email says. Everything that
+  // asks permission() (sec, the guard hook, the dashboard) then refuses a send.
+  if (action === 'send_email' && emailDraftOnly(settings)) return 'off';
   const v = String(settings[`permission_${action}`] ?? 'off').toLowerCase();
   return LEVELS.includes(v) ? v : 'off'; // anything unrecognised fails closed
 }
+export { emailDraftOnly };
 
 // The permission gate every gated write passes, from `sec` and the dashboard alike: off refuses,
 // ask needs an explicit confirmation (`--confirmed`, or confirmed: true from the dashboard after
@@ -224,6 +237,7 @@ export class ConfirmError extends Error {
   constructor(message) { super(message); this.exitCode = 4; this.code = 'needs_confirmation'; }
 }
 export function checkGate(settings, action, confirmed) {
+  if (action === 'send_email' && emailDraftOnly(settings)) throw new GateError(3, 'draft_only', action, 'off', DRAFT_ONLY_MESSAGE);
   const level = permission(settings, action);
   if (level === 'off') throw new GateError(3, 'permission_off', action, level, `permission_${action} is "off", so this is not allowed. Change it in Settings if you want the secretary to do this.`);
   if (level === 'ask' && confirmed !== true) throw new GateError(4, 'needs_confirmation', action, level, `permission_${action} is "ask": confirm first.`);
@@ -249,6 +263,12 @@ Each outbound action is one of:
 | permission_contact_people | Messaging people on other channels (Slack, SMS, …) |
 | permission_manage_calendar | Creating, moving or deleting events on your own calendar |
 
+**email_mode: draft_only** locks email to drafts: nothing can send email, whatever
+permission_send_email says (sec, connector tools, scheduled runs and the dashboard chat all
+refuse). **normal** (the default) leaves sending to permission_send_email. Change it here, on the
+dashboard's Settings page, or with \`sec init --set email_mode=...\` in your own terminal (Claude
+can't lift the lock through \`sec\`).
+
 ## Organisation
 - **organize_by: folders** — notes go in sub-folders (Follow-ups/, People/, …).
 - **organize_by: tags** — notes sit flat in this folder and are grouped by tags
@@ -267,6 +287,9 @@ Each outbound action is one of:
   \`calendar_publish_command\` to upload it (default: Cloudflare R2 via wrangler).
   Placeholders: \`{file}\`, \`{bucket}\`, \`{key}\`.
 - **calendar_backend: connector** — Claude uses a connected calendar tool (Google, Outlook).
+  **calendar_connector** names it (default \`claude_ai_Google_Calendar\`). The dashboard and
+  \`sec ics list\` show its events from a local copy, read again when it's older than
+  **connector_cache_minutes** (default 15; 0 = only on Refresh) by a short read-only Claude run.
 - **calendar_feeds** — extra read-only ICS URLs (e.g. Canvas, iCloud public calendar
   links) counted as busy time. Works on any computer. Not stored in this note: feed
   links often contain private keys, so they're kept in \`~/.claude-secretary.json\` on
@@ -303,21 +326,13 @@ ones the bank drops \`status: removed\`. Your Plaid keys and bank tokens stay on
 ## Automatic briefings
 \`briefing_morning\` (what to do today) and \`briefing_evening\` (recap and what's left)
 are HH:MM times on \`briefing_days\`; leave one blank to skip it. They take effect when
-you run \`sec schedule install\` (again after changing them). \`briefing_allowed_tools\`
-lists the tools an unattended brief may use; add your email/calendar connector's
-read tools here to include them. Prefer Claude Duet (below) for always-on briefs;
-\`sec schedule\` is the legacy local scheduler.
-
-## Claude Duet (always-on)
-With **duet: on**, Claude Duet runs your briefs, inbox triage, bank sync and study scan on a
-schedule by messaging a Claude Code session on this computer (Remote Control) named
-\`duet_session_name\`. Run \`sec duet setup\` for the exact steps, the standing rule and the
-routines to paste into Duet, made from these settings. Runs started by Duet never ask
-questions and never send, invite or message anyone: anything outbound is left as a draft.
-- **duet_triage_every_hours** — triage the inbox every N hours during work hours (0: only
-  with the morning and evening briefs).
-Without Duet, nothing runs on its own (unless you use the legacy \`sec schedule install\`);
-every job still works when you ask in Claude Code.
+you run \`sec schedule install\` (again after changing them), which sets up this computer's
+scheduler (launchd on macOS, crontab on Linux). The same install adds inbox triage every
+**triage_every_hours** in work hours (0: only with the briefs), a bank sync every 4 hours while a
+bank is linked, and the study scan. Scheduled runs never ask questions and never send, invite or
+message anyone: anything outbound is left as a draft. \`briefing_allowed_tools\` lists the tools
+they may use; left at its default, your email and calendar connectors' read and draft tools are
+used. Every job also works when you ask in Claude Code.
 
 ## Time tracking
 With **time_tracking: true**, the dashboard shows Start and Finish on the block you're in, and
@@ -327,6 +342,9 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
   numbers, so "Homework 4" and "Homework 5" match), **prefix** (the part before ":" or " - "),
   **code** (a course-style code like PHY2048), or **tag** (a #tag in the title).
 - **time_min_samples** — finished blocks of a kind needed before estimates change anything.
+- **time_pull_next** — when you finish a block early and choose "Start the next task now":
+  **keep_end** (the next block starts now and ends when it was going to) or **keep_length**
+  (it keeps its length, and the blocks right after it move up too).
 
 ## Dashboard
 - **ui_theme** — the dashboard's palette: **bronze**, **midnight**, **aubergine** or **deepsea**.
