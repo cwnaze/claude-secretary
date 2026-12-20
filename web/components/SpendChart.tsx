@@ -33,7 +33,7 @@ export function SpendDonut({ categories, cur, label }: { categories: Category[];
         <circle cx="70" cy="70" r={R} className={s.track} />
         <g transform="rotate(-90 70 70)">
           {arcs.map(({ x, dash, offset }) => (
-            <circle key={x.category} cx="70" cy="70" r={R} className={s.arc} style={{ stroke: toneVar(x.tone) }} strokeDasharray={dash} strokeDashoffset={offset} />
+            <circle key={x.key} cx="70" cy="70" r={R} className={s.arc} style={{ stroke: toneVar(x.tone) }} strokeDasharray={dash} strokeDashoffset={offset} />
           ))}
         </g>
         <text x="70" y="68" className={s.centerFig}>{money(total, cur).replace(/[.,]00(?=\D*$)/, '')}</text>
@@ -42,7 +42,7 @@ export function SpendDonut({ categories, cur, label }: { categories: Category[];
       <figcaption>
         <ul className={s.legend}>
           {slices.map((x, i) => (
-            <li key={x.category}>
+            <li key={x.key}>
               <span className={s.swatch} style={{ background: toneVar(x.tone) }} aria-hidden="true" />
               <b>{cap(x.category)}</b>
               <span className={s.amt}>{money(x.spent, cur)}</span>

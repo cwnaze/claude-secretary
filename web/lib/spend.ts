@@ -1,20 +1,28 @@
 // Shapes for the Expenses page's charts (#63). Pure, no imports, so tests load it straight from Node.
 
-export interface Slice { category: string; spent: number; share: number; tone: number | null } // tone null: "Other"
+// key: unique per slice (the folded slice is OTHER_KEY); tone null: the muted "Other" slice.
+export interface Slice { key: string; category: string; spent: number; share: number; tone: number | null }
+export const OTHER_KEY = '__other__';
 export interface Use { category: string; spent: number; limit: number; ratio: number; level: 'ok' | 'near' | 'over' }
 
 // The month's spend by category as donut slices, largest first. Up to `max` slices; past that the
-// smallest are folded into one "Other" slice (tone null) so each hue stays readable.
+// smallest are folded into one "Other" slice (tone null, always last) so each hue stays readable.
+// A real "other" category (one of the standard expense categories) always goes into that slice,
+// so the legend never shows two "Other" rows.
 export function spendSlices(categories: ReadonlyArray<{ category: string; spent: number }>, max = 6): { total: number; slices: Slice[] } {
   const rows = categories.filter((c) => Number.isFinite(c.spent) && c.spent > 0).slice().sort((a, b) => b.spent - a.spent || a.category.localeCompare(b.category));
   const total = round2(rows.reduce((t, c) => t + c.spent, 0));
   if (!total) return { total: 0, slices: [] };
-  const keep = rows.length > max ? rows.slice(0, max - 1) : rows;
-  const rest = rows.slice(keep.length);
-  const slices: Slice[] = keep.map((c, i) => ({ category: c.category, spent: round2(c.spent), share: c.spent / total, tone: i }));
+  const isOther = (c: { category: string }) => c.category.trim().toLowerCase() === 'other';
+  const named = rows.filter((c) => !isOther(c));
+  const own = rows.filter(isOther);
+  const slots = own.length || named.length > max ? max - 1 : max;
+  const keep = named.slice(0, slots);
+  const rest = [...named.slice(keep.length), ...own];
+  const slices: Slice[] = keep.map((c, i) => ({ key: c.category, category: c.category, spent: round2(c.spent), share: c.spent / total, tone: i }));
   if (rest.length) {
     const spent = round2(rest.reduce((t, c) => t + c.spent, 0));
-    slices.push({ category: 'other', spent, share: spent / total, tone: null });
+    slices.push({ key: OTHER_KEY, category: 'other', spent, share: spent / total, tone: null });
   }
   return { total, slices };
 }
