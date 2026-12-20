@@ -152,6 +152,19 @@ export function storeInboxKey(cfg, name, key) {
   return { key: redactKey(k), field };
 }
 
+// ---------- draft-only mode ----------
+// email_mode: draft_only locks email to drafts: nothing in the secretary can send, whatever
+// permission_send_email says. Any value other than "normal" counts as draft_only, so a typo fails
+// closed. It changes only through the paths every setting uses (Settings.md, `sec init --set`,
+// the wizard, the dashboard's Settings page), never through `sec note` or the dashboard chat.
+export const EMAIL_MODES = ['normal', 'draft_only'];
+export const emailDraftOnly = (s) => String(s?.email_mode ?? 'normal').trim().toLowerCase() !== 'normal';
+export const DRAFT_ONLY_MESSAGE = 'email_mode is "draft_only": the secretary never sends email, so nothing was sent. Save a draft instead (the email tool\'s drafts, or `sec email draft`). To allow sending again, change email_mode in Settings (the dashboard\'s Settings page, Settings.md, or `sec init` in your own terminal), then permission_send_email still applies.';
+export class DraftOnlyError extends Error {
+  constructor(message = DRAFT_ONLY_MESSAGE) { super(message); this.exitCode = 3; this.code = 'draft_only'; }
+}
+export function assertCanSendEmail(s) { if (emailDraftOnly(s)) throw new DraftOnlyError(); }
+
 export const API_BACKENDS = {
   resend: {
     from: (inbox) => inbox.from,
@@ -159,7 +172,11 @@ export const API_BACKENDS = {
       const { key, source } = inboxKeyFor(cfg.pointer, inbox);
       return { from: inbox.from || '', key: key ? redactKey(key) : '', key_source: source };
     },
-    client: (cfg, inbox, opts = {}) => createResend({ key: inboxKeyFor(cfg.pointer, inbox).key, ...opts }),
+    // send() checks draft-only itself, so no caller can reach the API with the lock on.
+    client: (cfg, inbox, opts = {}) => {
+      const c = createResend({ key: inboxKeyFor(cfg.pointer, inbox).key, ...opts });
+      return { ...c, send: (...args) => { assertCanSendEmail(cfg.settings); return c.send(...args); } };
+    },
     key: (cfg, inbox) => inboxKeyFor(cfg.pointer, inbox).key,
   },
 };

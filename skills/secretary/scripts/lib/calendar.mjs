@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseCalendar, occurrences, emptyCalendar } from './ics.mjs';
 import { expandHome } from './config.mjs';
+import { cachedEvents } from './connector-cal.mjs';
 import { readAppleEvents } from './apple.mjs';
 
 export function cacheDir() {
@@ -108,7 +109,10 @@ export async function refreshFeeds(settings) {
 
 // `feedTtlMs` overrides the feed cache's age limit (0 = download now). `feeds_as_of` is when the
 // oldest feed copy used was downloaded (null without feeds).
-export async function collectEvents(settings, fromMs, toMs, { feeds = true, main = true, apple = true, feedTtlMs } = {}) {
+// With calendar_backend: connector, the connector's cached events (#64, connector-cal.mjs) are
+// added too, de-duplicated against feeds and Apple Calendar by UID, and by title + start when the
+// same calendar is also a feed (Google's iCal export uses other UIDs than its API).
+export async function collectEvents(settings, fromMs, toMs, { feeds = true, main = true, apple = true, connector = true, feedTtlMs } = {}) {
   const tz = settings.timezone;
   const all = []; const warnings = []; let feedsAsOf = null;
   if (main && settings.calendar_backend === 'remote-ics' && settings.calendar_file) {
@@ -142,8 +146,20 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
       }
     } catch (e) { warnings.push(`Apple Calendar: ${e.message}`); }
   }
+  let connectorAsOf = null;
+  if (connector && settings.calendar_backend === 'connector') {
+    const { events, cache } = cachedEvents(settings, fromMs, toMs);
+    connectorAsOf = cache?.fetched_at ?? null;
+    const key = (e) => `${String(e.summary || '').trim().toLowerCase()}|${e.start}`;
+    const byUid = new Set(all.filter((e) => e.uid).map((e) => `${e.uid}|${e.start}`));
+    const byTitle = new Set(all.map(key));
+    for (const e of events) {
+      if ((e.uid && byUid.has(`${e.uid}|${e.start}`)) || byTitle.has(key(e))) continue;
+      all.push(e);
+    }
+  }
   all.sort((a, b) => a.start - b.start);
-  return { events: all, warnings, feeds_as_of: feedsAsOf };
+  return { events: all, warnings, feeds_as_of: feedsAsOf, connector_as_of: connectorAsOf };
 }
 
 export function fillTemplate(tpl, vars) {
