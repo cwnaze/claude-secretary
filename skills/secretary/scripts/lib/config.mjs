@@ -264,6 +264,7 @@ Each outbound action is one of:
   \`calendar_publish_command\` to upload it (default: Cloudflare R2 via wrangler).
   Placeholders: \`{file}\`, \`{bucket}\`, \`{key}\`.
 - **calendar_backend: connector** — Claude uses a connected calendar tool (Google, Outlook).
+  **calendar_connector** names it (default \`claude_ai_Google_Calendar\`).
 - **calendar_feeds** — extra read-only ICS URLs (e.g. Canvas, iCloud public calendar
   links) counted as busy time. Works on any computer. Not stored in this note: feed
   links often contain private keys, so they're kept in \`~/.claude-secretary.json\` on
@@ -332,6 +333,9 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
   speech recognition and speech; Chrome sends audio to Google, Safari to Apple). Typing works
   either way. **voice_name** (blank: the system voice), **voice_rate** (0.8 to 1.4) and
   **voice_handsfree** (keep listening after each reply) tune it.
+- **chat_max_turns** — steps the dashboard chat may take for one message (5 to 60). The chat
+  can read and edit your notes and run most \`sec\` commands; calendar and study changes follow
+  **permission_manage_calendar**.
 
 ## Study (students only)
 Off unless \`study_support: on\`. Then the secretary reads exams and assignments from your

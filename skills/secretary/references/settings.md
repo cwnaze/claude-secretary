@@ -40,6 +40,7 @@ backends", "Several inboxes" and "Bank sync" below.
 | Key | Default | Meaning |
 |---|---|---|
 | `calendar_backend` | remote-ics | `remote-ics` or `connector` |
+| `calendar_connector` | claude_ai_Google_Calendar | The MCP server name of the calendar connector (`mcp__<name>__list_events`), used with `calendar_backend: connector` by the dashboard chat |
 | `calendar_file` | `<root>/calendar.ics` | Local master ICS (remote-ics) |
 | `calendar_public_url` | — | URL clients subscribe to; used by `sec ics pull` |
 | `calendar_bucket` / `calendar_key` | — | Filled into `{bucket}` / `{key}` |
@@ -177,6 +178,7 @@ Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 | `voice_name` | (blank) | Browser voice name for spoken replies; blank = the system voice. Up to 100 characters |
 | `voice_rate` | 1 | Speaking speed, 0.8 to 1.4 |
 | `voice_handsfree` | false | Keep listening after each reply (continuous conversation) |
+| `chat_max_turns` | 25 | Steps the dashboard chat may take for one message before it stops (5–60) |
 
 ## Other
 | Key | Default | Meaning |

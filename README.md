@@ -383,12 +383,16 @@ follow-up. Replies are short and read aloud in the voice and speed you pick.
 
 How it works: the dashboard runs your own Claude Code on this computer (`claude -p` with the
 Secretary plugin, one conversation per browser tab, **New session** to start over). No API key or
-hosted service. That session may only use `sec` and your connectors' read and draft tools. It can't
-send email, invites or messages, and it never changes your calendar itself: it proposes the change,
-and the dashboard applies your **Change your calendar** permission. On *Ask* you get a card with
-**Confirm** and **Cancel** (or say "yes" or "no"), and nothing changes until you confirm. *Auto*
-makes the change at once, *Off* refuses. Each change is logged to `Log.md` with "(via voice)". Only
-events the secretary made can be changed from here, on the calendar-file backend.
+hosted service. That session can use `sec` (except keys, setup, the scheduler and the audit log),
+your connectors' read and draft tools, and the notes in your vault: it reads and edits them in
+place, following your vault's `CLAUDE.md`, but never touches `Settings.md`, `Log.md`, `.obsidian`
+or `.git`. It can't send email, invites or messages. Calendar changes and study bookings follow your
+**Change your calendar** permission. On *Ask* you get a card with **Confirm** and **Cancel** (or say
+"yes" or "no"), and nothing changes until you confirm. *Auto* makes the change at once, *Off*
+refuses. This works with the calendar file and with a connected calendar such as Google Calendar
+(`calendar_connector`). Each change is logged to `Log.md` with "(via voice)". On the calendar-file
+backend only events the secretary made can be changed from here. `chat_max_turns` (default 25) caps
+the steps one message may take.
 
 Privacy: speech is turned into text by your browser. Chrome sends the audio to Google's speech
 service; Safari uses Apple's (partly on the device). The dashboard never records or saves audio, and

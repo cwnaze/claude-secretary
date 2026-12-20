@@ -67,18 +67,26 @@ The secretary's own gated commands are checked twice:
 
   These are the reasons never to add `--confirmed` on your own.
 
-**Dashboard chat and voice** (`sec ui`, #52) run the user's own Claude Code
-(`claude -p --permission-mode dontAsk --permission-prompts none`) with only
-`Bash(sec *)` and the connector read/draft tools allowed, and the gated `sec`
-commands (`ics add|update|delete|publish`, `email send`, `study plan --book`,
-`study reschedule`, `plaid unlink`, `schedule`) denied. Nobody can answer a
-permission prompt there, so a calendar change comes back as a proposal; the
-dashboard server checks it field by field and applies `manage_calendar`: `off`
-refuses, `ask` shows a confirm card and runs `sec ics … --confirmed` only after
-the user's on-screen Confirm or spoken "yes", `auto` runs it at once. Only
-events the secretary made, never recurring or foreign ones (no `--force`).
-Email, invites and messages can never be sent from there. Actions are logged
-with "(via voice)" (`SECRETARY_SOURCE=voice` in that session's environment).
+**Dashboard chat and voice** (`sec ui`, #52, #68) run the user's own Claude Code
+(`claude -p --permission-mode dontAsk --permission-prompts none`) with `Bash(sec *)`,
+the connector read/draft tools and the vault's files allowed (Read/Edit/Write/Glob/Grep
+scoped to the vault; `Settings.md` and `Log.md`, `.obsidian`, `.git`, `.claude`,
+`.mcp.json` and `CLAUDE.md` write-denied; `Settings.md` and the key files read-denied).
+Denied in `sec`: the calendar and study writes (`ics add|update|delete|publish|pull`,
+`study plan --book`, `study reschedule`, `study engram link`), `email send`, keys
+(`plaid key|link|unlink`, `email key`), `init`, `uninstall`, `ui`, `schedule install|remove`,
+`log` and `duet log|setup`. Nobody can answer a permission prompt there, so a calendar
+or study change comes back as a proposal; the dashboard server checks it field by
+field and applies `manage_calendar`: `off` refuses, `ask` shows a confirm card and runs
+`sec … --confirmed` only after the user's on-screen Confirm or spoken "yes", `auto` runs
+it at once. On the calendar-file backend only events the secretary made, never recurring
+or foreign ones (no `--force`). With `calendar_backend: connector`, `auto` allows the
+connector's create/update/delete tools directly (with attendees they are `send_invites`,
+which the guard gates as usual); `ask` holds the change for Confirm, then one resumed
+turn gets that one write tool and a one-time pass (`lib/chat-confirm.mjs`, in the cache
+folder the session can't read) that the guard spends on the single matching call.
+Email, invites and messages can never be sent from there. Actions are logged with
+"(via voice)" (`SECRETARY_SOURCE=voice` in that session's environment).
 
 On exit 4, show the user the exact email (`--dry-run` prints it) and add
 `--confirmed` only after an explicit yes. Never add `--confirmed` on your own,
