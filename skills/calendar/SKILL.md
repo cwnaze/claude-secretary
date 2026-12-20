@@ -126,14 +126,17 @@ and keep their times: never shrink or split them.
 
 - **remote-ics**: `sec ics add` and `sec ics update` already merge touching
   blocks with exactly the same title on that day (secretary-made only) and list
-  them under `merged` (before → after). Include that in your report.
+  them under `merged` (before → after; `kept_from_removed` says the kept block
+  took their description or location). Blocks with different locations are
+  never merged and show under `skipped`. Include that in your report.
   `sec ics merge --date <day> --dry-run` shows what else would merge; run it
   with `--confirmed --publish` after the user's yes under `ask` (it deletes
   events). Events made elsewhere need `--force`, after confirming.
 - **connector**: after any add or update through the calendar tools, list that
   day and look for events with exactly the same title where one ends when the
-  next starts. Show the user before → after, then extend the first (keep its
-  description) and delete the rest. This deletes an event, so it follows
+  next starts. Show the user before → after, then extend the first, add the
+  others' descriptions to it (and their location if it has none) and delete
+  the rest. Blocks in different locations stay separate. This deletes an event, so it follows
   `manage_calendar` like any other change.
 
 ## Scheduling with other people

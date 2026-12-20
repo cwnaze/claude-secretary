@@ -2091,3 +2091,30 @@ test('CLI: ics merge, and add/update merge blocks that now touch (#72)', () => {
   assert.equal(cal.events.filter((e) => e.summary === 'Other').length, 1);
   assert.equal(cal.events.filter((e) => e.summary === 'Task').length, 2, 'the --no-merge block is still separate');
 });
+
+test('merge keeps what the user wrote on every block; different locations stay apart (#72 review)', () => {
+  const { home, run } = sandbox();
+  const ics = path.join(home, 'cal.ics');
+  let text = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nEND:VCALENDAR\r\n';
+  text = addEvent(text, { uid: 'k1', summary: 'Task', startMs: T(9), endMs: T(10), description: 'first' });
+  text = addEvent(text, { uid: 'g1', summary: 'Gym', startMs: T(12), endMs: T(13), location: 'North gym' });
+  fs.writeFileSync(ics, text);
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `calendar_file=${ics}`, '--set', `timezone=${NY}`, '--set', 'permission_manage_calendar=auto').code, 0);
+  // The reviewer's case: the new block's description and location are not lost.
+  let r = run('ics', 'add', '--summary', 'Task', '--start', '2026-11-10T10:00', '--end', '2026-11-10T11:00', '--description', 'chapter 3 notes', '--location', 'Library');
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.merged[0].kept_from_removed, ['description', 'location']);
+  let cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
+  const task = cal.events.filter((e) => e.summary === 'Task');
+  assert.equal(task.length, 1);
+  assert.equal(task[0].description, 'first\n\nchapter 3 notes');
+  assert.equal(task[0].location, 'Library');
+  // Same title, different places: not merged, reported as skipped.
+  r = run('ics', 'add', '--summary', 'Gym', '--start', '2026-11-10T13:00', '--end', '2026-11-10T14:00', '--location', 'South gym');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.merged, undefined);
+  cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
+  assert.equal(cal.events.filter((e) => e.summary === 'Gym').length, 2);
+  const m = run('ics', 'merge', '--date', '2026-11-10', '--dry-run');
+  assert.match(m.json.skipped[0].reason, /different locations/);
+});

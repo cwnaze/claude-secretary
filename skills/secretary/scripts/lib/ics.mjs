@@ -442,12 +442,26 @@ export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = '
         skipped.push({ summary: first.ev.summary, uids: [last.ev.uid, next.ev.uid], reason: 'not created by the secretary (use --force)' });
         break;
       }
+      // Two different places can't become one block: leave them for the user to decide.
+      const where = run.map((r) => r.ev.location.trim()).find(Boolean);
+      if (where && next.ev.location.trim() && next.ev.location.trim() !== where) {
+        skipped.push({ summary: first.ev.summary, uids: [last.ev.uid, next.ev.uid], reason: `different locations ("${where}" and "${next.ev.location.trim()}")` });
+        break;
+      }
       run.push(next);
     }
     if (run.length < 2) continue;
     for (const r of run) used.add(r);
     if (only && !run.some((r) => r.ev.uid === only)) continue;
+    // Nothing the user wrote on a dropped block is lost: its description is added to the kept
+    // block's (each distinct text once), and its location fills in a kept block that has none.
+    const descs = [...new Set(run.map((r) => r.ev.description.trim()).filter(Boolean))];
+    const location = run.map((r) => r.ev.location.trim()).find(Boolean) || '';
+    const fold = {};
+    if (descs.join('\n\n') !== first.ev.description.trim()) fold.description = descs.join('\n\n');
+    if (location !== first.ev.location.trim()) fold.location = location;
     runs.push({
+      fold,
       summary: first.ev.summary,
       keep: first.ev.uid,
       drop: run.slice(1).map((r) => r.ev.uid),
@@ -459,12 +473,13 @@ export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = '
   return { runs, skipped: only ? skipped.filter((s) => s.uids.includes(only)) : skipped, warnings: [...new Set(warnings)] };
 }
 
-// Apply runs from mergeableRuns(): the first block of each run is extended to the run's end
-// (its description and other properties stay), the rest are deleted. Surgical like every edit.
+// Apply runs from mergeableRuns(): the first block of each run is extended to the run's end and
+// takes the others' descriptions (and a location if it had none); the rest are deleted. Its other
+// properties stay. Surgical like every edit.
 export function applyMerges(text, runs, now = Date.now()) {
   let next = text;
   for (const run of runs) {
-    next = rewriteEvent(next, run.keep, (ev) => patchEventLines(ev, { startMs: run.start, endMs: run.end }, now));
+    next = rewriteEvent(next, run.keep, (ev) => patchEventLines(ev, { startMs: run.start, endMs: run.end, ...(run.fold || {}) }, now));
     for (const uid of run.drop) next = rewriteEvent(next, uid, () => []);
   }
   return next;
