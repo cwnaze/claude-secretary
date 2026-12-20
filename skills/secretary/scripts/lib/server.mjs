@@ -266,7 +266,8 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         }
       }
       if (req.method === 'POST' && url.pathname === '/api/tts') {
-        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Reading aloud only works from the dashboard page.' });
+        // The hosting config too: a hosted dashboard's own origin may read aloud (#106).
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Reading aloud only works from the dashboard page.' });
         let cfg;
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         return await ttsSpeak(req, res, cfg, tts);
