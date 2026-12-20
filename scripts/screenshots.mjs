@@ -66,7 +66,7 @@ sec(['init', '--non-interactive', '--vault', VAULT,
   '--set', `calendar_file=${join(HOME, 'calendar.ics')}`,
   '--set', 'calendar_publish_command=true',
   '--set', 'work_start=08:30', '--set', 'work_end=18:00', '--set', 'hard_stop=22:00',
-  '--set', 'news=off', '--set', 'voice=on',
+  '--set', 'news=off', '--set', 'voice=on', '--set', 'time_group_by=prefix',
   '--set', 'study_support=on', '--set', 'school=Demo University', '--set', 'term_name=Spring 2027',
 ]);
 
@@ -253,8 +253,8 @@ const prepare = {
   // The spending donut, budget rings and savings goals, below the bank sync panel.
   expenses: async (p) => {
     await p.evaluate(() => {
-      const el = document.querySelector('section[aria-label="Budget"]');
-      if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 24);
+      const el = [...document.querySelectorAll('h2')].find((h) => /where it went/i.test(h.textContent || ''));
+      if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 150);
     });
     await p.waitForTimeout(500);
   },
