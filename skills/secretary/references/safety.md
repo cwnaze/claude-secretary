@@ -112,6 +112,16 @@ it at dashboard.plaid.com. The link page's CSP follows Plaid's documented Link p
 to the environment's Plaid host).
 Sync never deletes a note: a transaction the bank drops gets `status: removed`.
 
+## Draft-only email
+`email_mode: draft_only` is a lock, not a permission level: email can only be drafted, whatever
+`permission_send_email` says. `permission()` reports `send_email` as `off`, so `sec email send`
+exits 3 before any request, the Resend client refuses to send, and the guard hook denies every
+MCP send tool and `sec email send` in Bash in every session (interactive, scheduled, Duet, the
+dashboard chat). Drafts (the email tool's create-draft tool, `sec email draft`) still work. Any
+value but `normal` counts as locked. Only the user changes it back, where every setting changes:
+Settings.md, `sec init --set`, the wizard or the dashboard's Settings page. `sec note` refuses
+Settings.md and the dashboard chat can't run `sec init` or `sec config`, so no agent can unlock it.
+
 ## The dashboard
 `sec ui` reads freely and writes narrowly. Every write is a POST from the dashboard page itself
 (localhost Host and Origin, `Sec-Fetch-Site`, a JSON body, a size cap, a strict body), and each

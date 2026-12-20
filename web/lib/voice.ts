@@ -10,7 +10,7 @@ export type ChatEvent =
   | { type: 'status'; text: string }
   | { type: 'notice'; text: string }
   | { type: 'proposal'; id: string; title: string; detail: string; action: string }
-  | { type: 'action'; ok: boolean; text: string; cancelled?: boolean }
+  | { type: 'action'; ok: boolean; text: string; cancelled?: boolean; draft?: boolean }
   | { type: 'done'; text: string; pending: string | null }
   | { type: 'error'; error: string; message: string };
 

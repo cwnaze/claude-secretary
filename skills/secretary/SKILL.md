@@ -72,6 +72,13 @@ is `ask`. If a call is denied by the guard, don't retry it or look for another
 route (e.g. a different tool or a Bash command) — draft instead and tell the
 user. `sec ics` enforces `manage_calendar` itself.
 
+**Draft-only email.** When `email_mode` is `draft_only` (`sec config`), email is
+locked to drafts: `sec can send_email` says `off` whatever `permission_send_email`
+is, `sec email send` exits 3 and the guard denies every send tool. Never look for
+another way to send. Save drafts (the email tool's create-draft tool, or `sec email
+draft`) and tell the user where they are. If they ask to send, say email is locked to
+drafts and only they can change `email_mode` in Settings; never change it yourself.
+
 After any outbound action, record it: `sec log --action send_email --target
 "jane@x.com" --summary "Re: Q3 plan"` (calendar commands log themselves).
 

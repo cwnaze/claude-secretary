@@ -10,7 +10,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { studyOn } from './config.mjs';
+import { studyOn, emailDraftOnly } from './config.mjs';
+import { classify } from './guard.mjs';
 
 export const BRIEF_KINDS = ['morning', 'evening'];
 export const KINDS = [...BRIEF_KINDS, 'study'];
@@ -61,8 +62,11 @@ export function scheduledJobs(settings) {
 export function claudeArgs(kind, settings) {
   // The study scan only needs the helper; it never sends, books or asks.
   if (kind === 'study') return ['-p', '/secretary:study scan scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)'];
-  const tools = (settings.briefing_allowed_tools || []).map(String).filter(Boolean);
+  let tools = (settings.briefing_allowed_tools || []).map(String).filter(Boolean);
   for (const t of tools) if (unsafeValue(t)) throw new Error(`briefing_allowed_tools entry "${t}" contains characters that aren't allowed`);
+  // Draft-only mode: a send tool never goes on an unattended run's allow list (the guard hook
+  // denies it anyway; this keeps the run from trying).
+  if (emailDraftOnly(settings)) tools = tools.filter((t) => !t.startsWith('mcp__') || classify(t, {}) !== 'send_email');
   return [
     '-p', `/secretary:briefing ${kind} scheduled`,
     '--permission-mode', 'dontAsk',

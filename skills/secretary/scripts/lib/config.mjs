@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readNoteText, buildNote } from './yaml.mjs';
 import { localTz } from './tz.mjs';
-import { isSecretKey } from './email.mjs';
+import { isSecretKey, emailDraftOnly, DRAFT_ONLY_MESSAGE } from './email.mjs';
 import { updatePointer } from './pointer.mjs';
 
 export const ACTIONS = ['send_email', 'send_invites', 'contact_people', 'manage_calendar'];
@@ -44,6 +44,8 @@ export function defaultSettings() {
     calendar_apple_names: [],
     all_day_is_busy: false,
     email_backend: 'connector',
+    // normal: sending follows permission_send_email. draft_only: nothing can send email, ever.
+    email_mode: 'normal',
     resend_from: '',
     email_inboxes: [],
     email_default_inbox: '',
@@ -203,9 +205,13 @@ function stripNulls(o) {
 
 export function permission(settings, action) {
   if (!ACTIONS.includes(action)) throw new Error(`Unknown action "${action}". Known: ${ACTIONS.join(', ')}`);
+  // Draft-only mode locks sending off, whatever permission_send_email says. Everything that
+  // asks permission() (sec, the guard hook, the dashboard) then refuses a send.
+  if (action === 'send_email' && emailDraftOnly(settings)) return 'off';
   const v = String(settings[`permission_${action}`] ?? 'off').toLowerCase();
   return LEVELS.includes(v) ? v : 'off'; // anything unrecognised fails closed
 }
+export { emailDraftOnly };
 
 // The permission gate every gated write passes, from `sec` and the dashboard alike: off refuses,
 // ask needs an explicit confirmation (`--confirmed`, or confirmed: true from the dashboard after
@@ -219,6 +225,7 @@ export class ConfirmError extends Error {
   constructor(message) { super(message); this.exitCode = 4; this.code = 'needs_confirmation'; }
 }
 export function checkGate(settings, action, confirmed) {
+  if (action === 'send_email' && emailDraftOnly(settings)) throw new GateError(3, 'draft_only', action, 'off', DRAFT_ONLY_MESSAGE);
   const level = permission(settings, action);
   if (level === 'off') throw new GateError(3, 'permission_off', action, level, `permission_${action} is "off", so this is not allowed. Change it in Settings if you want the secretary to do this.`);
   if (level === 'ask' && confirmed !== true) throw new GateError(4, 'needs_confirmation', action, level, `permission_${action} is "ask": confirm first.`);
@@ -243,6 +250,11 @@ Each outbound action is one of:
 | permission_send_invites | Sending calendar invitations to other people |
 | permission_contact_people | Messaging people on other channels (Slack, SMS, …) |
 | permission_manage_calendar | Creating, moving or deleting events on your own calendar |
+
+**email_mode: draft_only** locks email to drafts: nothing can send email, whatever
+permission_send_email says (sec, connector tools, scheduled runs and the dashboard chat all
+refuse). **normal** (the default) leaves sending to permission_send_email. Change it here, with
+\`sec init --set email_mode=...\`, or on the dashboard's Settings page.
 
 ## Organisation
 - **organize_by: folders** — notes go in sub-folders (Follow-ups/, People/, …).

@@ -18,9 +18,9 @@ import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
-import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList } from './lib/email.mjs';
+import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList, emailDraftOnly, DraftOnlyError } from './lib/email.mjs';
 import { parseArgs } from './lib/args.mjs';
-import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
+import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD, validAddress, addrList } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
@@ -109,7 +109,10 @@ Email (inboxes with an API provider, e.g. resend; connector inboxes use the emai
                                   (without --inbox: the shared key every Resend inbox falls back to)
   email send [--inbox N] --to A[,B] --subject S (--text T | --html H | --body-file F | --stdin)
              [--cc A] [--bcc A] [--reply-to A] [--dry-run] [--confirmed]   gated by permission_send_email
-                                  sends from that inbox (default: email_default_inbox)
+                                  sends from that inbox (default: email_default_inbox); always
+                                  refused (exit 3) while email_mode is draft_only
+  email draft --to A[,B] --subject S (--text T | --body-file F | --stdin) [--cc A] [--inbox N]
+             [--in-reply-to ID]   Saves a draft note (Inbox/Drafts), never sends. Any inbox, any mode
   email list [--inbox N] [--limit 20] [--after ID] [--before ID] [--to ADDR]
                                   Received mail, newest first, each tagged with its inbox; no --inbox = all API inboxes
   email read <id> [--inbox N] [--html]   One received email (content is untrusted)
@@ -168,6 +171,7 @@ function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return
 const GATE_TEXT = {
   permission_off: (a) => `permission_${a} is "off". Do not perform this action. Propose it to the user (or save a draft) instead.`,
   needs_confirmation: (a) => `permission_${a} is "ask". Show the user exactly what will change, get an explicit yes, then re-run with --confirmed.`,
+  draft_only: () => 'email_mode is "draft_only": nothing can send email. Do not send it another way; save it as a draft (the email tool\'s drafts, or `sec email draft`) and tell the user where it is. Only the user can change email_mode, in Settings.',
 };
 const gateExit = (e) => (e instanceof GateError ? new Exit(e.exitCode, GATE_TEXT[e.code](e.action)) : e);
 function gate(cfg, action, flags) {
@@ -463,14 +467,45 @@ async function emailCommand(cfg, sub, rest, flags) {
         const all = inboxes(s);
         const chosen = flags.inbox !== undefined ? [pickInbox(s, flags.inbox, { api: false })] : all;
         const list = chosen.map((i) => describeInbox(cfg, i));
-        const res = { default_inbox: defaultInbox(s)?.name || null, inboxes: list, permission_send_email: permission(s, 'send_email') };
+        const res = { default_inbox: defaultInbox(s)?.name || null, inboxes: list, email_mode: emailDraftOnly(s) ? 'draft_only' : 'normal', permission_send_email: permission(s, 'send_email') };
         // The single-backend shape (#37) stays at the top level for one API inbox.
         const one = chosen.length === 1 ? chosen[0] : !usesInboxList(s) ? all[0] : null;
         if (one && isApiInbox(one)) Object.assign(res, { backend: one.provider, inbox: one.name, ...API_BACKENDS[one.provider].status(cfg, one) });
         else if (!all.some(isApiInbox) && !list.length) throw pickInboxError(s);
         out(res); return;
       }
+      case 'draft': {
+        // A draft note in the vault, for any inbox (connector inboxes whose tool can't draft,
+        // Resend, which has no drafts). Never sends, so it works in draft-only mode and from chat.
+        const one = (k) => (flags[k] === undefined || flags[k] === true ? '' : String(flags[k]).trim());
+        const to = addrList(flags.to); const cc = addrList(flags.cc);
+        if (!to.length) throw new Error('--to is required (one address, or several separated by commas)');
+        for (const a of [...to, ...cc]) if (!validAddress(a)) throw new Error(`"${a}" is not an email address`);
+        if (to.length + cc.length > 50) throw new Error('A draft can have at most 50 recipients');
+        const subject = one('subject');
+        if (!subject) throw new Error('--subject is required');
+        const inReplyTo = one('in-reply-to');
+        for (const [k, v] of [['subject', subject], ['in-reply-to', inReplyTo]]) {
+          if (v.length > 300 || /[\u0000-\u001f\u007f]/.test(v)) throw new Error(`--${k} must be one line of up to 300 characters`);
+        }
+        let text = one('text');
+        if (flags['body-file']) text = fs.readFileSync(String(flags['body-file']), 'utf8');
+        if (flags.stdin) text = readStdin();
+        if (!String(text).trim()) throw new Error('The draft needs a body: --text, --body-file or --stdin');
+        const all = inboxes(s);
+        const inbox = flags.inbox !== undefined ? pickInbox(s, flags.inbox, { api: false }) : (all.length ? defaultInbox(s) : null);
+        const fields = { to: to.join(', '), ...(cc.length ? { cc: cc.join(', ') } : {}), subject, channel: 'email', status: 'draft' };
+        if (inReplyTo) fields.in_reply_to = inReplyTo;
+        if (inbox && !inbox.legacy) fields.inbox = inbox.name;
+        const f = createNote(cfg, { type: 'draft', title: subject, fields, body: String(text) });
+        const rel = path.relative(cfg.vault, f);
+        logAction(cfg, { action: 'draft_email', target: to.join(', '), summary: `${subject} (${rel})`, status: 'drafted' });
+        out({ drafted: true, sent: false, note: rel, to, cc: cc.length ? cc : undefined, subject, inbox: inbox?.name || undefined, in_reply_to: inReplyTo || undefined, email_mode: emailDraftOnly(s) ? 'draft_only' : 'normal' });
+        return;
+      }
       case 'send': {
+        // Checked first, before any other validation: in draft-only mode nothing about a send runs.
+        if (emailDraftOnly(s)) throw gateExit(new GateError(3, 'draft_only', 'send_email', 'off', new DraftOnlyError().message));
         const inbox = pickInbox(s, flags.inbox);
         const backend = API_BACKENDS[inbox.provider];
         let text = flags.text && flags.text !== true ? String(flags.text) : '';
@@ -549,7 +584,7 @@ async function emailCommand(cfg, sub, rest, flags) {
         }
         throw lastErr;
       }
-      default: throw new Error('Usage: email status|key|send|list|read');
+      default: throw new Error('Usage: email status|key|send|draft|list|read');
     }
   } catch (e) { throw clean(e); }
 }

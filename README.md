@@ -177,6 +177,13 @@ Each is `off` (draft only), `ask` (Claude Code's approval prompt) or `auto`
 | `permission_contact_people` | off | send / post on Slack, Teams, Discord, SMS, … |
 | `permission_manage_calendar` | ask | create / update / delete events; `sec ics` writes |
 
+**Draft-only email.** Set `email_mode: draft_only` to lock email to drafts: nothing can
+send email, whatever `permission_send_email` says. `sec email send` refuses (exit 3), the
+Resend client refuses, the guard denies every send tool in every session (scheduled briefs,
+Claude Duet runs and the dashboard chat included), and drafts keep working (the email tool's
+drafts, or `sec email draft`). It changes back only where settings change: Settings.md,
+`sec init --set email_mode=normal`, the wizard or the dashboard's Settings page, never the chat.
+
 Change them in `Secretary/Settings.md`, with `/secretary:setup` or with
 `npx claude-secretary config`. Every outbound or calendar action, and every
 blocked attempt, is written to `Secretary/Log.md`.
@@ -379,7 +386,10 @@ The round button in the bottom-right corner of every page opens a chat with your
 or turn on **Voice** in Settings and talk: hold the mic (or press Space) to speak, tap it to start
 and stop, or switch on **Hands-free** to keep the conversation going after each reply. Speaking
 over a reply stops it. Ask what's on today, tell it about a change of plans, have it note a
-follow-up. Replies are short and read aloud in the voice and speed you pick.
+follow-up, or have it write an email ("draft a reply to Ana saying Thursday works"): it saves a
+draft in your email's drafts (or a draft note in the vault), tells you who it's to and the gist,
+and the chat shows **Draft saved, not sent**. It never sends. Replies are short and read aloud in
+the voice and speed you pick.
 
 How it works: the dashboard runs your own Claude Code on this computer (`claude -p` with the
 Secretary plugin, one conversation per browser tab, **New session** to start over). No API key or

@@ -66,9 +66,16 @@ const LABEL = {
   contact_people: 'message someone',
 };
 
-// level: 'off' | 'ask' | 'auto' | null (config unreadable)
-export function decide(action, level) {
+// level: 'off' | 'ask' | 'auto' | null (config unreadable). draftOnly: email_mode is draft_only
+// (permission() already reports send_email as off then; this only picks the wording).
+export function decide(action, level, { draftOnly = false } = {}) {
   if (!action) return null;
+  if (action === 'send_email' && draftOnly) {
+    return {
+      permissionDecision: 'deny',
+      permissionDecisionReason: 'Secretary plugin blocked this: email is locked to drafts (email_mode is "draft_only"), so nothing may send email, whatever permission_send_email says. Save it as a draft instead (the email tool\'s create-draft tool, or `sec email draft`) and tell the user where it is; do not retry with another tool. Only the user can change email_mode, in Settings.',
+    };
+  }
   if (level === 'auto') return null; // defer to the user's normal permission settings
   if (level === 'ask') {
     return {

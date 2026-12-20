@@ -5,7 +5,7 @@
 // no secretary config, so it never gets in the way of unrelated work.
 
 import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
-import { loadConfig, permission } from '../skills/secretary/scripts/lib/config.mjs';
+import { loadConfig, permission, emailDraftOnly } from '../skills/secretary/scripts/lib/config.mjs';
 import { logAction } from '../skills/secretary/scripts/lib/vault.mjs';
 
 function readStdin() {
@@ -44,7 +44,8 @@ async function main() {
   let decision = null; let action = null;
   for (const h of hits) {
     const level = readable ? permission(cfg.settings, h.action) : null;
-    const d = level === 'ask' && !h.confirmed ? null : decide(h.action, level);
+    const draftOnly = readable && h.action === 'send_email' && emailDraftOnly(cfg.settings);
+    const d = level === 'ask' && !h.confirmed ? null : decide(h.action, level, { draftOnly });
     if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = h.action; }
     if (decision?.permissionDecision === 'deny') break;
   }

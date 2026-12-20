@@ -22,7 +22,7 @@ import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resen
 import { CRED_FIELDS, ENVS as PLAID_ENVS, plaidCreds, redactId, validClientId, validSecret, CATEGORY_ENTRY } from './plaid.mjs';
 import {
   isInboxKey, parseInboxKey, inboxKey, isSecretKey, inboxSecretField, inboxKeyFor, validateInboxes, usesInboxList, inboxes,
-  INBOX_NAME, PROVIDERS,
+  INBOX_NAME, PROVIDERS, EMAIL_MODES,
 } from './email.mjs';
 
 export function obsidianConfigPaths() {
@@ -120,6 +120,7 @@ export function validateSettings(s) {
   // not tied to this machine's OS: Settings.md may sync to a Mac and a PC; non-Macs warn at read time
   if (!['off', 'macos'].includes(s.calendar_apple)) errs.push('calendar_apple must be off or macos');
   for (const a of ACTIONS) if (!LEVELS.includes(String(s[`permission_${a}`]))) errs.push(`permission_${a} must be off, ask or auto`);
+  if (!EMAIL_MODES.includes(String(s.email_mode ?? 'normal'))) errs.push(`email_mode must be ${EMAIL_MODES.join(' or ')}`);
   for (const k of ['briefing_morning', 'briefing_evening']) {
     const v = String(s[k] ?? '').trim();
     if (v && v !== 'off' && !TIME.test(v)) errs.push(`${k} must be HH:MM, or blank to turn it off`);
@@ -371,6 +372,8 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     // 6. Permissions
     if (interactive) log('\n-- Permissions --\n  off = never, only drafts   ask = show it and wait for your yes   auto = just do it (logged)');
     for (const a of ACTIONS) s[`permission_${a}`] = await choose(`  ${a}`, LEVELS, s[`permission_${a}`]);
+    if (interactive) log('  Email mode: normal = sending follows send_email above   draft_only = never send email, drafts only (locks send_email off)');
+    s.email_mode = await choose('  email_mode', EMAIL_MODES, String(s.email_mode ?? 'normal'));
 
     s.currency = await ask('Currency for expenses', s.currency);
 
