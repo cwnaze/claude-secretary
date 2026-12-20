@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Removed Claude Duet support (#48). Gone: `sec duet setup|status|test|log`, `lib/duet.mjs`, the settings `duet`, `duet_session_name` and `duet_triage_every_hours` (old keys in Settings.md are ignored), the wizard and `/secretary:setup` Duet questions, the skills' `duet` argument and Duet mode, `GET /api/duet`, the dashboard's Claude Duet section, Features row, "Runs with / Needs Claude Duet" notes and Today's Duet line. `sec schedule` (launchd/cron) is the scheduler again, no longer called legacy. The chat's allowed tool list (`sessionTools()`, `pluginState()`) moved unchanged to `lib/session-tools.mjs`. `sec schedule show` now lists `suggested_allowed_tools` for `briefing_allowed_tools`, and a scheduled brief with connector tools allowed also triages mail into reply drafts (draft only, like the Duet brief did).
 
 ## 1.1.1 — 2026-12-19
 - The pointer file (`~/.claude-secretary.json`, where API keys and feeds live) is changed under a lock file beside it, so a `sec` command and the dashboard saving at the same moment no longer drop each other's change (1.1.0 review, high). The Settings page's feed save and `sec init` now re-read it under that lock instead of writing back the copy they read earlier. A lock left by a crash is taken over.

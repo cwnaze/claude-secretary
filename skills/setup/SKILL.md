@@ -113,14 +113,10 @@ otherwise. Keep it to as few rounds as possible:
 10. **Briefing times** — a morning brief and an evening recap. Ask at what
    times / on which days (defaults 07:30 and 18:00, Mon–Fri).
    `--set briefing_morning=` (blank) turns one off.
-   **"Do you use Claude Duet?"** Duet is what runs secretary jobs on their own:
-   briefs with inbox triage, triage every few hours, bank sync, the study scan.
-   If yes: `duet=on`, the session name (`duet_session_name`, default
-   `Secretary`) and how often to triage in work hours
-   (`duet_triage_every_hours`, default 3, 0 = only with the briefs). If no:
+   Ask whether the briefs should run on their own. If yes, `sec schedule
+   install` after `sec init` runs them at those times (see below). If no,
    nothing runs on its own; they ask in Claude Code ("brief me", "triage my
-   inbox"). Only mention the legacy local scheduler (`sec schedule install`)
-   if they ask for automatic runs without Duet.
+   inbox").
 11. **Time tracking** — on by default: the dashboard shows Start and Finish on
    the block they're in, and Claude learns how long each kind of task really
    takes to size new blocks. Mention it in one line; ask only if they want it
@@ -134,7 +130,7 @@ otherwise. Keep it to as few rounds as possible:
     should start (`study_plan_lead_days`, default 10), preferred study times
     (`study_preferred_times`, e.g. `19:00-22:00`) and days (`study_days`, blank =
     work days). Mention the daily exam scan at `study_scan_time` (default 06:30,
-    `off` to skip; run by Claude Duet when `duet` is on) and that office hours
+    `off` to skip; runs on its own after `sec schedule install`) and that office hours
     in course notes are kept free when possible (`study_office_hours`:
     avoid | busy | off). After `sec init`, run `sec study courses sync` and `sec study scan`
     and show the courses and exams found; if the course codes look wrong, set
@@ -170,10 +166,10 @@ Only pass `--set` for values the user gave; omitted keys keep their defaults or
 previous values. Feed URLs often contain private tokens: don't echo them back
 in full. Every key: `${CLAUDE_SKILL_DIR}/../secretary/references/settings.md`.
 
-With `duet=on`, run `sec duet setup --text` after `sec init` and walk them
-through its steps (start the Remote Control session, add the standing rule in
-Duet, paste each routine). Only for a user who asked for local jobs without
-Duet: `sec schedule install` (legacy; details in the briefing skill).
+If they want briefs to run on their own: `sec schedule install` after
+`sec init` (details in the briefing skill). For mail in scheduled briefs, the
+connector tools from `sec schedule show` (`suggested_allowed_tools`) go in
+`briefing_allowed_tools`.
 
 ## 4. Verify
 

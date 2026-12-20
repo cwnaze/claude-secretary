@@ -3,7 +3,7 @@
 // alive between messages (stream-json in and out) and resumed by session id after it idles out.
 // It runs with the Secretary plugin, `--permission-mode dontAsk` and `--permission-prompts none`,
 // so nothing can stop to wait for an answer nobody can give, and it may use only `sec` and the
-// user's connector read/draft tools (sessionTools(), the same list Duet uses). Gated `sec`
+// user's connector read/draft tools (sessionTools() in lib/session-tools.mjs). Gated `sec`
 // commands are denied outright: the session never changes the calendar itself. It ends a reply
 // with a <proposal>{…}</proposal> line instead; this module checks the proposal, applies
 // permission_manage_calendar (off: refused; ask: the page shows Confirm/Cancel and the change
@@ -19,7 +19,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { permission, pointerPath } from './config.mjs';
-import { sessionTools, pluginState } from './duet.mjs';
+import { sessionTools, pluginState } from './session-tools.mjs';
 import { classify } from './guard.mjs';
 import { logAction } from './vault.mjs';
 
@@ -48,7 +48,7 @@ export const DENIED_SEC = [
   'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
   // Keys, settings, the log and the schedulers are never touched from chat.
-  'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec duet *)',
+  'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)',
   'Bash(sec schedule *)', 'Bash(sec init *)', 'Bash(sec config *)', 'Bash(sec ui *)', 'Bash(sec uninstall *)',
   'Bash(claude-secretary *)', 'Bash(npx claude-secretary *)',
 ];

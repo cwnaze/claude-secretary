@@ -139,25 +139,12 @@ Values: `off`, `ask`, `auto`. Anything else is treated as `off`.
 | `briefing_days` | mon–fri | Days both run |
 | `briefing_allowed_tools` | [`Bash(sec *)`] | Tools a scheduled run may use (`--allowedTools`); add connector read tools to include mail/calendar |
 
-These times drive the Claude Duet routines (below). With the **legacy local scheduler**, nothing
-runs until `sec schedule install` (re-run it after changes; `sec schedule remove` stops them).
+Nothing runs until `sec schedule install` (re-run it after changes; `sec schedule remove` stops them).
 macOS uses launchd agents, Linux crontab. `briefing_allowed_tools` entries may not contain quotes,
-`$`, `%`, `\` or other shell characters; with Duet they are the tools the session should be
-allowed to use without asking.
-
-## Claude Duet (always-on)
-| Key | Default | Meaning |
-|---|---|---|
-| `duet` | off | `on` if you use Claude Duet to run secretary jobs on a schedule. `sec duet setup` then prints the Remote Control session to start, Duet's standing rule and the routines to paste into Duet; `sec duet test` prints the one-off connection check. Also on the dashboard (Settings → Claude Duet) |
-| `duet_session_name` | Secretary | Name of the Claude Code Remote Control session Duet messages (`claude remote-control --name "<name>"`). Letters, numbers, spaces and `. _ -`, up to 60 characters |
-| `duet_triage_every_hours` | 3 | Inbox triage every N hours from `work_start` to `work_end` on `work_days`, skipping slots within an hour of a brief on days that have that brief. `0`: triage only with the morning and evening briefs (0–12) |
-
-Routines are generated only for what is on: the morning brief at `briefing_morning` and the
-evening wrap at `briefing_evening` on `briefing_days` (both include inbox triage when there is an
-inbox), triage every `duet_triage_every_hours`, bank sync every 4 hours from `work_start` to
-`hard_stop` while a bank is linked through Plaid, and the study scan at `study_scan_time` when
-`study_support` is on. Re-run `sec duet setup` after changing any of these and update the routines
-in Duet. Without Duet, none of these run on their own; each still works when asked in Claude Code.
+`$`, `%`, `\` or other shell characters. A scheduled brief checks mail only with your connector's
+read and draft tools in this list; `sec schedule show` lists them as `suggested_allowed_tools`.
+Old `duet`, `duet_session_name` and `duet_triage_every_hours` keys (Claude Duet support was removed
+in 1.2.0) are ignored and can be deleted.
 
 ## Time tracking
 | Key | Default | Meaning |
@@ -228,7 +215,7 @@ In Settings.md:
 | `study_days` | [] | Days study may be booked; blank = work_days |
 | `study_debrief` | true | Book a 30-minute debrief the day before each exam |
 | `study_office_hours` | avoid | Office hours in course notes (`office_hours`) when booking study blocks: `avoid` keeps them free unless no study window that day has room (the session then shows `over_office_hours`), `busy` never books over them, `off` ignores them |
-| `study_scan_time` | 06:30 | HH:MM each day the study scan runs (a Claude Duet routine, or the legacy `sec schedule install`); blank or `off` disables it. Only while `study_support` is on |
+| `study_scan_time` | 06:30 | HH:MM each day the study scan runs (run by `sec schedule install`); blank or `off` disables it. Only while `study_support` is on |
 | `exam_patterns` | exam, midterm, final, quiz, test | Whole words (any case) that mark an event as an assessment |
 | `course_pattern` | `\b[A-Z]{2,4}[ -]?\d{3,4}[A-Z]?\b` | Regular expression for course codes in event titles (CS101, COP3530, MATH 2210). Codes are compared ignoring spaces and hyphens |
 | `engram_home` | "" | Optional engram app (lessons, spaced-repetition reviews, practice exams). Blank: auto-detect from `$ENGRAM_CONFIG` or `~/.engram.json`; a path: that install (a folder with `engram.sh`); `off`: never use it. Only an `http://` URL on 127.0.0.1 / localhost / ::1 is used. Read-only: the secretary never runs engram or writes its files |
@@ -237,7 +224,7 @@ In Settings.md:
 School calendars come in through `calendar_feeds`: any LMS that exports an iCalendar link
 (Canvas, Blackboard, Moodle, Brightspace, Google Classroom…) works the same way.
 
-With Duet, the study scan routine sends `/secretary:study scan duet`. The legacy local study job
+The scheduled study job (`sec schedule install`)
 runs `claude -p "/secretary:study scan scheduled"` (only `Bash(sec *)`),
 or `sec study scan` directly when the npm package's `sec` is installed globally (outside the
 plugin cache, and verified to be claude-secretary's own `sec.mjs`). Its log is `~/.cache/claude-secretary/study-scan.log`.

@@ -1,6 +1,5 @@
 'use client';
 
-import { DuetNote } from './Duet';
 import { useEffect, useMemo, useState } from 'react';
 import { Confirm, Outcome, RunButton, useAction } from './Action';
 import { act, saveSettings } from '@/lib/act';
@@ -142,7 +141,6 @@ export function StudyTools({ onChange }: { onChange: () => void }) {
         <RunButton small busy={courses.busy} onClick={() => courses.run()} title="Reads course codes from your calendar and makes a note per course">{courses.busy ? 'Syncing courses' : 'Sync courses'}</RunButton>
         <RunButton small busy={scan.busy} onClick={() => scan.run()} title="Finds exams and quizzes on your calendar and feeds">{scan.busy ? 'Scanning' : 'Scan for exams'}</RunButton>
       </div>
-      <DuetNote job="study">The daily scan runs only on a schedule with it; Scan for exams works any time.</DuetNote>
       {c && (c.ok ? <Outcome tone="ok">{c.data.created.length ? `Added ${c.data.created.map((x) => x.code).join(', ')}.` : `${plural(c.data.found, 'course')} found, none new.`}</Outcome> : <Outcome tone="alert">{c.message}</Outcome>)}
       {sc && (sc.ok ? (
         <Outcome tone="ok">
