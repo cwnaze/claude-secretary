@@ -104,7 +104,7 @@ Study (only with study_support: on)
   study whatif <course> [--target A-|85]   Score needed on the remaining work (every letter without --target)
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--host 127.0.0.1] [--open]   Serve the web dashboard (actions follow your permissions).
-                                 Only 127.0.0.1 unless dashboard_auth is set; see docs/hosting.md
+                                 Only 127.0.0.1 unless dashboard_auth is set (sec hosting status)
 Cloud hosting (settings on this computer only; never in the vault or the Settings page)
   hosting status                  Auth mode, public address, Access team/AUD (set or not), problems
   hosting set [--auth off|cloudflare-access|password] [--public-url https://...] [--access-team T]

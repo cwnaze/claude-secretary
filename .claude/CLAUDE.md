@@ -65,10 +65,7 @@ skills/secretary/scripts/lib/
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
-  server.mjs    `sec ui`: http server (127.0.0.1 unless hosting auth is on), Host check, GET/HEAD except POST /api/settings and POST /api/timelog (allowed Origin + JSON + size cap), serves ui/ + /api/*
-  hosting.mjs   cloud hosting: hostingConfig() (pointer/env: dashboard_auth, dashboard_public_url, access_team/aud, dashboard_hosts, password hash),
-                checkServe() (refuses a public URL or non-loopback bind with auth off), Cloudflare Access JWT verifier, scrypt passphrase + sessions,
-                systemd units and Caddyfile. Docs in docs/hosting.md, deploy files in deploy/ (not shipped to npm)
+  server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings and POST /api/timelog (localhost Origin + JSON + size cap), serves ui/ + /api/*
   dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
   study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
   pointer.mjs   atomic read-modify-write of ~/.claude-secretary.json (mode 600)

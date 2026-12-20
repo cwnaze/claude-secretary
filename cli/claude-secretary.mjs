@@ -48,7 +48,7 @@ Options
                                the published copy is not touched; asks first
   -y, --yes                    uninstall: don't ask before deleting
   --port <n>                   ui: port for the dashboard (default: 7410)
-  --host <addr>                ui: address to listen on (default: 127.0.0.1; others need dashboard_auth, see docs/hosting.md)
+  --host <addr>                ui: address to listen on (default: 127.0.0.1; others need dashboard_auth: sec hosting status)
 
 Inside Claude Code you can do the same with:
   /plugin marketplace add ${DEFAULT_SOURCE}
