@@ -65,8 +65,10 @@ span.evBtn { cursor: default; }
 .ev[style][data-state='past']::after { opacity: 0.45; }
 .ev[style][data-state='cancelled']::after { opacity: 0.25; }
 .ev[data-break]::after { content: ''; position: absolute; left: 1px; top: 12px; bottom: 12px; width: 0; border-left: 2px dotted var(--line); }
-.ev[data-break] .what b { font-weight: 500; color: var(--headline); }
-.ev[data-break][data-state='past'] .what b { color: var(--muted); }
+/* Only the weight for every state; the color only for upcoming meals, so the past, cancelled and
+   now colors above still apply to meal rows. */
+.ev[data-break] .what b { font-weight: 500; }
+.ev[data-break][data-state='later'] .what b { color: var(--headline); }
 .notice { margin-top: 12px; color: var(--alert); font-size: 13.5px; }
 ul.notice li + li { margin-top: 4px; }
 .asOf { margin-top: 12px; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
