@@ -115,18 +115,24 @@ otherwise. Keep it to as few rounds as possible:
 9. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,
    `manage_calendar: ask`. Explain off / ask / auto in one line each. Never
-   suggest `auto` yourself.
+   suggest `auto` yourself. Then ask whether email should be **draft only**
+   (`--set email_mode=draft_only`): nothing can ever send email, whatever
+   `send_email` says; drafts still work. Default `normal`.
 10. **Briefing times** — a morning brief and an evening recap. Ask at what
    times / on which days (defaults 07:30 and 18:00, Mon–Fri).
    `--set briefing_morning=` (blank) turns one off.
-   **"Do you use Claude Duet?"** Duet is what runs secretary jobs on their own:
-   briefs with inbox triage, triage every few hours, bank sync, the study scan.
-   If yes: `duet=on`, the session name (`duet_session_name`, default
-   `Secretary`) and how often to triage in work hours
-   (`duet_triage_every_hours`, default 3, 0 = only with the briefs). If no:
-   nothing runs on its own; they ask in Claude Code ("brief me", "triage my
-   inbox"). Only mention the legacy local scheduler (`sec schedule install`)
-   if they ask for automatic runs without Duet.
+   Ask how often to triage the inbox in work hours (`triage_every_hours`,
+   default 3, 0 = only with the briefs). Then ask whether these should run on
+   their own: if yes, `sec schedule install` after `sec init` sets up this
+   computer's scheduler (launchd on macOS, crontab on Linux) for the briefs,
+   inbox triage, bank sync (once a bank is linked) and the study scan. If no,
+   they ask in Claude Code ("brief me", "triage my inbox").
+   **News:** the morning brief ends with the last 24 hours of news, balanced
+   across left, center and right outlets (default topics: US news and breaking
+   world news). Ask which topics they want: presets `us`, `world`, `politics`,
+   `ai`, `tech`, `security`, `trade`, `business`, `science`, `health`,
+   `climate` (`news_topics`), plus their own phrases (`news_custom_topics`,
+   e.g. `global supply chain`); 8 at most. `news=off` if they don't want it.
 11. **Time tracking** — on by default: the dashboard shows Start and Finish on
    the block they're in, and Claude learns how long each kind of task really
    takes to size new blocks. Mention it in one line; ask only if they want it
@@ -140,7 +146,7 @@ otherwise. Keep it to as few rounds as possible:
     should start (`study_plan_lead_days`, default 10), preferred study times
     (`study_preferred_times`, e.g. `19:00-22:00`) and days (`study_days`, blank =
     work days). Mention the daily exam scan at `study_scan_time` (default 06:30,
-    `off` to skip; run by Claude Duet when `duet` is on) and that office hours
+    `off` to skip; runs on its own after `sec schedule install`) and that office hours
     in course notes are kept free when possible (`study_office_hours`:
     avoid | busy | off). After `sec init`, run `sec study courses sync` and `sec study scan`
     and show the courses and exams found; if the course codes look wrong, set
@@ -176,10 +182,8 @@ Only pass `--set` for values the user gave; omitted keys keep their defaults or
 previous values. Feed URLs often contain private tokens: don't echo them back
 in full. Every key: `${CLAUDE_SKILL_DIR}/../secretary/references/settings.md`.
 
-With `duet=on`, run `sec duet setup --text` after `sec init` and walk them
-through its steps (start the Remote Control session, add the standing rule in
-Duet, paste each routine). Only for a user who asked for local jobs without
-Duet: `sec schedule install` (legacy; details in the briefing skill).
+If they want jobs to run on their own, run `sec schedule install` after
+`sec init` and report what it installed (details in the briefing skill).
 
 ## 4. Verify
 

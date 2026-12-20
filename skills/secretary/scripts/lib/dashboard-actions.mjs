@@ -8,17 +8,19 @@
 
 import { permission, GateError, ConfirmError, studyOn, DEFAULT_COURSE_PATTERN } from './config.mjs';
 import { requireStudy, syncCourses, scan, parseCourse, classifyAssessment, deadlineShaped } from './study.mjs';
-import { planPreview, bookPlan, markSession } from './study-book.mjs';
+import { planPreview, bookPlan, markSession, publishLogged } from './study-book.mjs';
 import { recordGrade, standingFor, whatIf, parseScore } from './grades.mjs';
 import { detectEngram } from './engram.mjs';
 import { collectEvents, calendarFile } from './calendar.mjs';
+import { syncOnce } from './connector-cal.mjs';
 import { timeStats, timeRecords } from './timelog.mjs';
+import { reflow, ReflowError } from './reflow.mjs';
 import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
 import { scrub as scrubResend } from './resend.mjs';
 import {
   plaidCreds, plaidStatus, readStore, writeStore, userId, publicItem, clientFor, syncAll, completeLink,
-  storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS,
+  storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS, plaidSummary,
 } from './plaid.mjs';
 import { createLinkServer } from './plaid-link.mjs';
 import { logAction } from './vault.mjs';
@@ -269,9 +271,10 @@ async function emailTest(cfg, body) {
 
 export function scheduleView(cfg) {
   const kind = scheduler();
-  const wanted = scheduledJobs(cfg.settings).map((j) => ({ kind: j.kind, time: j.time, days: j.weekdays.length }));
+  const wanted = scheduledJobs(cfg.settings, { plaidLinked: linkedBanks() }).map((j) => ({ kind: j.kind, time: j.time, times: j.times.map((t) => t.time), days: j.weekdays.length }));
   let installed = [];
-  try { installed = installedJobs().map((j) => ({ kind: j.kind })); } catch { /* can't read: none */ }
+  // A job with several times is several crontab lines: one entry per kind.
+  try { installed = [...new Set(installedJobs().map((j) => j.kind))].map((kind) => ({ kind })); } catch { /* can't read: none */ }
   const same = wanted.length === installed.length && wanted.every((w) => installed.some((i) => i.kind === w.kind));
   return { scheduler: kind, supported: kind === 'launchd' || kind === 'cron', wanted, installed, in_sync: same, command: 'sec schedule install', remove_command: 'claude-secretary uninstall' };
 }
@@ -279,17 +282,20 @@ export function scheduleView(cfg) {
 // The same install/remove as `sec schedule install`: launchd agents or crontab lines that run
 // `claude -p` with the tools in briefing_allowed_tools (which the dashboard can't change).
 // Always behind the confirm step.
+// How many banks are linked (the bank sync job runs only while one is).
+function linkedBanks() { try { return plaidSummary()?.linked || 0; } catch { return 0; } }
+
 function scheduleAction(cfg, body) {
   fields(body, ['action', 'confirmed']);
   const action = text(body, 'action', { required: true, re: /^(install|remove)$/ });
-  if (!flag(body, 'confirmed')) throw new ConfirmError(action === 'install' ? 'This replaces your scheduled briefing jobs with the ones in Settings.' : 'This removes every scheduled briefing job.');
+  if (!flag(body, 'confirmed')) throw new ConfirmError(action === 'install' ? 'This replaces your scheduled jobs (briefs, inbox triage, bank sync, study scan) with the ones in Settings.' : 'This removes every scheduled secretary job.');
   const view = scheduleView(cfg);
   if (!view.supported) throw new ActionError(409, 'unsupported', `Scheduled jobs aren't supported on ${process.platform} yet. Use your system's task scheduler.`);
   if (action === 'remove') { const r = removeSchedule(); logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: 'removed from the dashboard' }); return { ...r, schedule: scheduleView(cfg) }; }
   if (!cfg.settingsFound) throw new ActionError(409, 'not_set_up', 'Save your settings first: no Settings.md yet.');
   const claude = findClaude();
   if (!claude) throw new ActionError(422, 'no_claude', 'Could not find the claude command. Run `sec schedule install --claude /path/to/claude` in a terminal.');
-  const r = installSchedule({ settings: cfg.settings, cwd: cfg.rootDir, claude, sec: findSec() });
+  const r = installSchedule({ settings: cfg.settings, cwd: cfg.rootDir, claude, sec: findSec(), plaidLinked: linkedBanks() });
   logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.time}`).join(', ') || 'none' });
   return { scheduler: r.scheduler, jobs: r.jobs.map((j) => ({ kind: j.kind, time: j.time })), schedule: scheduleView(cfg) };
 }
@@ -316,6 +322,7 @@ export function featuresView(cfg, links) {
     study: { status: studyOn(s) ? 'on' : 'off', school: s.school || '', term_name: s.term_name || '' },
     engram: { status: String(s.engram_home || '').trim().toLowerCase() === 'off' ? 'off' : eg ? 'detected' : 'not_detected', url: eg?.url || undefined },
     time: { status: s.time_tracking ? 'on' : 'off', finished },
+    day_plan: { status: String(s.day_planning || 'off') === 'on' ? 'on' : 'off', routines: Array.isArray(s.day_routines) ? s.day_routines.length : 0 },
     schedule: scheduleView(cfg),
   };
 }
@@ -325,14 +332,37 @@ export function timeView(cfg, { days = 0, now = Date.now() } = {}) {
   return { enabled: !!cfg.settings.time_tracking, ...st, now: formatLocal(now, cfg.settings.timezone) };
 }
 
+// After an early Finish on Today (#73): start the next block now, or take free time until it.
+// Same lib function and gate as `sec time reflow`; publishes when the upload command can run.
+async function timeReflow(cfg, body, { now }) {
+  fields(body, ['uid', 'choice', 'next_uid', 'at', 'dry_run', 'confirmed']);
+  const uid = text(body, 'uid', { max: 300, required: true });
+  const choice = text(body, 'choice', { required: true, re: /^(pull|free)$/ });
+  const nextUid = text(body, 'next_uid', { max: 300 }) || null;
+  const at = text(body, 'at', { re: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/ }) || null;
+  const dryRun = flag(body, 'dry_run');
+  let r;
+  try {
+    // dry_run: the server's own plan for the confirm step to show; `at` from it then pins the yes.
+    r = await reflow(cfg, { uid, choice, nextUid, at, dryRun, confirmed: flag(body, 'confirmed'), ...(now ? { now } : {}) });
+  } catch (e) {
+    if (e instanceof ReflowError) throw new ActionError(e.code === 'no_event' ? 404 : 409, e.code, e.message);
+    throw e;
+  }
+  if (dryRun) return r;
+  const pub = hasPublish(cfg.settings) ? publishLogged(cfg, `reflow ${r.finished.summary}`) : null;
+  const { file, backup, ...rest } = r;
+  return { ...rest, published: pub ? pub.status === 0 : false };
+}
+
 // ---------- dispatch ----------
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'schedule',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'schedule', 'time/reflow', 'calendar/connector-sync',
 ];
 
-export async function runAction(cfg, name, body, { links, now } = {}) {
+export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
   try {
     switch (name) {
       case 'study/preview': fields(body, ['pattern']); return await coursePreview(cfg, text(body, 'pattern', { max: 160 }));
@@ -349,6 +379,14 @@ export async function runAction(cfg, name, body, { links, now } = {}) {
       case 'email/key': return emailKey(cfg, body);
       case 'email/test': return await emailTest(cfg, body);
       case 'schedule': return scheduleAction(cfg, body);
+      case 'time/reflow': return await timeReflow(cfg, body, { now });
+      // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing
+      // written to the calendar or the vault. One at a time, at most every 30 seconds.
+      case 'calendar/connector-sync': {
+        fields(body, []);
+        if (cfg.settings.calendar_backend !== 'connector') throw new ActionError(409, 'not_connector', 'Your calendar is not a connector.');
+        return await syncOnce(cfg, { ...(connectorClaude !== undefined ? { claude: connectorClaude } : {}), ...(now ? { now } : {}) });
+      }
       default: throw new ActionError(404, 'not_found', 'No such action');
     }
   } catch (e) {
