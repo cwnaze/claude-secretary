@@ -111,10 +111,7 @@ test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; das
   there with no Secretary type counts as the folder's type (`type_from_folder: true`), so notes
   from before Secretary are seen. Duplicate titles get ` 2`, ` 3`.
 - **Permissions**: `permission_{send_email,send_invites,contact_people,manage_calendar}` ∈ `off|ask|auto`.
-  Defaults off/off/off/ask. Unknown values → `off`. `email_mode: draft_only` (any value but `normal`)
-  makes `permission()` return `off` for `send_email` whatever its level, `checkGate()` throw code
-  `draft_only`, and the Resend client's `send()` refuse (`assertCanSendEmail`, email.mjs), so every
-  send path below refuses. `sec email draft` writes a `draft` note and never sends. Enforced in three places:
+  Defaults off/off/off/ask. Unknown values → `off`. Enforced in three places:
   1. `sec ics add|update|delete|publish` and `sec email send` → `gate()` in sec.mjs (exit 3/4).
   2. `hooks/guard.mjs` on every MCP tool call: deny (off), Claude Code approval prompt (ask),
      no output (auto / unclassified / secretary not set up). Unreadable config → deny gated calls.
@@ -246,9 +243,6 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      `sec ics … --confirmed --publish` itself, never `--force`. Caps: reply time, messages, session
      age, sessions at once; the child dies on disconnect, timeout and reset. Tests in
      `test/chat.test.mjs` (fake stream-json `claude`).
-     Email drafts: on request the session saves one with a connector create-draft tool or `sec email
-     draft`; `draftCall()`/`draftSaved()` turn the tool result into an `action` event ("Draft saved,
-     not sent"). `draftPrompt()` adds the lock when `email_mode` is `draft_only`.
   Never add an endpoint that sends email, sends invites or messages anyone, or edits the calendar
   without `checkGate()`. Secrets (Plaid keys, Resend keys) go in through `bank/keys` / `email/key`
   to the pointer file and never come back out: responses say `set` or show the last four characters

@@ -327,11 +327,12 @@ function secInvocation(words) {
 // needn't prompt). `appended` (xargs) means more arguments arrive at run time, so the
 // command is treated as confirmed.
 export function classifySecArgs(args, { appended = false } = {}) {
-  const { pos, flags } = parseArgs(args);
+  const { pos, flags, multi } = parseArgs(args);
   if (flags.help) return null; // sec prints help and exits
   const [cmd, sub] = pos;
   const confirmed = appended || !!flags.confirmed;
   if (cmd === 'email' && sub === 'send') return flags['dry-run'] ? null : { action: 'send_email', confirmed };
+  if (cmd === 'init') return settingsChange(flags, multi.set);
   if (cmd === 'ics' && ['add', 'update', 'delete'].includes(sub)) return { action: 'manage_calendar', confirmed }; // no dry run for these
   if (cmd === 'ics' && sub === 'publish') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed: true }; // sec only refuses publish when off
   // Study plans write calendar events: `plan` only with --book (without it, a dry-run proposal),
@@ -339,6 +340,35 @@ export function classifySecArgs(args, { appended = false } = {}) {
   // `plan --book` ignores --dry-run, so it still counts.
   if (cmd === 'study' && sub === 'plan') return flags.book ? { action: 'manage_calendar', confirmed } : null;
   if (cmd === 'study' && (sub === 'reschedule' || (sub === 'engram' && pos[2] === 'link'))) return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed };
+  return null;
+}
+
+// `sec init` that could loosen what the secretary may do. Skills and unattended runs pre-allow
+// `Bash(sec *)`, so without this a model could turn its own permissions up, or lift the draft-only
+// lock, and then act. `unlock`: sets email_mode to anything but draft_only, or points the secretary
+// at another vault or root (whose Settings.md may not be locked). `loosen`: sets a permission_* to
+// ask or auto. The hook denies an unlock while email_mode is draft_only and asks for a loosen.
+export const SETTINGS_CHANGE = 'change_settings';
+export function settingsChange(flags, sets = []) {
+  const pairs = (sets || []).map((s) => { const t = String(s); const i = t.indexOf('='); return i < 1 ? null : [t.slice(0, i).trim().toLowerCase(), t.slice(i + 1).trim().toLowerCase()]; }).filter(Boolean);
+  const unlock = pairs.some(([k, v]) => k === 'email_mode' && v !== 'draft_only') || flags.vault !== undefined || flags.root !== undefined;
+  const loosen = pairs.some(([k, v]) => k.startsWith('permission_') && v !== 'off');
+  return unlock || loosen ? { action: SETTINGS_CHANGE, confirmed: true, unlock, loosen } : null;
+}
+
+// The hook's answer for a settings change. draftOnly: email_mode is draft_only now; null when
+// the config can't be read.
+export function decideSettings(hit, draftOnly) {
+  if (hit.unlock && draftOnly === true) {
+    return {
+      permissionDecision: 'deny',
+      permissionDecisionReason: 'Secretary plugin blocked this: email is locked to drafts (email_mode is "draft_only"), and only the user can lift that lock. Claude may not change email_mode, the vault or the root folder while it is on. Leave it as it is; the user can change it on the dashboard\'s Settings page, in Secretary/Settings.md, or by running `sec init` in their own terminal.',
+    };
+  }
+  // Settings unreadable: an unlock may be lifting a lock that can't be seen, so it asks too.
+  if (hit.loosen || (hit.unlock && draftOnly === null)) {
+    return { permissionDecision: 'ask', permissionDecisionReason: 'Secretary plugin: this turns up what the secretary may do on your behalf (a permission_* or email_mode setting, or another vault). Approve only if you asked for exactly this change.' };
+  }
   return null;
 }
 

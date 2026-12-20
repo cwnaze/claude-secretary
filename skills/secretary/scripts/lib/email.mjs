@@ -159,7 +159,7 @@ export function storeInboxKey(cfg, name, key) {
 // the wizard, the dashboard's Settings page), never through `sec note` or the dashboard chat.
 export const EMAIL_MODES = ['normal', 'draft_only'];
 export const emailDraftOnly = (s) => String(s?.email_mode ?? 'normal').trim().toLowerCase() !== 'normal';
-export const DRAFT_ONLY_MESSAGE = 'email_mode is "draft_only": the secretary never sends email, so nothing was sent. Save a draft instead (the email tool\'s drafts, or `sec email draft`). To allow sending again, change email_mode in Settings (the dashboard\'s Settings page, `sec init --set email_mode=normal`, or Settings.md), then permission_send_email still applies.';
+export const DRAFT_ONLY_MESSAGE = 'email_mode is "draft_only": the secretary never sends email, so nothing was sent. Save a draft instead (the email tool\'s drafts, or `sec email draft`). To allow sending again, change email_mode in Settings (the dashboard\'s Settings page, Settings.md, or `sec init` in your own terminal), then permission_send_email still applies.';
 export class DraftOnlyError extends Error {
   constructor(message = DRAFT_ONLY_MESSAGE) { super(message); this.exitCode = 3; this.code = 'draft_only'; }
 }

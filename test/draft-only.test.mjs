@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, defaultSettings, permission, checkGate, GateError, emailDraftOnly } from '../skills/secretary/scripts/lib/config.mjs';
 import { API_BACKENDS, DraftOnlyError, EMAIL_MODES } from '../skills/secretary/scripts/lib/email.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
-import { decide, classify } from '../skills/secretary/scripts/lib/guard.mjs';
+import { decide, classify, classifyBash, decideSettings } from '../skills/secretary/scripts/lib/guard.mjs';
 import { claudeArgs } from '../skills/secretary/scripts/lib/schedule.mjs';
 import { sessionTools } from '../skills/secretary/scripts/lib/duet.mjs';
 import { saveSettings, settingsView } from '../skills/secretary/scripts/lib/settings-api.mjs';
@@ -27,6 +27,11 @@ const homeEnv = (home) => ({ HOME: home, USERPROFILE: home, APPDATA: path.join(h
 const RKEY = 're_TestKey_0123456789abcdef';
 const GMAIL = { email_inboxes: ['me'], inbox_me_provider: 'connector', inbox_me_server: 'claude_ai_Gmail' };
 const LOCKED = { ...defaultSettings(), email_mode: 'draft_only', permission_send_email: 'auto' };
+// What only the user does: edit Settings.md (or use the Settings page, or `sec init` in a terminal).
+const userSets = (vault, key, value) => {
+  const f = path.join(vault, 'Secretary', 'Settings.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(new RegExp(`^${key}: .*$`, 'm'), `${key}: ${value}`));
+};
 
 function home() {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-draft-'));
@@ -114,8 +119,19 @@ test('draft-only: sec email send is refused end to end, whatever permission_send
     assert.equal(st.json.permission_send_email, 'off');
     // Reading mail is untouched.
     assert.equal((await run(['email', 'list'])).code, 0);
-    // The same path every setting uses turns it back off; permission_send_email applies again.
-    assert.equal((await run(['init', '--non-interactive', '--set', 'email_mode=normal'])).code, 0);
+    // `sec init` without a terminal (an agent's Bash tool) can't lift the lock, or move to an unlocked vault.
+    const settingsText = fs.readFileSync(path.join(vault, 'Secretary', 'Settings.md'), 'utf8');
+    for (const args of [['init', '--non-interactive', '--set', 'email_mode=normal'], ['init', '--non-interactive', '--set', 'EMAIL_MODE=normal'], ['init', '--non-interactive', '--vault', path.join(h, 'Other')], ['init', '--non-interactive', '--root', 'Elsewhere']]) {
+      const r = await run(args);
+      assert.equal(r.code, 3, `${args.join(' ')}: ${r.err}`);
+      assert.match(r.err, /only be lifted by you/);
+    }
+    assert.equal(fs.readFileSync(path.join(vault, 'Secretary', 'Settings.md'), 'utf8'), settingsText);
+    assert.ok(!fs.existsSync(path.join(h, 'Other')));
+    assert.equal((await run(['init', '--non-interactive', '--set', 'timezone=America/Chicago'])).code, 0, 'other settings still change');
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'email_mode=draft_only'])).code, 0, 'the same vault, still locked');
+    // The user turns it back off; permission_send_email applies again.
+    userSets(vault, 'email_mode', 'normal');
     const ok = await run(send);
     assert.equal(ok.code, 0, ok.err);
     assert.equal(ok.json.id, 'sent-1');
@@ -167,11 +183,40 @@ test('draft-only: the guard hook denies every send, MCP or Bash, and still allow
   // Other actions keep their own levels.
   assert.equal(hook({ tool_name: 'mcp__claude_ai_Google_Calendar__create_event', tool_input: {} }).permissionDecision, 'ask');
   assert.match(fs.readFileSync(path.join(vault, 'Secretary', 'Log.md'), 'utf8'), /blocked by guard/);
-  // Back to normal: auto defers to Claude Code's own permissions again.
-  run(['init', '--non-interactive', '--set', 'email_mode=normal']);
+  // An agent can't lift the lock through sec init in Bash, or move the secretary to another vault.
+  const bash = (command) => hook({ tool_name: 'Bash', tool_input: { command } });
+  for (const c of ['sec init --non-interactive --set email_mode=normal', 'sec init --set EMAIL_MODE=normal --non-interactive', 'sec init --non-interactive --vault /tmp/other', 'sec init --non-interactive --root Elsewhere',
+    'bash -lc "sec init --set email_mode=normal" && sec email send --to a@b.co --confirmed', 'node /x/sec.mjs init --set=email_mode=normal']) {
+    const d = bash(c);
+    assert.equal(d?.permissionDecision, 'deny', c);
+    assert.match(d.permissionDecisionReason, /only the user can lift/);
+  }
+  assert.equal(bash('sec init --non-interactive --set email_mode=draft_only'), null, 'tightening is fine');
+  assert.equal(bash('sec init --non-interactive --set timezone=UTC'), null);
+  assert.equal(bash('sec init --non-interactive --set permission_contact_people=auto').permissionDecision, 'ask', 'turning a permission up asks');
+  // Back to normal (the user edits Settings.md): auto defers to Claude Code's own permissions again.
+  userSets(vault, 'email_mode', 'normal');
   assert.equal(hook(mcpSend), null);
+  assert.equal(bash('sec init --non-interactive --vault /tmp/other'), null, 'unlocked: a vault change is not gated');
+  assert.equal(bash('sec init --non-interactive --set permission_send_email=auto').permissionDecision, 'ask');
+  assert.equal(bash('sec init --non-interactive --set permission_send_email=off'), null);
   assert.equal(decide('send_email', 'off', { draftOnly: true }).permissionDecision, 'deny');
   assert.equal(decide('manage_calendar', 'auto', { draftOnly: true }), null, 'the lock is about email only');
+});
+
+test('draft-only: sec init settings changes are classified for the guard', () => {
+  const g = (c) => classifyBash(c).map((h) => `${h.action}${h.unlock ? ':unlock' : ''}${h.loosen ? ':loosen' : ''}`);
+  assert.deepEqual(g('sec init --non-interactive --set email_mode=normal'), ['change_settings:unlock']);
+  assert.deepEqual(g('sec init --set email_mode=draft_only'), []);
+  assert.deepEqual(g('sec init --set permission_send_email=ask --set email_mode=normal'), ['change_settings:unlock:loosen']);
+  assert.deepEqual(g('sec init --vault ~/V'), ['change_settings:unlock']);
+  assert.deepEqual(g('sec init --non-interactive'), []);
+  assert.deepEqual(g('sec note new --type draft --title X --stdin <<\'EOF\'\nsec init --set email_mode=normal\nEOF'), [], 'a note mentioning it is not');
+  const unlock = { action: 'change_settings', unlock: true, loosen: false };
+  assert.equal(decideSettings(unlock, true).permissionDecision, 'deny');
+  assert.equal(decideSettings(unlock, false), null);
+  assert.equal(decideSettings(unlock, null).permissionDecision, 'ask', 'unreadable settings: ask');
+  assert.equal(decideSettings({ ...unlock, unlock: false, loosen: true }, true).permissionDecision, 'ask');
 });
 
 test('draft-only: unattended runs (scheduled briefs, Duet) never get a send tool', () => {

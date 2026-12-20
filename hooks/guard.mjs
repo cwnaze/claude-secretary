@@ -4,7 +4,7 @@
 // Silent (no decision) for anything it doesn't classify, or when the user has
 // no secretary config, so it never gets in the way of unrelated work.
 
-import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
+import { classify, classifyBash, decide, decideSettings, SETTINGS_CHANGE } from '../skills/secretary/scripts/lib/guard.mjs';
 import { loadConfig, permission, emailDraftOnly } from '../skills/secretary/scripts/lib/config.mjs';
 import { logAction } from '../skills/secretary/scripts/lib/vault.mjs';
 
@@ -43,6 +43,12 @@ async function main() {
   // The strictest answer wins when one command line runs several gated commands.
   let decision = null; let action = null;
   for (const h of hits) {
+    if (h.action === SETTINGS_CHANGE) {
+      const d = decideSettings(h, readable ? emailDraftOnly(cfg.settings) : null);
+      if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = SETTINGS_CHANGE; }
+      if (decision?.permissionDecision === 'deny') break;
+      continue;
+    }
     const level = readable ? permission(cfg.settings, h.action) : null;
     const draftOnly = readable && h.action === 'send_email' && emailDraftOnly(cfg.settings);
     const d = level === 'ask' && !h.confirmed ? null : decide(h.action, level, { draftOnly });

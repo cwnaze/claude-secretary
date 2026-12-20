@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadConfig, permission, ACTIONS, pointerPath, writePointer, checkGate, GateError } from './lib/config.mjs';
+import { loadConfig, permission, ACTIONS, pointerPath, writePointer, checkGate, GateError, expandHome } from './lib/config.mjs';
 import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
 import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
@@ -205,6 +205,22 @@ function afterWrite(cfg, flags, summary) {
   return flags.publish ? publishLogged(cfg, summary) : null;
 }
 
+// While email_mode is draft_only, `sec init` lifts the lock (email_mode, or another vault or root,
+// whose Settings.md may not be locked) only in the user's own terminal. A model running sec through
+// its Bash tool has no terminal, so it can't unlock and then send (the guard hook also denies it).
+function refuseUnlock(flags, sets = []) {
+  if (process.stdin.isTTY && process.stdout.isTTY) return;
+  let cur = null;
+  try { cur = loadConfig({ required: false }); } catch { return; } // unreadable: the wizard reports it
+  if (!cur || !emailDraftOnly(cur.settings)) return;
+  const asked = (sets || []).map(String).filter((s) => s.indexOf('=') > 0).map((s) => [s.slice(0, s.indexOf('=')).trim().toLowerCase(), s.slice(s.indexOf('=') + 1)]);
+  const vault = flags.vault && flags.vault !== true ? path.resolve(expandHome(String(flags.vault))) : null;
+  const root = flags.root && flags.root !== true ? String(flags.root) : null;
+  if (asked.some(([k, v]) => k === 'email_mode' && !emailDraftOnly({ email_mode: v })) || (vault && vault !== cur.vault) || (root && root !== cur.root)) {
+    throw new Exit(3, 'email_mode is "draft_only": nothing changed. The lock (email_mode, or the vault and root folder) can only be lifted by you: run `sec init` in your own terminal, use the dashboard\'s Settings page, or edit Secretary/Settings.md.');
+  }
+}
+
 // ---------- commands ----------
 async function main() {
   const { pos, flags, multi } = parseArgs(process.argv.slice(2));
@@ -213,6 +229,7 @@ async function main() {
   if (!cmd || cmd === 'help' || flags.help) { console.log(HELP); return; }
 
   if (cmd === 'init') {
+    refuseUnlock(flags, multi.set);
     const interactive = !flags['non-interactive'] && process.stdin.isTTY;
     const r = await runWizard({ interactive, sets: kv(multi.set), vault: flags.vault || null, root: flags.root || null });
     console.log(`\nSaved settings to ${r.settingsPath}\nPointer file: ${pointerPath()}`);

@@ -253,8 +253,9 @@ Each outbound action is one of:
 
 **email_mode: draft_only** locks email to drafts: nothing can send email, whatever
 permission_send_email says (sec, connector tools, scheduled runs and the dashboard chat all
-refuse). **normal** (the default) leaves sending to permission_send_email. Change it here, with
-\`sec init --set email_mode=...\`, or on the dashboard's Settings page.
+refuse). **normal** (the default) leaves sending to permission_send_email. Change it here, on the
+dashboard's Settings page, or with \`sec init --set email_mode=...\` in your own terminal (Claude
+can't lift the lock through \`sec\`).
 
 ## Organisation
 - **organize_by: folders** — notes go in sub-folders (Follow-ups/, People/, …).
