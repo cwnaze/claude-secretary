@@ -1,7 +1,10 @@
 'use client';
 
+import { Reader, type TtsView } from './speech';
+
 // Chat and voice with the secretary (#52). The reply streams from POST /api/chat/message as one
-// JSON object per line; speech in and out is the browser's own (SpeechRecognition, speechSynthesis).
+// JSON object per line; speech in is the browser's own (SpeechRecognition), speech out is the
+// tts_provider voice (lib/speech.ts: the browser's, or Kokoro / ElevenLabs through /api/tts).
 // Nothing here records or stores audio, and the transcript lives only in the page's memory.
 
 export type ChatEvent =
@@ -10,7 +13,7 @@ export type ChatEvent =
   | { type: 'status'; text: string }
   | { type: 'notice'; text: string }
   | { type: 'proposal'; id: string; title: string; detail: string; action: string }
-  | { type: 'action'; ok: boolean; text: string; cancelled?: boolean }
+  | { type: 'action'; ok: boolean; text: string; cancelled?: boolean; draft?: boolean }
   | { type: 'done'; text: string; pending: string | null }
   | { type: 'error'; error: string; message: string };
 
@@ -109,55 +112,41 @@ export function voices(): SpeechSynthesisVoice[] {
 }
 
 // Speaks a streaming reply sentence by sentence, so it starts talking before the reply is done.
+// The voice is tts_provider's (lib/speech.ts): the browser's own, or Kokoro / ElevenLabs through
+// /api/tts with the same fallback as everywhere else. Without a TtsView it uses the browser voice.
 export class Speaker {
   private buf = '';
-  private queued = 0;
-  private finished = false;
   private cancelled = false;
-  spoken = '';
-  constructor(private opts: { voiceName: string; rate: number; onStart: () => void; onEnd: () => void; onBoundary: () => void }) {}
+  private reader: Reader;
+  constructor(opts: { voiceName: string; rate: number; tts?: TtsView | null; onStart: () => void; onEnd: () => void; onBoundary: () => void; onNote?: (text: string, error?: boolean) => void }) {
+    const view: TtsView = opts.tts
+      ? { ...opts.tts, voice_name: opts.voiceName, rate: opts.rate }
+      : { provider: 'browser', rate: opts.rate, voice_name: opts.voiceName, read_briefings: false, fallback: ['browser'], ready: true, message: '', elevenlabs_key: 'missing', limits: { max_text: 4000 } };
+    this.reader = new Reader({ view, onStart: opts.onStart, onEnd: opts.onEnd, onPiece: opts.onBoundary, onNote: opts.onNote });
+  }
+
+  // What has been handed to the voice so far (the hands-free echo check compares the mic with it).
+  get spoken() { return this.reader.spoken; }
 
   push(text: string) {
     if (this.cancelled) return;
     this.buf += text;
     // Speak each complete sentence; keep the rest for the next chunk.
     const m = this.buf.match(/^([\s\S]*?[.!?…])(\s+)([\s\S]*)$/);
-    if (m && m[1].trim().length > 1) { this.say(m[1]); this.buf = m[3]; this.push(''); }
+    if (m && m[1].trim().length > 1) { this.reader.push(m[1]); this.buf = m[3]; this.push(''); }
   }
 
   finish() {
     if (this.cancelled) return;
-    this.finished = true;
-    if (this.buf.trim()) this.say(this.buf);
+    if (this.buf.trim()) this.reader.push(this.buf);
     this.buf = '';
-    if (this.queued === 0) this.opts.onEnd();
+    this.reader.finish();
   }
 
   cancel() {
     this.cancelled = true;
     this.buf = '';
-    if (canSpeak()) window.speechSynthesis.cancel();
-    if (this.queued) { this.queued = 0; this.opts.onEnd(); }
-  }
-
-  private say(text: string) {
-    if (!canSpeak()) return;
-    const u = new SpeechSynthesisUtterance(text.trim());
-    const v = voices().find((x) => x.name === this.opts.voiceName || x.voiceURI === this.opts.voiceName);
-    if (v) u.voice = v;
-    u.rate = this.opts.rate;
-    u.onstart = () => this.opts.onStart();
-    u.onboundary = () => this.opts.onBoundary();
-    const done = () => {
-      if (this.cancelled) return;
-      this.queued = Math.max(0, this.queued - 1);
-      if (this.queued === 0 && this.finished) this.opts.onEnd();
-    };
-    u.onend = done;
-    u.onerror = done;
-    this.queued += 1;
-    this.spoken += ` ${text}`;
-    window.speechSynthesis.speak(u);
+    this.reader.cancel();
   }
 }
 

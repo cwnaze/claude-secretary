@@ -1,6 +1,6 @@
 {
   "name": "claude-secretary",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "The Secretary plugin for Claude Code: briefings, inbox triage, calendar, meetings, follow-ups, contacts and expenses stored in your Obsidian vault, with outbound actions off by default and enforced by a hook.",
   "type": "module",
   "bin": {
@@ -40,7 +40,7 @@
     "claude-code-plugin",
     "hooks"
   ],
-  "license": "MIT",
+  "license": "(MIT AND CC-BY-NC-4.0)",
   "author": "Casey Nazelrod",
   "repository": {
     "type": "git",

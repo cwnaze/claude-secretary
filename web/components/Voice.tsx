@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { VoiceOrb, type OrbState } from './VoiceOrb';
 import { Speaker, canSpeak, openMicLevel, recognitionCtor, resetChat, sendChat, yesNo, type ChatEvent, type ChatView, type Recognition } from '@/lib/voice';
+import { loadTts, PROVIDER_LABEL, type TtsView } from '@/lib/speech';
 import s from './Voice.module.css';
 
 type Line =
@@ -32,6 +33,8 @@ export function Voice() {
   const [handsfree, setHandsfree] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [supported, setSupported] = useState(true);
+  const [tts, setTts] = useState<TtsView | null>(null);
+  const [reading, setReading] = useState<number | null>(null);
 
   const session = useRef<string | null>(null);
   const nextId = useRef(1);
@@ -58,6 +61,10 @@ export function Voice() {
   const add = useCallback((l: NewLine) => { const id = nextId.current++; setLines((ls) => [...ls, { ...l, id } as Line]); return id; }, []);
 
   useEffect(() => { setSupported(!!recognitionCtor()); }, []);
+  // The voice replies are read with (tts_provider): read when the panel opens.
+  useEffect(() => { if (open) loadTts().then(setTts); }, [open]);
+  // Replies can be heard when the browser can speak, or a server voice (Kokoro, ElevenLabs) is set.
+  const canHear = canSpeak() || (!!tts && tts.provider !== 'browser');
   useEffect(() => {
     if (!open || view) return;
     fetch('/api/chat', { cache: 'no-store' }).then(async (r) => {
@@ -99,9 +106,11 @@ export function Voice() {
   const run = useCallback(async (body: Parameters<typeof sendChat>[0], spoken: boolean) => {
     setBusy(true); setState('thinking'); setStatus('');
     const ctrl = new AbortController(); abort.current = ctrl;
-    const say = spoken && voiceOn && canSpeak()
+    if (reading !== null) { speaker.current?.cancel(); setReading(null); }
+    const say = spoken && voiceOn && canHear
       ? new Speaker({
-        voiceName: view?.voice_name ?? '', rate: view?.voice_rate ?? 1,
+        voiceName: view?.voice_name ?? '', rate: view?.voice_rate ?? 1, tts,
+        onNote: (text, error) => add({ role: 'notice', text, error }),
         onStart: () => {
           setState('speaking');
           // Hands-free: keep listening while it talks, so speaking over it stops the reply.
@@ -136,7 +145,23 @@ export function Voice() {
     setBusy(false); setStatus('');
     if (say) say.finish();
     else { setState((st) => (st === 'thinking' ? 'idle' : st)); fns.current.rearm(); }
-  }, [add, view, voiceOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [add, view, voiceOn, tts, canHear, reading]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Read one reply aloud again (or for the first time, when it was typed). Pressing it again stops.
+  const readLine = (id: number, text: string) => {
+    speaker.current?.cancel(); speaker.current = null;
+    if (reading === id) { setReading(null); setState('idle'); return; }
+    const sp = new Speaker({
+      voiceName: view?.voice_name ?? '', rate: view?.voice_rate ?? 1, tts,
+      onNote: (t, error) => add({ role: 'notice', text: t, error }),
+      onStart: () => setState('speaking'),
+      onBoundary: () => { pulse.current = 1; },
+      onEnd: () => { if (speaker.current === sp) speaker.current = null; setReading((r) => (r === id ? null : r)); setState((st) => (st === 'speaking' ? 'idle' : st)); },
+    });
+    speaker.current = sp;
+    setReading(id);
+    sp.push(text); sp.finish();
+  };
 
   const send = useCallback((text: string, spoken = false) => {
     const t = text.trim();
@@ -254,7 +279,7 @@ export function Voice() {
     await resetChat(old);
   };
 
-  const stop = () => { abort.current?.abort(); speaker.current?.cancel(); speaker.current = null; setState('idle'); };
+  const stop = () => { abort.current?.abort(); speaker.current?.cancel(); speaker.current = null; setReading(null); setState('idle'); };
 
   const canTalk = voiceOn && supported && available;
   const listening = state === 'listening';
@@ -309,6 +334,21 @@ export function Voice() {
               }
               if (l.role === 'action') return <p key={l.id} className={s.outcome} data-ok={l.ok}>{l.text}</p>;
               if (l.role === 'notice') return <p key={l.id} className={s.notice} data-error={l.error ? 'true' : undefined}>{l.text}</p>;
+              if (l.role === 'assistant' && canHear && !busy) {
+                return (
+                  <div key={l.id} className={s.replyRow}>
+                    <p className={s.line} data-role={l.role}>{l.text}</p>
+                    <button type="button" className={s.readBtn} aria-pressed={reading === l.id} onClick={() => readLine(l.id, l.text)}
+                      aria-label={reading === l.id ? 'Stop reading' : `Read aloud${tts ? ` with ${PROVIDER_LABEL[tts.provider]}` : ''}`}>
+                      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                        {reading === l.id
+                          ? <rect x="3" y="3" width="8" height="8" rx="1" fill="currentColor" />
+                          : <path d="M2 5h2.5L8 2v10L4.5 9H2zM10 4.5a3.5 3.5 0 0 1 0 5" stroke="currentColor" strokeWidth="1.3" fill="none" strokeLinecap="round" strokeLinejoin="round" />}
+                      </svg>
+                    </button>
+                  </div>
+                );
+              }
               return <p key={l.id} className={s.line} data-role={l.role}>{l.text}</p>;
             })}
             {interim && <p className={s.line} data-role="user" data-interim="true">{interim}</p>}
@@ -345,7 +385,7 @@ export function Voice() {
                 ? <>Voice is off. Turn it on in <a href="/settings#voice">Settings</a> to talk.</>
                 : !supported
                   ? 'This browser has no speech recognition, so typing only. Chrome, Edge and Safari have it.'
-                  : 'Speech is turned into text by your browser: Chrome sends audio to Google’s speech service; Safari uses Apple’s. Nothing is recorded or saved.'}
+                  : `Speech is turned into text by your browser: Chrome sends audio to Google’s speech service; Safari uses Apple’s. Nothing is recorded or saved.${tts?.provider === 'elevenlabs' ? ' Replies are read by ElevenLabs, so their text goes to ElevenLabs.' : tts?.provider === 'kokoro' ? ' Replies are read by Kokoro on this computer.' : ''}`}
             </p>
           </div>
         </div>

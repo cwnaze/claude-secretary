@@ -7,11 +7,13 @@ import { readNoteText } from './yaml.mjs';
 import { ACTIONS, permission } from './config.mjs';
 import { inboxes } from './email.mjs';
 import { collectEvents } from './calendar.mjs';
+import { connectorStatus } from './connector-cal.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
+import { planDay, dayPlanningOn } from './dayplan.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
 import { plaidSummary } from './plaid.mjs';
-import { duetIndicator } from './duet.mjs';
+import { speakable, MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
 
 // First prose paragraph of a note body: skips headings, callouts, lists and embeds.
 export function leadParagraph(body) {
@@ -52,11 +54,14 @@ function datedNotes(cfg, type, prefix, date) {
 }
 const latestDated = (cfg, type, prefix, date) => datedNotes(cfg, type, prefix, date)[0] || null;
 
-function latestBriefing(cfg, date) {
+// The latest briefing on or before `date`. `spoken` is the whole brief as plain words, for Read aloud
+// (lib/tts.mjs speakable()); with full: true, `text` is the note's whole body (for `sec speak`).
+export function latestBriefing(cfg, date, { full = false } = {}) {
   const hit = latestDated(cfg, 'briefing', 'Briefing', date);
   if (!hit) return null;
   const body = noteBody(cfg, hit.n);
-  return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: body ? leadParagraph(body) : null, body: body ? briefingRest(body) : null };
+  const spoken = body ? speakable(body).slice(0, MAX_SPOKEN) : null;
+  return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: body ? leadParagraph(body) : null, body: body ? briefingRest(body) : null, spoken: spoken || null, ...(full ? { text: body || '' } : {}) };
 }
 
 // ---------- inbox triage ----------
@@ -238,6 +243,7 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     name: st.name || '',
     work_start: st.work_start,
     work_end: st.work_end,
+    break_words: Array.isArray(st.dial_break_words) ? st.dial_break_words.map(String) : [],
     vault: path.basename(cfg.vault),
     root: cfg.root,
     settings_found: cfg.settingsFound,
@@ -246,9 +252,10 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     timelog: dashboardTimelog(cfg, now),
     calendar_warnings: cal.warnings,
     calendar_as_of: cal.feeds_as_of ? formatLocal(cal.feeds_as_of, tz) : null,
+    ...(cal.google ? { google_calendar: { synced_at: cal.google.synced_at ? formatLocal(cal.google.synced_at, tz) : null, reauth: !!cal.google.reauth } } : {}),
+    connector: connectorStatus(st, now), // calendar_backend: connector (#64): cache age, error, stale
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
-    duet: (() => { let plaid = null; try { plaid = plaidSummary(); } catch { /* none */ } try { return duetIndicator(cfg, { now, plaid }); } catch { return { on: false }; } })(),
     drafts,
     blocked: log.filter((r) => r.status === 'blocked'),
     sent_today: log.filter((r) => r.status === 'done').length,
@@ -257,6 +264,8 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     invoices: invoicesDue(cfg, 7, day),
     spend,
     permissions: Object.fromEntries(ACTIONS.map((a) => [a, permission(st, a)])),
+    // Minute-by-minute day plan (#70), only with day_planning: on.
+    ...(dayPlanningOn(st) ? { day_plan: await planDay(cfg, day, { events: cal.events }).catch((e) => ({ enabled: true, items: [], conflicts: [], error: e.message })) } : {}),
   };
 }
 
@@ -335,7 +344,7 @@ export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
   });
   const byDateDesc = (a, b) => String(b.date || '').localeCompare(String(a.date || '')) || a.title.localeCompare(b.title);
 
-  const summary = expenseSummary(cfg, ym);
+  const summary = expenseSummary(cfg, ym, { today });
   const prev = expenseSummary(cfg, prevMonth(ym));
   const budgetNote = findNotes(cfg, { type: 'budget' })[0] || null;
   const limit = r2(summary.categories.reduce((t, c) => t + (c.limit || 0), 0));
@@ -372,6 +381,10 @@ export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
     unreadable: summary.unreadable_amounts,
     reimbursements: { items: reimburse, totals_by_currency: owed },
     invoices,
+    // Savings goals (#71), in priority order, with what each needs per month and its state.
+    goals: summary.goals.map((g) => ({ ...g, name: maskNumbers(g.name), note: maskNumbers(g.note), payments: g.payments?.map((p) => ({ ...p, label: maskNumbers(p.label) })), next_payment: g.next_payment ? { ...g.next_payment, label: maskNumbers(g.next_payment.label) } : null })),
+    goals_total_saved: summary.goals_total_saved,
+    goal_warnings: summary.goal_warnings || [],
     bank_sync: bankSync(),
   };
 }
@@ -414,7 +427,7 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   let triage = null;
   if (head) {
     const body = noteBody(cfg, head.n);
-    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [] };
+    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [], spoken: body ? speakable(body).slice(0, MAX_SPOKEN) || null : null };
   }
   const history = older.slice(0, 10).map(({ n, d }) => {
     const body = noteBody(cfg, n);

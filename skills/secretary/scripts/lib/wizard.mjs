@@ -1,6 +1,7 @@
 // Setup wizard: interactive in a terminal, or non-interactive with --set flags
 // (used when Claude runs setup inside a chat, where stdin prompts are impossible).
 
+import { validateHostingValues } from './hosting.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,18 +12,21 @@ import {
   expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND, studyOn, isPointerOnly,
 } from './config.mjs';
 import { readNoteText, parseInlineList } from './yaml.mjs';
+import { validateNewsSettings } from './news.mjs';
 import { isValidTz } from './tz.mjs';
 import { OFFICE_MODES } from './study.mjs';
 import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { validateGradeScale } from './grades.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
-import { validateDuetSettings, duetOn } from './duet.mjs';
+import { validateUnattendedSettings, RETIRED_SETTINGS } from './unattended.mjs';
 import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resend.mjs';
+import { validateDayPlan } from './dayplan.mjs';
 import { CRED_FIELDS, ENVS as PLAID_ENVS, plaidCreds, redactId, validClientId, validSecret, CATEGORY_ENTRY } from './plaid.mjs';
+import { validateTtsSettings, validElevenKey, KEY_FIELD as ELEVEN_KEY_FIELD } from './tts.mjs';
 import {
   isInboxKey, parseInboxKey, inboxKey, isSecretKey, inboxSecretField, inboxKeyFor, validateInboxes, usesInboxList, inboxes,
-  INBOX_NAME, PROVIDERS,
+  INBOX_NAME, PROVIDERS, EMAIL_MODES,
 } from './email.mjs';
 
 export function obsidianConfigPaths() {
@@ -116,25 +120,35 @@ export function validateSettings(s) {
   if (!['folders', 'tags'].includes(s.organize_by)) errs.push('organize_by must be folders or tags');
   if (!/^[A-Za-z0-9_\-/]+$/.test(String(s.tag_prefix))) errs.push('tag_prefix may only contain letters, numbers, _ - /');
   if (!['remote-ics', 'connector'].includes(s.calendar_backend)) errs.push('calendar_backend must be remote-ics or connector');
+  if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(s.calendar_connector ?? 'claude_ai_Google_Calendar'))) errs.push('calendar_connector must be an MCP server name (letters, numbers, _ . -), e.g. claude_ai_Google_Calendar');
+  const mt = Number(s.chat_max_turns ?? 25);
+  if (!Number.isInteger(mt) || mt < 5 || mt > 60) errs.push('chat_max_turns must be a whole number from 5 to 60');
+  const cm = Number(s.connector_cache_minutes ?? 15);
+  if (!Number.isInteger(cm) || cm < 0 || cm > 1440) errs.push('connector_cache_minutes must be a whole number from 0 to 1440');
   if (!['off', 'suggest', 'auto'].includes(String(s.contacts_from_email))) errs.push('contacts_from_email must be off, suggest or auto');
   // not tied to this machine's OS: Settings.md may sync to a Mac and a PC; non-Macs warn at read time
   if (!['off', 'macos'].includes(s.calendar_apple)) errs.push('calendar_apple must be off or macos');
   for (const a of ACTIONS) if (!LEVELS.includes(String(s[`permission_${a}`]))) errs.push(`permission_${a} must be off, ask or auto`);
+  if (!EMAIL_MODES.includes(String(s.email_mode ?? 'normal'))) errs.push(`email_mode must be ${EMAIL_MODES.join(' or ')}`);
   for (const k of ['briefing_morning', 'briefing_evening']) {
     const v = String(s[k] ?? '').trim();
     if (v && v !== 'off' && !TIME.test(v)) errs.push(`${k} must be HH:MM, or blank to turn it off`);
   }
   for (const d of list(s.briefing_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`briefing_days: "${d}" is not one of ${DAYS.join(', ')}`);
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
+  errs.push(...validateDayPlan({ ...s, day_routines: list(s.day_routines ?? []) }));
   if (!['summary', 'prefix', 'code', 'tag'].includes(String(s.time_group_by))) errs.push('time_group_by must be summary, prefix, code or tag');
+  if (!['keep_end', 'keep_length'].includes(String(s.time_pull_next ?? 'keep_end'))) errs.push('time_pull_next must be keep_end or keep_length');
   { const n = Number(s.time_min_samples); if (!Number.isInteger(n) || n < 1 || n > 20) errs.push('time_min_samples must be a whole number from 1 to 20 (estimates use the last 20 sessions of a kind)'); }
   if (!UI_THEMES.includes(String(s.ui_theme ?? 'bronze'))) errs.push(`ui_theme must be ${UI_THEMES.join(', ')}`);
   if (!UI_MODES.includes(String(s.ui_mode ?? 'system'))) errs.push(`ui_mode must be ${UI_MODES.join(', ')}`);
   for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) errs.push(e); }
   errs.push(...validateStudySettings(s));
   errs.push(...validatePlaidSettings(s));
-  errs.push(...validateDuetSettings(s));
+  errs.push(...validateUnattendedSettings(s));
   errs.push(...validateVoiceSettings(s));
+  errs.push(...validateTtsSettings(s));
+  errs.push(...validateNewsSettings(s));
   return errs;
 }
 
@@ -371,6 +385,8 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     // 6. Permissions
     if (interactive) log('\n-- Permissions --\n  off = never, only drafts   ask = show it and wait for your yes   auto = just do it (logged)');
     for (const a of ACTIONS) s[`permission_${a}`] = await choose(`  ${a}`, LEVELS, s[`permission_${a}`]);
+    if (interactive) log('  Email mode: normal = sending follows send_email above   draft_only = never send email, drafts only (locks send_email off)');
+    s.email_mode = await choose('  email_mode', EMAIL_MODES, String(s.email_mode ?? 'normal'));
 
     s.currency = await ask('Currency for expenses', s.currency);
 
@@ -395,15 +411,8 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     s.briefing_evening = await ask('Evening recap at (HH:MM)', s.briefing_evening || 'off');
     s.briefing_days = list(await ask('On which days', s.briefing_days.join(',')));
 
-    // 7b. Claude Duet: the always-on scheduler (routines printed by `sec duet setup`)
-    if (interactive) log('\n-- Claude Duet (optional) --\n  Claude Duet can run your briefs, inbox triage, bank sync and study scan on a schedule by\n  messaging a Claude Code session on this computer. Without it, run them yourself in Claude Code.');
-    const duet = await choose('Do you use Claude Duet?', ['y', 'n'], duetOn(s) ? 'y' : 'n');
-    s.duet = duet === 'y' ? 'on' : (interactive ? 'off' : s.duet);
-    if (interactive && duet === 'y') {
-      s.duet_session_name = await ask('Name of the Claude Code session Duet messages', s.duet_session_name || 'Secretary');
-      s.duet_triage_every_hours = Number(await ask('Triage the inbox every how many hours in work hours (0 = only with the briefs)', String(s.duet_triage_every_hours ?? 3)));
-      log('  After setup, run `sec duet setup` for the routines to paste into Duet.');
-    }
+    if (interactive) s.triage_every_hours = Number(await ask('Triage the inbox every how many hours in work hours (0 = only with the briefs)', String(s.triage_every_hours ?? 3)));
+    if (interactive) log('  Run `sec schedule install` after setup to have these run on their own.');
 
     // 8. Student support (off unless they are a student)
     if (interactive) log('\n-- Study --\n  For students: exams and assignments from your calendar and school feeds, study plans booked\n  before each exam, and a Study tab on the dashboard.');
@@ -423,11 +432,12 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     // apply --set overrides last
     for (const [k, v] of Object.entries(sets)) {
       if (isPointerOnly(k)) { secrets[k] = String(v).trim(); continue; } // machine-local (API keys, Plaid keys), never Settings.md
+      if (RETIRED_SETTINGS.includes(k)) continue; // the Claude Duet settings, removed in 1.2.0: ignored
       if (!(k in defaults) && !isFolderKey(k) && !isInboxKey(k)) throw new Error(`Unknown setting "${k}"`);
       s[k] = coerce(k, v, defaults);
     }
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'calendar_apple_names']) s[k] = list(s[k]);
-    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns', 'grade_scale', 'email_inboxes', 'plaid_category_map', 'plaid_skip_categories', 'plaid_country_codes']) s[k] = list(s[k]);
+    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns', 'day_routines', 'grade_scale', 'email_inboxes', 'plaid_category_map', 'plaid_skip_categories', 'plaid_country_codes', 'dial_break_words']) s[k] = list(s[k]);
     s.plaid_country_codes = s.plaid_country_codes.map((c) => c.toUpperCase());
     for (const k of Object.keys(s)) if (isInboxKey(k) && parseInboxKey(k).field === 'addresses') s[k] = list(s[k]);
     for (const k of ['briefing_morning', 'briefing_evening', 'study_scan_time']) if (String(s[k]).trim() === 'off') s[k] = '';
@@ -440,6 +450,8 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       if (k !== KEY_FIELD && !list(s.email_inboxes).includes(name)) errs.push(`${k}: there is no inbox "${name}" in email_inboxes`);
     }
     errs.push(...validatePlaidCreds(secrets));
+    if (secrets[ELEVEN_KEY_FIELD] && !validElevenKey(secrets[ELEVEN_KEY_FIELD])) errs.push(`${ELEVEN_KEY_FIELD} does not look like an ElevenLabs API key`);
+    errs.push(...validateHostingValues(secrets));
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
     // Everything else already in the pointer (API keys, Plaid keys, keys written by other commands) is
