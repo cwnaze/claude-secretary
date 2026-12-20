@@ -7,11 +7,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   toMs, normalizeEvents, parseFetchOutput, fetchArgs, connectorServer, connectorLabel, resetSyncState,
+  fetchEnv, readStream, diagnose, errorText, mergeConnector, baseUid,
 } from '../skills/secretary/scripts/lib/connector-cal.mjs';
+import { sessionTools, calendarReadTools } from '../skills/secretary/scripts/lib/unattended.mjs';
 import { defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
 
@@ -53,7 +55,13 @@ function setup(t, extra = []) {
   const r = run(['init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'calendar_backend=connector', ...extra.flatMap((x) => ['--set', x])]);
   assert.equal(r.code, 0, r.err);
   const calls = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  return { home, run, env, fake, calls };
+  // For tests with a local feed server: spawnSync would block this process, and the server with it.
+  const runAsync = (args) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [SEC, ...args], { env }); let out = ''; let err = '';
+    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    c.on('close', (code) => { let json = null; try { json = JSON.parse(out); } catch { /* not json */ } resolve({ code, out, err, json }); });
+  });
+  return { home, run, runAsync, env, fake, calls };
 }
 
 test('connector-cal: times, all-day dates and rows are normalized strictly', () => {
@@ -191,9 +199,10 @@ test('collectEvents: a feed of the same calendar is not shown twice', async (t) 
   const srv = http.createServer((q, s) => { s.setHeader('content-type', 'text/calendar'); s.end(ics); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   t.after(() => srv.close());
-  const { run } = setup(t, [`calendar_feeds=http://127.0.0.1:${srv.address().port}/cal.ics`]);
+  const { run, runAsync } = setup(t, [`calendar_feeds=http://127.0.0.1:${srv.address().port}/cal.ics`]);
   assert.equal(run(['ics', 'connector', 'sync']).code, 0);
-  const list = run(['ics', 'list', '--from', 'today', '--to', '+1d']);
+  const list = await runAsync(['ics', 'list', '--from', 'today', '--to', '+1d']);
+  assert.deepEqual(list.json.warnings, [], 'the feed was read');
   const all = JSON.stringify(list.json);
   assert.equal((all.match(/Standup/g) || []).length, 1, all);
   assert.ok(all.includes('Supabase sync'));
@@ -205,4 +214,204 @@ test('connector-cal: settings', () => {
   assert.equal(d.calendar_connector, 'claude_ai_Google_Calendar');
   assert.deepEqual(validateSettings(d).filter((e) => /connector/.test(e)), []);
   assert.equal(validateSettings({ ...d, connector_cache_minutes: -1, calendar_connector: 'x y' }).filter((e) => /connector/.test(e)).length, 2);
+});
+
+// #102: a fake `claude -p --output-format stream-json --verbose`. FAKE_STREAM picks what its init
+// line says about the connector; "pending-once" is still connecting on the first run only.
+const FAKE_STREAM = `#!/usr/bin/env node
+const fs = require('fs');
+const env = process.env;
+fs.appendFileSync(env.FAKE_LOG, JSON.stringify({ argv: process.argv.slice(2), wait: env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS, connect: env.MCP_CONNECT_TIMEOUT_MS, nonblocking: env.MCP_CONNECTION_NONBLOCKING }) + '\\n');
+const day = env.FAKE_DAY;
+let mode = env.FAKE_STREAM;
+if (mode === 'pending-once') {
+  const f = env.FAKE_LOG + '.n'; const n = fs.existsSync(f) ? +fs.readFileSync(f, 'utf8') : 0; fs.writeFileSync(f, String(n + 1));
+  mode = n === 0 ? 'pending' : 'ok';
+}
+const P = 'mcp__claude_ai_Google_Calendar__';
+const all = ['list_calendars', 'list_events', 'get_event', 'create_event'].map((t) => P + t);
+const init = { type: 'system', subtype: 'init', apiKeySource: 'none', tools: [], mcp_servers: [{ name: 'claude.ai Google Calendar', status: 'connected' }] };
+if (mode === 'ok') init.tools = all;
+if (mode === 'pending') init.mcp_servers[0].status = 'pending';
+if (mode === 'needs-auth') init.mcp_servers[0].status = 'needs-auth';
+if (mode === 'absent') init.mcp_servers = [];
+if (mode === 'apikey') { init.mcp_servers = []; init.apiKeySource = 'ANTHROPIC_API_KEY'; }
+if (mode === 'missing') init.tools = [P + 'list_calendars', P + 'find_free_time'];
+const line = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+line(init);
+const result = mode === 'ok'
+  ? JSON.stringify({ events: [{ uid: 'abc', summary: 'Lunch', start: day + 'T12:00:00-05:00', end: day + 'T13:00:00-05:00' }] })
+  : '{"error":"no_tools"}';
+line({ type: 'result', subtype: 'success', is_error: false, result, permission_denials: [] });
+`;
+
+function streamSetup(t, extra = []) {
+  const s = setup(t, extra);
+  fs.writeFileSync(s.fake, FAKE_STREAM, { mode: 0o755 });
+  return s;
+}
+
+test('connector-cal (#102): the sync run uses the same read tools as scheduled runs, streams, and waits for the connector', () => {
+  const s = { ...defaultSettings(), timezone: NY, calendar_backend: 'connector' };
+  const a = fetchArgs(s, '2026-12-19', '2027-01-03');
+  assert.equal(a[a.indexOf('--output-format') + 1], 'stream-json');
+  assert.ok(a.includes('--verbose'), 'stream-json needs --verbose with -p');
+  assert.ok(!a.includes('--strict-mcp-config') && !a.includes('--mcp-config'), 'claude.ai connectors come from the login, not a config file');
+  const allowed = a.slice(a.indexOf('--allowedTools') + 1, a.indexOf('--max-turns'));
+  assert.deepEqual(allowed, calendarReadTools(s));
+  for (const tool of allowed) assert.ok(sessionTools(s).tools.includes(tool), `${tool} is what scheduled runs allow too`);
+  const other = { ...s, calendar_connector: 'my_cal' };
+  assert.deepEqual(fetchArgs(other, '2026-12-19', '2027-01-03').filter((x) => x.startsWith('mcp__')), ['list_calendars', 'list_events', 'get_event'].map((t) => `mcp__my_cal__${t}`));
+  const e1 = fetchEnv({ PATH: '/bin' });
+  assert.equal(e1.MCP_CONNECTION_NONBLOCKING, '0'); assert.equal(e1.MCP_CONNECT_TIMEOUT_MS, '15000'); assert.equal(e1.CLAUDE_CODE_MCP_STARTUP_WAIT_MS, '15000');
+  assert.equal(fetchEnv({ MCP_CONNECT_TIMEOUT_MS: '60000' }).MCP_CONNECT_TIMEOUT_MS, '60000', 'a wait the user set wins');
+  assert.equal(fetchEnv({ MCP_CONNECTION_NONBLOCKING: 'true' }).MCP_CONNECTION_NONBLOCKING, '0', 'startup always waits for the connector');
+  assert.equal(fetchEnv({ MCP_CONNECT_TIMEOUT_MS: '1' }, { attempt: 2 }).MCP_CONNECT_TIMEOUT_MS, '30000', 'the retry waits longer');
+});
+
+test('connector-cal (#102): the init line says what is wrong instead of a bare no_tools', () => {
+  const s = { ...defaultSettings(), timezone: NY, calendar_backend: 'connector' };
+  const P = 'mcp__claude_ai_Google_Calendar__';
+  const run = (init, result = '{"error":"no_tools"}', extra = {}) => [JSON.stringify({ type: 'system', subtype: 'init', apiKeySource: 'none', tools: [], mcp_servers: [], ...init }), ...(extra.lines || []), JSON.stringify({ type: 'result', is_error: false, result, permission_denials: extra.denials || [] })].join('\n');
+  const d = (out) => diagnose(s, readStream(out))?.code ?? null;
+  const srv = (status, more = {}) => ({ mcp_servers: [{ name: 'claude.ai Google Calendar', status, ...more }] });
+  assert.equal(d(run({})), 'not_connected');
+  assert.equal(d(run({ apiKeySource: 'ANTHROPIC_API_KEY' })), 'api_key_login');
+  assert.equal(d(run(srv('needs-auth'))), 'reauth');
+  assert.equal(d(run(srv('disabled'))), 'disabled');
+  assert.equal(diagnose(s, readStream(run(srv('failed', { error: 'HTTP 503' })))).detail, 'HTTP 503');
+  assert.equal(d(run(srv('pending'))), 'not_ready');
+  const missing = diagnose(s, readStream(run({ ...srv('connected'), tools: [`${P}list_calendars`, `${P}search_events`] })));
+  assert.deepEqual(missing, { code: 'tool_missing', detail: 'list_calendars, search_events' });
+  const ok = { ...srv('connected'), tools: ['list_calendars', 'list_events', 'get_event'].map((t) => P + t) };
+  assert.equal(d(run(ok)), null, 'everything was there');
+  assert.equal(d(run(ok, '{"error":"no_tools"}', { denials: [{ tool_name: `${P}list_events`, tool_use_id: 'x', tool_input: {} }] })), 'denied');
+  const toolErr = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', is_error: true, content: [{ type: 'text', text: 'Authorization required: reconnect Google Calendar' }] }] } });
+  assert.equal(d(run(ok, '{"error":"connector_error"}', { lines: [toolErr] })), 'reauth');
+  assert.equal(diagnose(s, readStream('{"type":"result","result":"x"}')), null, 'no init line: an older Claude Code, trust the answer');
+  // The model's own error detail is kept, cleaned, and every code has its own words.
+  assert.deepEqual(parseFetchOutput(run(ok, '{"error":"connector_error","detail":"rate\\u0007 limited"}')), { error: 'connector_error', detail: 'rate  limited' }, 'control characters become spaces');
+  assert.equal(parseFetchOutput(JSON.stringify({ type: 'system', subtype: 'init' })).error, 'no_json', 'a run that never answered');
+  for (const code of ['not_connected', 'api_key_login', 'disabled', 'connector_failed', 'not_ready', 'tool_missing', 'denied', 'no_tools', 'reauth']) {
+    assert.doesNotMatch(errorText(s, code, 'x'), /\(no_tools\)|\(not_/, code);
+  }
+  assert.match(errorText(s, 'api_key_login', 'ANTHROPIC_API_KEY'), /claude\.ai login/);
+  assert.match(errorText(s, 'not_connected'), /claude\.ai\/customize\/connectors/);
+});
+
+test('sec ics connector sync (#102): a connector still connecting gets one longer retry', (t) => {
+  const { run, calls } = streamSetup(t);
+  const r = run(['ics', 'connector', 'sync'], { FAKE_STREAM: 'pending-once' });
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(r.json.ok, true); assert.equal(r.json.attempts, 2); assert.equal(r.json.stored, 1);
+  const c = calls();
+  assert.equal(c.length, 2);
+  assert.deepEqual([c[0].connect, c[0].wait, c[0].nonblocking], ['15000', '15000', '0']);
+  assert.deepEqual([c[1].connect, c[1].wait], ['30000', '30000']);
+  assert.ok(c[0].argv.includes('stream-json'));
+});
+
+test('sec ics connector sync (#102): the error names the real cause and the status keeps it', (t) => {
+  const { run, calls } = streamSetup(t);
+  const cases = [
+    ['apikey', 'api_key_login', /API key/, 1],
+    ['absent', 'not_connected', /customize\/connectors/, 2],
+    ['needs-auth', 'reauth', /run \/mcp/, 1],
+    ['missing', 'tool_missing', /no list_events tool \(it has list_calendars, find_free_time\)/, 1],
+  ];
+  let seen = 0;
+  for (const [mode, code, text, runs] of cases) {
+    const r = run(['ics', 'connector', 'sync'], { FAKE_STREAM: mode });
+    assert.equal(r.code, 1, mode);
+    assert.equal(r.json.error, code, mode);
+    assert.match(r.json.message, text, mode);
+    assert.equal(calls().length - seen, runs, `${mode}: runs`); seen = calls().length;
+    const st = run(['ics', 'connector']).json;
+    assert.equal(st.error, code); assert.match(st.error_text, text, `${mode}: status text`);
+  }
+});
+
+test('connector-cal (#102): mergeConnector keeps one copy of an edited event, the fresher one', () => {
+  const day = '2026-12-21';
+  const at = (h, m = 0) => toMs(`${day}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`, NY);
+  const ev = (summary, h, m, more = {}) => ({ summary, start: at(h, m), end: at(h, m) + 3600000, ...more });
+  const FEED = 'https://calendar.google.com/…/basic.ics';
+  const T1 = 1000; const T2 = 2000; const T3 = 3000;
+  const feed = [
+    ev('Lunch', 12, 0, { uid: 'abc@google.com', source: FEED }),
+    ev('Work block', 14, 0, { uid: 'def@google.com', source: FEED }),
+    ev('Standup', 9, 0, { uid: 'std@google.com', source: FEED }),
+  ];
+  const conn = (list, when) => list.map((e) => ({ ...e, source: 'connector:Work', at: when, recurring: false }));
+  const stale = conn([
+    ev('Lunch', 12, 30, { uid: 'abc' }), ev('Work block', 13, 0, { uid: 'def' }), ev('Standup', 9, 0, { uid: 'std' }),
+    ev('Dentist', 16, 0, { uid: 'zzz' }),
+  ], T1);
+  const fresh = (src) => (src === FEED ? T2 : null);
+  const names = (list) => list.map((e) => `${e.summary}@${new Date(e.start).toISOString().slice(11, 16)}`).sort();
+  // The case in #102: Lunch moved 12:30 → 12:00 and the work block 13:00 → 14:00; the feed is newer.
+  let m = mergeConnector(feed, stale, { tz: NY, sourceAt: fresh });
+  assert.deepEqual(names(m), ['Dentist@21:00', 'Lunch@17:00', 'Standup@14:00', 'Work block@19:00']);
+  assert.ok(m.every((e) => !('at' in e)), 'helper fields are dropped');
+  // A connector copy read after the feed wins instead.
+  m = mergeConnector(feed, conn([ev('Lunch', 12, 15, { uid: 'abc' })], T3), { tz: NY, sourceAt: fresh });
+  assert.deepEqual(names(m).filter((n) => n.startsWith('Lunch')), ['Lunch@17:15']);
+  // No ids from the connector: same title on the same day at another time, from a feed of the
+  // same calendar (Standup is in both) that is newer: the stale copy goes.
+  const noIds = conn([ev('Lunch', 12, 30), ev('Standup', 9, 0)], T1);
+  assert.deepEqual(names(mergeConnector(feed, noIds, { tz: NY, sourceAt: fresh })).filter((n) => n.startsWith('Lunch')), ['Lunch@17:00']);
+  // ...but not from a connector calendar that shares nothing with the feed, ...
+  const personal = [ev('Lunch', 12, 30)].map((e) => ({ ...e, source: 'connector:Personal', at: T1 }));
+  assert.equal(names(mergeConnector(feed, personal, { tz: NY, sourceAt: fresh })).filter((n) => n.startsWith('Lunch')).length, 2);
+  // ...not when the cache is the newer one, ...
+  assert.equal(names(mergeConnector(feed, conn([ev('Lunch', 12, 30), ev('Standup', 9, 0)], T3), { tz: NY, sourceAt: fresh })).filter((n) => n.startsWith('Lunch')).length, 2);
+  // ...and not when the cache knows the feed's event by id (two different lunches).
+  const two = conn([ev('Lunch', 12, 30, { uid: 'other' }), ev('Lunch', 12, 0, { uid: 'abc' }), ev('Standup', 9, 0, { uid: 'std' })], T1);
+  assert.equal(names(mergeConnector(feed, two, { tz: NY, sourceAt: fresh })).filter((n) => n.startsWith('Lunch')).length, 2);
+  // Unknown times keep the old behavior: the feed's copy is shown, the cache adds only new events.
+  m = mergeConnector(feed, stale, { tz: NY });
+  assert.deepEqual(names(m), ['Dentist@21:00', 'Lunch@17:00', 'Standup@14:00', 'Work block@19:00']);
+  // A series: an occurrence matches only on its own day.
+  const next = '2026-12-22';
+  const at2 = (h, mm = 0) => toMs(`${next}T${String(h).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, NY);
+  const series = [
+    { summary: 'Sync', uid: 'rec@google.com', start: at(10), end: at(10) + 1800000, recurring: true, source: FEED },
+    { summary: 'Sync', uid: 'rec@google.com', start: at2(10), end: at2(10) + 1800000, recurring: true, source: FEED },
+  ];
+  const cached = conn([
+    { summary: 'Sync', uid: 'rec_20261221T150000Z', start: at(10, 30), end: at(10, 30) + 1800000 },
+    { summary: 'Sync', uid: 'rec_20261222T150000Z', start: at2(10), end: at2(10) + 1800000 },
+    { summary: 'Sync', uid: 'rec_20261223T150000Z', start: at2(10) + 86400000, end: at2(10) + 86400000 + 1800000 },
+  ], T1);
+  assert.equal(mergeConnector(series, cached, { tz: NY, sourceAt: fresh }).length, 3, 'two from the feed, plus the 23rd the feed window lacks');
+  assert.equal(baseUid('ABC@google.com'), 'abc'); assert.equal(baseUid('abc_20261221T170000Z'), 'abc'); assert.equal(baseUid(''), '');
+});
+
+test('collectEvents (#102): a moved event shows once, at its new time from the newer feed', async (t) => {
+  const d = todayNY(); const day = d.replace(/-/g, '');
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:lunch1@google.com', `DTSTART;TZID=America/New_York:${day}T120000`, `DTEND;TZID=America/New_York:${day}T130000`, 'SUMMARY:Lunch', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:work1@google.com', `DTSTART;TZID=America/New_York:${day}T140000`, `DTEND;TZID=America/New_York:${day}T150000`, 'SUMMARY:Work block', 'END:VEVENT',
+    'END:VCALENDAR', ''].join('\r\n');
+  const srv = http.createServer((q, s) => { s.setHeader('content-type', 'text/calendar'); s.end(ics); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const { run, runAsync } = setup(t, [`calendar_feeds=http://127.0.0.1:${srv.address().port}/cal.ics`]);
+  // The connector cache from before the edit: Lunch at 12:30, the work block at 13:00, plus an
+  // event only the connector has.
+  const stale = { events: [
+    { uid: 'lunch1', summary: 'Lunch', start: `${d}T12:30`, end: `${d}T13:30` },
+    { uid: 'work1', summary: 'Work block', start: `${d}T13:00`, end: `${d}T14:00` },
+    { uid: 'only1', summary: 'Call with Sam', start: `${d}T16:00`, end: `${d}T16:30` },
+  ] };
+  assert.equal(run(['ics', 'connector', 'store', '--json', JSON.stringify(stale)]).code, 0);
+  await new Promise((r) => setTimeout(r, 20)); // the feed is fetched after the cache was filled
+  const list = await runAsync(['ics', 'list', '--from', 'today', '--to', '+1d']);
+  assert.equal(list.code, 0, list.err);
+  assert.deepEqual(list.json.warnings, [], 'the feed was read');
+  const all = JSON.stringify(list.json);
+  assert.equal((all.match(/"Lunch"/g) || []).length, 1, all);
+  assert.ok(all.includes(`"start":"${d}T12:00"`) && all.includes(`"start":"${d}T14:00"`), 'the new times');
+  assert.equal((all.match(/"Work block"/g) || []).length, 1, all);
+  assert.ok(all.includes('Call with Sam'), 'unrelated events stay');
 });
