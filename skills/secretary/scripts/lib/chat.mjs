@@ -45,7 +45,7 @@ export const LIMITS = {
 // them; calendar changes come back as proposals. (The guard hook and sec's own gate stop them
 // too; this keeps the session from even trying.)
 export const DENIED_SEC = [
-  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
+  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
   // Keys, settings, the log and the schedulers are never touched from chat.
   'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec duet *)',
@@ -107,7 +107,7 @@ export function voicePrompt(settings) {
     '',
     'Calendar changes:',
     `- ${cal}`,
-    '- Never run `sec ics add|update|delete|publish` yourself; those commands are blocked here.',
+    '- Never run `sec ics add|update|delete|merge|publish` yourself; those commands are blocked here.',
     '- To make a change, say in one sentence exactly what will change, then end the reply with one line holding a proposal, for example:',
     '  <proposal>{"action":"add","summary":"Dentist","start":"2026-12-14T15:00","end":"2026-12-14T16:00"}</proposal>',
     '- Fields: action "add" (summary, start, and end or duration in minutes; optional location, description; or all_day true with date and optional end_date), "update" (uid plus any of start and end together, summary, location, description) or "delete" (uid). Times as YYYY-MM-DDTHH:MM, dates as YYYY-MM-DD. Find uids with `sec ics list`.',

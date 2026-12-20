@@ -404,3 +404,68 @@ export function patchEventLines(ev, patch, now = Date.now()) {
   if (patch.description !== undefined && patch.description !== '') add.push(`DESCRIPTION:${escapeText(patch.description)}`);
   return ['BEGIN:VEVENT', ...[...kept.slice(0, 1), ...add, ...kept.slice(1)].flatMap(fold), 'END:VEVENT'];
 }
+
+// ---------- merging back-to-back blocks (#72) ----------
+
+// Runs of timed, single-instance events with exactly the same title where each one ends
+// when the next starts (a block that was moved or resized and now touches another block of
+// the same task). Blocks separated by any gap stay separate. Recurring events, overrides,
+// all-day and cancelled events are never merged. Events not made by the secretary are only
+// merged with `force`; a touching pair that needs it is listed in `skipped`.
+// Only events overlapping [fromMs, toMs) are considered, and `only` (a UID) limits the
+// result to runs that contain that event.
+export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = 'UTC', force = false, only = null } = {}) {
+  const warnings = [];
+  const uidCount = new Map();
+  for (const ev of cal.events) if (ev.uid) uidCount.set(ev.uid, (uidCount.get(ev.uid) || 0) + 1);
+  const cands = [];
+  for (const ev of cal.events) {
+    if (!ev.uid || uidCount.get(ev.uid) > 1 || ev.rrule || ev.recurrenceId || ev.status === 'CANCELLED') continue;
+    const st = parseDateProp(ev.dtstart, tz, warnings);
+    if (!st || st.allDay) continue;
+    const en = parseDateProp(ev.dtend, tz, warnings);
+    const end = en ? en.ms : ev.duration ? st.ms + (parseDuration(ev.duration) ?? 0) : st.ms;
+    if (!(end > st.ms) || st.ms >= toMs || end <= fromMs) continue;
+    cands.push({ ev, start: st.ms, end });
+  }
+  cands.sort((a, b) => a.start - b.start || a.end - b.end);
+  const runs = []; const skipped = [];
+  const used = new Set();
+  for (const first of cands) {
+    if (used.has(first)) continue;
+    const run = [first];
+    for (;;) {
+      const last = run[run.length - 1];
+      const next = cands.find((c) => !used.has(c) && !run.includes(c) && c.start === last.end && c.ev.summary === first.ev.summary);
+      if (!next) break;
+      if (!force && !(last.ev.ours && next.ev.ours)) {
+        skipped.push({ summary: first.ev.summary, uids: [last.ev.uid, next.ev.uid], reason: 'not created by the secretary (use --force)' });
+        break;
+      }
+      run.push(next);
+    }
+    if (run.length < 2) continue;
+    for (const r of run) used.add(r);
+    if (only && !run.some((r) => r.ev.uid === only)) continue;
+    runs.push({
+      summary: first.ev.summary,
+      keep: first.ev.uid,
+      drop: run.slice(1).map((r) => r.ev.uid),
+      start: first.start,
+      end: run[run.length - 1].end,
+      before: run.map((r) => ({ uid: r.ev.uid, start: r.start, end: r.end })),
+    });
+  }
+  return { runs, skipped: only ? skipped.filter((s) => s.uids.includes(only)) : skipped, warnings: [...new Set(warnings)] };
+}
+
+// Apply runs from mergeableRuns(): the first block of each run is extended to the run's end
+// (its description and other properties stay), the rest are deleted. Surgical like every edit.
+export function applyMerges(text, runs, now = Date.now()) {
+  let next = text;
+  for (const run of runs) {
+    next = rewriteEvent(next, run.keep, (ev) => patchEventLines(ev, { startMs: run.start, endMs: run.end }, now));
+    for (const uid of run.drop) next = rewriteEvent(next, uid, () => []);
+  }
+  return next;
+}
