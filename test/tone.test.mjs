@@ -30,6 +30,23 @@ test('tone: back-to-back blocks never share a hue', opts, () => {
   }
 });
 
+test('tone: a title that comes back later still differs from the block it touches', opts, () => {
+  const { assignTones, toneKey } = tone;
+  // The case from review: Supabase 9-11, ROS 2 13-15, Supabase 15-17. Over many title pairs,
+  // including ones whose hashes collide, the back-to-back pair never shares a hue.
+  for (let i = 0; i < 300; i++) {
+    const a = toneKey({ summary: `Supabase ${i}` }); const b = toneKey({ summary: `ROS ${i * 11}` });
+    const t = assignTones([{ key: a, start: 540, end: 660 }, { key: b, start: 780, end: 900 }, { key: a, start: 900, end: 1020 }]);
+    assert.equal(t[0], t[2], 'one title, one hue');
+    assert.notEqual(t[1], t[2], `pair ${i}`);
+  }
+  // Order of the input doesn't matter.
+  const k = (x) => toneKey({ summary: x });
+  const fwd = assignTones([{ key: k('S'), start: 540, end: 660 }, { key: k('R'), start: 780, end: 900 }, { key: k('S'), start: 900, end: 1020 }]);
+  const rev = assignTones([{ key: k('S'), start: 900, end: 1020 }, { key: k('R'), start: 780, end: 900 }, { key: k('S'), start: 540, end: 660 }]);
+  assert.deepEqual(fwd, [rev[2], rev[1], rev[0]]);
+});
+
 test('tone: neighbours avoid colour-blind-confusable pairs when they can', opts, () => {
   const { assignTones, toneKey } = tone;
   const bad = new Set(['1,4', '4,1', '0,5', '5,0', '0,2', '2,0']);

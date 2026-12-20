@@ -56,31 +56,34 @@ const clash = (a: number, b: number) => a === b || CONFUSABLE.some(([x, y]) => (
 
 // Tone index (0 … TONES-1) for each item, in the input's order. Items are blocks of one day with
 // start/end in minutes; `gap` is how close two blocks have to be to count as neighbours.
+// Hues are chosen per key (every block with that title shares one), in order of first appearance,
+// and a key's neighbours are the blocks next to *any* of its occurrences, so a title that comes
+// back later in the day (Supabase 9-11, ROS 13-15, Supabase 15-17) still differs from the block
+// it touches.
 export function assignTones(items: ReadonlyArray<{ key: string; start: number; end: number }>, gap = 30): number[] {
-  const order = items.map((it, i) => i).sort((a, b) => items[a].start - items[b].start || items[a].end - items[b].end);
-  const byKey = new Map<string, number>();
-  const out = new Array<number>(items.length).fill(0);
-  const done: number[] = [];
+  const order = items.map((_, i) => i).sort((a, b) => items[a].start - items[b].start || items[a].end - items[b].end);
+  const keys: string[] = [];
+  const near = new Map<string, Set<string>>();
   for (const i of order) {
-    const it = items[i];
-    const known = byKey.get(it.key);
-    if (known !== undefined) { out[i] = known; done.push(i); continue; }
-    const near = done
-      .filter((j) => items[j].key !== it.key && items[j].start < it.end + gap && items[j].end > it.start - gap)
-      .map((j) => out[j]);
-    const first = hashText(it.key) % TONES;
-    let pick = first;
-    for (let k = 0; k < TONES; k++) {
-      const c = (first + k) % TONES;
-      if (!near.some((n) => clash(n, c))) { pick = c; break; }
-    }
-    if (near.some((n) => clash(n, pick))) {
-      // No hue is free of confusable neighbours: settle for one that at least isn't equal.
-      for (let k = 0; k < TONES; k++) { const c = (first + k) % TONES; if (!near.includes(c)) { pick = c; break; } }
-    }
-    byKey.set(it.key, pick);
-    out[i] = pick;
-    done.push(i);
+    const k = items[i].key;
+    if (!near.has(k)) { near.set(k, new Set()); keys.push(k); }
   }
-  return out;
+  for (const i of order) {
+    for (const j of order) {
+      const a = items[i]; const b = items[j];
+      if (a.key === b.key || !(b.start < a.end + gap && b.end > a.start - gap)) continue;
+      near.get(a.key)!.add(b.key);
+    }
+  }
+  const hue = new Map<string, number>();
+  for (const k of keys) {
+    const taken = [...near.get(k)!].filter((n) => hue.has(n)).map((n) => hue.get(n)!);
+    const first = hashText(k) % TONES;
+    let pick = -1;
+    for (let d = 0; d < TONES && pick < 0; d++) { const c = (first + d) % TONES; if (!taken.some((n) => clash(n, c))) pick = c; }
+    // No hue is free of confusable neighbours: settle for one that at least isn't equal.
+    for (let d = 0; d < TONES && pick < 0; d++) { const c = (first + d) % TONES; if (!taken.includes(c)) pick = c; }
+    hue.set(k, pick < 0 ? first : pick);
+  }
+  return items.map((it) => hue.get(it.key)!);
 }
