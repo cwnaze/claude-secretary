@@ -128,7 +128,7 @@ test('chat: claude command line keeps the session to sec and read/draft tools', 
   assert.ok(allowed.includes('mcp__claude_ai_Gmail__search_threads') && allowed.includes('mcp__claude_ai_Gmail__create_draft'));
   assert.ok(!allowed.some((t) => /send|reply|forward|create_event|update_event|delete_event/.test(t)), allowed.join());
   for (const d of ['Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec email send *)',
-    'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec duet *)', 'Bash(sec init *)', 'Bash(sec schedule *)', 'Bash(sec uninstall *)']) assert.ok(denied.includes(d), d);
+    'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec duet *)', 'Bash(sec init *)', 'Bash(sec schedule *)', 'Bash(sec uninstall *)', 'Bash(sec hosting *)']) assert.ok(denied.includes(d), d);
   assert.deepEqual(denied.slice(0, DENIED_SEC.length), DENIED_SEC);
   assert.ok(denied.some((d) => d.startsWith('Read(/') && d.endsWith('.claude-secretary.json)')), 'pointer file unreadable');
   assert.ok(denied.some((d) => d.endsWith('.claude-secretary.plaid.json)')));

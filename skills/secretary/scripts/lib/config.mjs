@@ -118,13 +118,17 @@ export const MACHINE_ONLY = ['calendar_feeds'];
 // Secrets kept only in the pointer file and never put in the settings object, so
 // `sec config`, briefings and the dashboard can't print them. Read with inboxKeyFor() / plaidCreds().
 // Per-inbox Resend keys are resend_api_key_<inbox> (isSecretKey matches them all).
-export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret'];
+// dashboard_password_hash is a scrypt hash, not the passphrase, but it is treated like a secret.
+export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret', 'dashboard_password_hash'];
 export { isSecretKey };
 export const isMachineSecret = (k) => MACHINE_SECRETS.includes(k) || isSecretKey(k);
 // Every key that lives only in the pointer file: the secrets plus plaid_env (which Plaid
 // environment this computer's keys and linked banks belong to). One test for init, loadConfig
 // and Settings.md rewrites, so Resend inbox keys and Plaid keys are handled the same way.
-export const POINTER_ONLY = [...MACHINE_SECRETS, 'plaid_env'];
+// The cloud hosting keys (lib/hosting.mjs) are per machine and must never be editable from the
+// dashboard (it must not be able to unlock itself), so they live here too.
+export const HOSTING_POINTER_KEYS = ['dashboard_auth', 'dashboard_public_url', 'dashboard_hosts', 'access_team', 'access_aud'];
+export const POINTER_ONLY = [...MACHINE_SECRETS, 'plaid_env', ...HOSTING_POINTER_KEYS];
 export const isPointerOnly = (k) => POINTER_ONLY.includes(k) || isSecretKey(k);
 
 export function pointerPath() {

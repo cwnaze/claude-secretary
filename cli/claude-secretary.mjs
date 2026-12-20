@@ -48,6 +48,7 @@ Options
                                the published copy is not touched; asks first
   -y, --yes                    uninstall: don't ask before deleting
   --port <n>                   ui: port for the dashboard (default: 7410)
+  --host <addr>                ui: address to listen on (default: 127.0.0.1; others need dashboard_auth, see docs/hosting.md)
 
 Inside Claude Code you can do the same with:
   /plugin marketplace add ${DEFAULT_SOURCE}
@@ -63,7 +64,7 @@ function parse(argv) {
     else if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split(/=(.*)/s);
       if (v !== undefined) flags[k] = v;
-      else if (['scope', 'source', 'port'].includes(k)) flags[k] = argv[++i];
+      else if (['scope', 'source', 'port', 'host'].includes(k)) flags[k] = argv[++i];
       else flags[k] = true;
     } else pos.push(a);
   }
@@ -212,7 +213,7 @@ Then in Claude Code: "secretary check", or /${PLUGIN}:briefing to get your first
     case 'install': process.exit(installPlugin(flags) ? 0 : 1);
     case 'config': process.exit(runSec(['init']));
     case 'check': process.exit(runSec(['check']));
-    case 'ui': process.exit(runSec(['ui', '--open', ...(flags.port ? [`--port=${flags.port}`] : [])]));
+    case 'ui': process.exit(runSec(['ui', '--open', ...(flags.port ? [`--port=${flags.port}`] : []), ...(flags.host ? [`--host=${flags.host}`] : [])]));
     case 'uninstall': process.exit(await uninstall(flags));
     default:
       console.error(`Unknown command "${cmd}".\n`); console.log(HELP); process.exit(1);
