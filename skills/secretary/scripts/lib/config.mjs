@@ -327,8 +327,6 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
 ## Dashboard
 - **ui_theme** — the dashboard's palette: **bronze**, **midnight**, **aubergine** or **deepsea**.
 - **ui_mode** — **system** (follow the computer's light or dark setting), **dark** or **light**.
-- **dial_break_words** — words in a block's title that mark a meal or break (any language). Those
-  blocks sit on the day dial's outer ring and read quietly in the agenda, apart from work.
 - **voice** — **on** lets you talk to the secretary from the dashboard's chat (the browser's
   speech recognition and speech; Chrome sends audio to Google, Safari to Apple). Typing works
   either way. **voice_name** (blank: the system voice), **voice_rate** (0.8 to 1.4) and
