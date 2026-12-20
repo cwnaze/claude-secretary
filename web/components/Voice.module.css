@@ -109,3 +109,12 @@
   .launcher, .mic, .close { transition: none; }
   .launcher:active { transform: none; }
 }
+
+/* An assistant reply with its Read aloud button. */
+.replyRow { display: flex; align-items: flex-start; gap: 6px; }
+.readBtn {
+  flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; margin-top: 1px;
+  border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer;
+}
+.readBtn:hover, .readBtn[aria-pressed='true'] { color: var(--accent); }
+.readBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

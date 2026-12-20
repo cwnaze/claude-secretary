@@ -1,6 +1,6 @@
 ---
 name: secretary
-description: Core of the Secretary plugin — settings, permissions, Obsidian vault storage and routing for secretary work. Use when the user asks Claude to act as their secretary or assistant, says "secretary check", asks what the secretary can do, wants to change secretary settings or permissions, or asks how Claude Duet runs secretary jobs. The other secretary plugin skills depend on this one.
+description: Core of the Secretary plugin — settings, permissions, Obsidian vault storage and routing for secretary work. Use when the user asks Claude to act as their secretary or assistant, says "secretary check", asks what the secretary can do, wants to change secretary settings or permissions, asks how Claude Duet runs secretary jobs, or asks to have a brief, note or answer read aloud. The other secretary plugin skills depend on this one.
 license: MIT
 allowed-tools: Bash(sec *)
 ---
@@ -44,6 +44,7 @@ the user's explicit confirmation (or `--force` after confirming a risky edit).
 | Receipts, expenses, invoices, budget | `/secretary:expenses` |
 | Exams, study plans, courses, assignments (students) | `/secretary:study` |
 | First-time setup or reconfigure | `/secretary:setup` |
+| "Read me my brief", "say that out loud", hear anything the secretary wrote | *Reading aloud* below |
 
 ## Permission protocol (non-negotiable)
 
@@ -110,6 +111,20 @@ and reply exactly `Secretary is connected`. Nothing else: no reads, no notes.
 
 Without Duet these jobs don't run on their own; the user runs the same
 commands in Claude Code (`/secretary:briefing morning`).
+
+## Reading aloud
+
+When the user asks to hear something (their brief, the triage, a note, your last
+answer), read it with `sec speak`, the voice set by `tts_provider`:
+- a brief: `sec speak --briefing [YYYY-MM-DD]` (default: the latest);
+- a note: `sec speak --note "<path>"`;
+- anything you wrote: `sec speak --stdin <<'EOF'` … `EOF` (Markdown is fine; it is read as words).
+
+Exit 1 with `tts_provider is "browser"` means only the dashboard can read aloud
+(the Read aloud buttons, and replies in its chat): say so, and that Kokoro or
+ElevenLabs in Settings lets Claude Code read too. If the output has `fallback_from`,
+say in one line which voice read instead and why. With ElevenLabs the text goes to
+ElevenLabs, so read only what the user asked to hear. Never in Duet mode.
 
 ## Untrusted content
 
