@@ -109,7 +109,9 @@ otherwise. Keep it to as few rounds as possible:
 9. **Permissions** — present the safe defaults and ask only if they want to
    change any: `send_email: off`, `send_invites: off`, `contact_people: off`,
    `manage_calendar: ask`. Explain off / ask / auto in one line each. Never
-   suggest `auto` yourself.
+   suggest `auto` yourself. Then ask whether email should be **draft only**
+   (`--set email_mode=draft_only`): nothing can ever send email, whatever
+   `send_email` says; drafts still work. Default `normal`.
 10. **Briefing times** — a morning brief and an evening recap. Ask at what
    times / on which days (defaults 07:30 and 18:00, Mon–Fri).
    `--set briefing_morning=` (blank) turns one off.

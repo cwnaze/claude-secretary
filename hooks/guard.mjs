@@ -5,8 +5,8 @@
 // Silent (no decision) for anything it doesn't classify, or when the user has
 // no secretary config, so it never gets in the way of unrelated work.
 
-import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
-import { loadConfig, permission } from '../skills/secretary/scripts/lib/config.mjs';
+import { classify, classifyBash, decide, decideSettings, SETTINGS_CHANGE } from '../skills/secretary/scripts/lib/guard.mjs';
+import { loadConfig, permission, emailDraftOnly } from '../skills/secretary/scripts/lib/config.mjs';
 import { logAction } from '../skills/secretary/scripts/lib/vault.mjs';
 
 function readStdin() {
@@ -44,8 +44,15 @@ async function main() {
   // The strictest answer wins when one command line runs several gated commands.
   let decision = null; let action = null;
   for (const h of hits) {
+    if (h.action === SETTINGS_CHANGE) {
+      const d = decideSettings(h, readable ? emailDraftOnly(cfg.settings) : null, readable ? { vault: cfg.vault, root: cfg.root } : null, { cwd: typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd() });
+      if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = SETTINGS_CHANGE; }
+      if (decision?.permissionDecision === 'deny') break;
+      continue;
+    }
     const level = h.level ?? (readable ? permission(cfg.settings, h.action) : null); // h.level: `sec update` always asks
-    const d = level === 'ask' && !h.confirmed ? null : decide(h.action, level);
+    const draftOnly = readable && h.action === 'send_email' && emailDraftOnly(cfg.settings);
+    const d = level === 'ask' && !h.confirmed ? null : decide(h.action, level, { draftOnly });
     if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = h.action; }
     if (decision?.permissionDecision === 'deny') break;
   }

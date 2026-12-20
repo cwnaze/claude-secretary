@@ -27,7 +27,13 @@ const LEVELS: Option[] = [
 const OUTBOUND = ['permission_send_email', 'permission_send_invites', 'permission_contact_people'];
 
 const PERMISSIONS: Field[] = [
-  { key: 'permission_send_email', label: 'Send email', hint: 'Replies, recaps and nudges.', kind: 'choice', options: LEVELS },
+  {
+    key: 'email_mode', label: 'Email mode', kind: 'choice', options: [
+      { value: 'normal', label: 'Normal', hint: 'Sending follows the Send email setting below.' },
+      { value: 'draft_only', label: 'Draft only', hint: 'Locked to drafts: nothing can send email, whatever Send email says. Drafts still work, from the inbox and the chat.' },
+    ],
+  },
+  { key: 'permission_send_email', label: 'Send email', hint: 'Replies, recaps and nudges. Locked to Off while Email mode is Draft only.', kind: 'choice', options: LEVELS },
   { key: 'permission_send_invites', label: 'Send calendar invites', hint: 'Invitations that reach other people.', kind: 'choice', options: LEVELS },
   { key: 'permission_contact_people', label: 'Message people', hint: 'Slack, SMS and other channels.', kind: 'choice', options: LEVELS },
   { key: 'permission_manage_calendar', label: 'Change your calendar', hint: 'Create, move or delete your own events.', kind: 'choice', options: LEVELS },

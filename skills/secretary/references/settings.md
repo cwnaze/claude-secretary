@@ -75,6 +75,7 @@ Values substituted into `{bucket}`/`{key}`/`{file}` may not contain `"`, `` ` ``
   sends (gated by `permission_send_email` exactly like `sec ics` writes: exit 3 when off,
   4 without `--confirmed` when ask); `sec email list` / `sec email read <id>` read mail
   Resend received (`GET /emails/receiving`). Each send is logged in `Log.md`.
+  `sec email draft` saves a draft note for any inbox (Resend has no drafts folder) and never sends.
 - **none** — no email; triage only what the user pastes.
 
 | Key | Default | Where | Meaning |
@@ -132,6 +133,24 @@ Setting `email_inboxes` doesn't delete those keys; they are just ignored.
 | `permission_manage_calendar` | ask |
 
 Values: `off`, `ask`, `auto`. Anything else is treated as `off`.
+
+## Draft-only email
+| Key | Default | Meaning |
+|---|---|---|
+| `email_mode` | normal | `normal`: sending follows `permission_send_email`. `draft_only`: email is locked to drafts and nothing can send, whatever `permission_send_email` says |
+
+With `draft_only`, `permission()` reports `send_email` as `off` everywhere, so every send path
+refuses: `sec email send` (exit 3, even with `--confirmed` or `--dry-run`, before any request), the
+Resend client itself, the guard hook on MCP send tools and on `sec email send` in Bash (in every
+session: interactive and scheduled), unattended runs (`sec schedule` drops send tools from
+`--allowedTools`) and the dashboard chat. Drafts still work: the email tool's create-draft tool,
+or `sec email draft` (a `draft` note). Any value other than `normal` counts as `draft_only`, so a
+typo locks rather than unlocks; `validateSettings()` rejects it. Only the user lifts it: in
+Settings.md, on the dashboard's Settings page, or with `sec init` in their own terminal. While it is
+on, `sec init` without a terminal refuses (exit 3) to set `email_mode` to anything else or to switch
+`--vault` / `--root`, and the guard denies those `sec init` calls in Bash (`change_settings` in
+`lib/guard.mjs`). A `sec init` that sets a `permission_*` to `ask` or `auto` always asks first.
+`sec note` refuses Settings.md, and the dashboard chat can't run `sec init` or `sec config`.
 
 ## Automatic briefings
 | Key | Default | Meaning |
