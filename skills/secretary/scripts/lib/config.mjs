@@ -354,7 +354,7 @@ Briefings (and, in the dashboard, anything with a Read aloud button) can be read
   Kokoro reads instead when its server answers, and otherwise the browser's voice in the dashboard;
   a failed Kokoro falls back to the browser too. The fallback is written to [[Log]].
 - **tts_read_briefings** — when you ask for a brief in Claude Code, also play it aloud
-  (\`sec speak\`). Never in Duet or scheduled runs.
+  (\`sec speak\`). Never in scheduled runs.
 
 ## Study (students only)
 Off unless \`study_support: on\`. Then the secretary reads exams and assignments from your
