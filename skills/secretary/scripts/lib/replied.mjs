@@ -50,6 +50,23 @@ export function forwardedTo(text) {
   return [];
 }
 
+// The forwarded message itself: what follows the first forwarded header block (the user's own
+// reply, when they forwarded their sent mail), without the note they added above it.
+export function forwardedBody(text) {
+  if (typeof text !== 'string') return null;
+  const lines = text.split(/\r?\n/);
+  let i = lines.findIndex((l) => FWD_START.test(l));
+  if (i < 0) i = lines.findIndex((l) => /^\s*\*?from:\*?\s.+@/i.test(l)) - 1;
+  if (i < -1) return null;
+  let j = i + 1;
+  while (j < lines.length && !lines[j].trim()) j++; // Apple Mail leaves a blank line first
+  while (j < lines.length && lines[j].trim()) j++;  // the header lines
+  return lines.slice(j + 1).join('\n');
+}
+
+// asksSomething on a reply, or on the reply inside a forwarded copy. null: no text to tell.
+const replyAsks = (text, forwarded) => asksSomething(forwarded ? forwardedBody(text) : text);
+
 // Did the reply ask something? Its own lines only: quoted text (">" lines, and everything after
 // "On … wrote:") is the other person's.
 export function asksSomething(text) {
@@ -87,7 +104,7 @@ export function threadStates(inbound, sent, { own = [] } = {}) {
       const to = [...listOf(m.to), ...listOf(m.cc)];
       // Sent only to the user's own addresses: a forwarded copy, whose real recipient is in its text.
       const ownOnly = to.every((a) => mine.has(bareAddress(a)));
-      return { id: m.id, created_at: m.created_at, at: ms(m.created_at), to: ownOnly ? forwardedTo(m.text) : to, own_only: ownOnly || undefined, subject: m.subject, headers: m.headers, in_reply_to: m.in_reply_to, references: m.references, via: 'copy' };
+      return { id: m.id, created_at: m.created_at, at: ms(m.created_at), to: ownOnly ? forwardedTo(m.text) : to, own_only: ownOnly || undefined, text: m.text, subject: m.subject, headers: m.headers, in_reply_to: m.in_reply_to, references: m.references, via: 'copy' };
     }),
   ].filter((x) => x.at !== null);
 
@@ -127,6 +144,9 @@ export function threadStates(inbound, sent, { own = [] } = {}) {
       replied_at: answered ? reply.created_at : undefined,
       replied_via: answered ? reply.via : undefined,
       reply_id: answered && reply.id ? reply.id : undefined,
+      reply_forwarded: answered && reply.own_only ? true : undefined,
+      // A copy's text is already here: a BCC copy is the reply itself, a forwarded one holds it.
+      reply_asks: answered && reply.via === 'copy' && typeof reply.text === 'string' ? replyAsks(reply.text, !!reply.own_only) ?? undefined : undefined,
     });
   }
   return out.sort((a, b) => String(b.last_inbound_at).localeCompare(String(a.last_inbound_at)));
@@ -198,12 +218,18 @@ export async function inboxThreads(cfg, inbox, { sinceMs, now = Date.now(), deta
   for (let d = formatLocal(sinceMs, tz).slice(0, 10), end = todayIn(tz, now); d <= end; d = addDays(d, 1)) rows.push(...logRows(cfg, d));
   sent.push(...loggedSends(rows, tz));
   const threads = threadStates(inbound, sent, { own });
-  // Did the user's reply ask something? (Waiting vs done.) Reads the newest replies' own text.
+  // Did the user's reply ask something? (Waiting vs done.) Reads the newest replies' own text:
+  // sent mail through the API, and copies (BCC or forwarded) that arrived in the inbox.
   let n = 0;
   for (const t of threads) {
-    if (t.state !== 'replied' || t.replied_via !== inbox.provider || !t.reply_id || n >= details) continue;
+    if (t.state !== 'replied' || t.reply_asks !== undefined || !t.reply_id || n >= details) continue;
+    if (t.replied_via !== inbox.provider && t.replied_via !== 'copy') continue;
     n++;
-    try { t.reply_asks = asksSomething((await client.getSent(t.reply_id))?.text ?? null); } catch { /* unknown */ }
+    try {
+      const text = t.replied_via === 'copy' ? (await client.getReceived(t.reply_id))?.text : (await client.getSent(t.reply_id))?.text;
+      const asks = replyAsks(text ?? null, !!t.reply_forwarded);
+      if (asks !== null) t.reply_asks = asks;
+    } catch { /* unknown */ }
   }
   return { threads, warnings };
 }

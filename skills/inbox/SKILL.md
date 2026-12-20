@@ -72,7 +72,12 @@ reported, never silently skipped.
    their mail client, through `sec email send`, or a copy from their own
    address arrived) never goes in Urgent or Reply: put it in ⏳ Waiting if
    `reply_asks` is true (their reply asked something; create or refresh a
-   `waiting_on` follow-up), otherwise treat it as done. If it already has a
+   `waiting_on` follow-up), and treat it as done only when `reply_asks` is
+   false. A missing `reply_asks` is unknown (a reply logged by the secretary,
+   or one beyond the replies read): read the reply first (`sec email read
+   <reply_id>` for a copy, the sent draft note from `sec find --type draft` for
+   a `log` reply) and decide; if you still can't tell, put it in ⏳ Waiting
+   rather than marking it done. If it already has a
    follow-up for the user to answer, set it `status=done` or switch it to
    `kind=waiting_on`. `reopened: true` means the other person wrote again after
    the reply: it is back in the queue. `warnings` saying sent mail couldn't be

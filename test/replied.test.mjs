@@ -7,7 +7,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { threadStates, normSubject, asksSomething, loggedSends, forwardedTo } from '../skills/secretary/scripts/lib/replied.mjs';
+import { threadStates, normSubject, asksSomething, loggedSends, forwardedTo, forwardedBody } from '../skills/secretary/scripts/lib/replied.mjs';
 import { createResend } from '../skills/secretary/scripts/lib/resend.mjs';
 import { listen } from '../skills/secretary/scripts/lib/server.mjs';
 
@@ -78,6 +78,19 @@ test('replied: forwarded copies of sent replies count (#75 review)', () => {
   assert.deepEqual(forwardedTo('Begin forwarded message:\n\nFrom: Me <me@work.co>\nSubject: Re: X\nDate: today\nTo: "Ana B" <ana@x.co>, bo@y.co\nCc: cy@z.co\n\nhi'), ['ana@x.co', 'bo@y.co', 'cy@z.co']);
   assert.deepEqual(forwardedTo('From: Me <me@work.co>\nSent: Wednesday\nTo: Dee <dee@q.co>\nSubject: Re: X'), ['dee@q.co']);
   assert.deepEqual(forwardedTo('no header here'), []);
+  // A forwarded reply's question is in the forwarded part, not the note above it (#75 review).
+  assert.equal(forwardedBody('FYI\n\n---------- Forwarded message ---------\nFrom: Me <me@work.co>\nTo: Ana <ana@x.co>\n\nCan you send the numbers by Friday?\n\nOn Mon Ana wrote:\n> ok?').includes('Can you send the numbers by Friday?'), true);
+  const asks = Object.fromEntries(threadStates([
+    { id: 'q1', inbox: 'work', from: 'ana@x.co', to: ['me@work.co'], subject: 'Numbers', created_at: '2026-12-09T10:00:00Z' },
+    { id: 'qb', inbox: 'work', from: 'me@work.co', to: ['ana@x.co'], cc: ['me@work.co'], subject: 'Re: Numbers', created_at: '2026-12-09T11:00:00Z', text: 'Can you send the numbers by Friday?\n\nOn Mon Ana wrote:\n> ok?' },
+    { id: 'r1', inbox: 'work', from: 'rae@x.co', to: ['me@work.co'], subject: 'Lunch', created_at: '2026-12-09T10:00:00Z' },
+    { id: 'rf', inbox: 'work', from: 'me@work.co', to: ['me@work.co'], subject: 'Fwd: Re: Lunch', created_at: '2026-12-09T11:00:00Z', text: 'Any questions?\n\n---------- Forwarded message ---------\nFrom: Me <me@work.co>\nTo: Rae <rae@x.co>\n\nSounds good, see you then.\n\nOn Mon Rae wrote:\n> lunch?' },
+    { id: 's1', inbox: 'work', from: 'sam@x.co', to: ['me@work.co'], subject: 'Plan', created_at: '2026-12-09T10:00:00Z' },
+    { id: 'sb', inbox: 'work', from: 'me@work.co', to: ['sam@x.co'], cc: ['me@work.co'], subject: 'Re: Plan', created_at: '2026-12-09T11:00:00Z' },
+  ], [], { own: ['me@work.co'] }).map((t) => [t.last_inbound_id, t.reply_asks]));
+  assert.equal(asks.q1, true, 'BCC copy that asks: waiting, not done');
+  assert.equal(asks.r1, false, 'forwarded copy: the note above it is not the reply');
+  assert.equal(asks.s1, undefined, 'no text yet: unknown, never false');
 });
 
 test('replied: Resend client reads sent mail from GET /emails', async () => {
@@ -116,6 +129,7 @@ test('CLI email sent/threads and briefing-data use the replied state (#75)', asy
         { id: 's9', from: 'other@work.co', to: ['bo@y.co'], subject: 'Re: Trip', created_at: iso(80) }, // another sender on the same key
       ] }));
     }
+    if (u.pathname === '/emails/receiving/r3') return res.end(JSON.stringify({ id: 'r3', text: 'Is noon ok for you?\n\nOn Mon cy wrote:\n> lunch?' }));
     if (u.pathname === '/emails/receiving/r7') return res.end(JSON.stringify({ id: 'r7', text: '---------- Forwarded message ---------\nFrom: Me <me@work.co>\nSubject: Re: Plans\nTo: Dee <dee@q.co>\n\nYes.' }));
     if (u.pathname === '/emails/s1') return res.end(JSON.stringify({ id: 's1', text: 'Sure, does Friday work?\n\nOn Mon Ana wrote:\n> ok' }));
     res.statusCode = 404; res.end('{}');
@@ -141,6 +155,7 @@ test('CLI email sent/threads and briefing-data use the replied state (#75)', asy
   assert.equal(by.Budget.state, 'replied'); assert.equal(by.Budget.reply_asks, true);
   assert.equal(by.Trip.state, 'needs_reply');
   assert.equal(by.Lunch.state, 'replied'); assert.equal(by.Lunch.replied_via, 'copy');
+  assert.equal(by.Lunch.reply_asks, true, 'a BCC copy is read for a question too');
   const plans = Object.fromEntries(th.json.threads.filter((x) => x.subject === 'Plans').map((x) => [x.from, x.state]));
   assert.deepEqual(plans, { 'dee@q.co': 'replied', 'eve@q.co': 'needs_reply' }, 'the forwarded copy\'s text says it went to dee');
   assert.equal(th.json.needs_reply, 2);
