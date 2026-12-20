@@ -64,10 +64,11 @@ Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time status                     Open starts and today's finished blocks
   time stats [--days N]           Per kind of task: typical actual vs planned length
   time estimate "<task>" [--duration MIN]   Suggested length for a new block (never edits the calendar)
-  time reflow <uid> pull|free [--next UID] [--dry-run] [--confirmed] [--publish]
+  time reflow <uid> pull|free [--next UID] [--at YYYY-MM-DDTHH:MM] [--dry-run] [--confirmed] [--publish]
                                  After finishing block <uid> early (remote-ics): trim it to end now, and either start
                                  the next work block now (pull; time_pull_next decides its end) or leave the gap free.
-                                 Breaks and meals are skipped as "next". Gated by permission_manage_calendar
+                                 Breaks and meals are skipped as "next". Gated by permission_manage_calendar.
+                                 --at: the time the dry run showed; refuses (nothing written) once the minute moved
 Claude Duet, the always-on scheduler (duet / duet_session_name / duet_triage_every_hours in Settings)
   duet setup [--text]             Checks, the Remote Control session to start, the standing rule and the
                                  routines to paste into Duet, from your settings (--text: just the steps)
@@ -701,7 +702,7 @@ async function timeCommand(cfg, sub, rest, flags) {
       if (!uid || !['pull', 'free'].includes(choice)) throw new Error('Usage: time reflow <uid> pull|free [--next UID] [--dry-run] [--confirmed] [--publish]');
       let r;
       try {
-        r = await reflow(cfg, { uid, choice, nextUid: str(flags.next) || null, confirmed: !!flags.confirmed, dryRun: !!flags['dry-run'] });
+        r = await reflow(cfg, { uid, choice, nextUid: str(flags.next) || null, at: str(flags.at) || null, confirmed: !!flags.confirmed, dryRun: !!flags['dry-run'] });
       } catch (e) {
         if (e instanceof ReflowError) throw new Exit(1, e.message);
         throw gateExit(e);

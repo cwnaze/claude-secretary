@@ -25,7 +25,7 @@ Two layers enforce this:
    apply to it.
 
 The secretary's own gated commands are checked twice:
-- `sec ics add|update|delete|merge|publish`, `sec study plan --book` and `sec study
+- `sec ics add|update|delete|merge|publish`, `sec time reflow`, `sec study plan --book` and `sec study
   reschedule` enforce `manage_calendar` and
   `sec email send` (any API inbox, e.g. `resend`, whatever `--inbox`) enforces
   `send_email` themselves (exit 3 when off, 4 without `--confirmed` when ask).
@@ -70,7 +70,7 @@ The secretary's own gated commands are checked twice:
 **Dashboard chat and voice** (`sec ui`, #52) run the user's own Claude Code
 (`claude -p --permission-mode dontAsk --permission-prompts none`) with only
 `Bash(sec *)` and the connector read/draft tools allowed, and the gated `sec`
-commands (`ics add|update|delete|merge|publish`, `email send`, `study plan --book`,
+commands (`ics add|update|delete|merge|publish`, `time reflow`, `email send`, `study plan --book`,
 `study reschedule`, `plaid unlink`, `schedule`) denied. Nobody can answer a
 permission prompt there, so a calendar change comes back as a proposal; the
 dashboard server checks it field by field and applies `manage_calendar`: `off`

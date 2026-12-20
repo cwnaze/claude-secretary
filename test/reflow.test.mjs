@@ -121,7 +121,16 @@ test('reflow: CLI usage, guard and the dashboard endpoint (#73)', async (t) => {
   assert.equal(run('init', '--non-interactive', '--set', 'permission_manage_calendar=ask').status, 0);
   assert.equal((await post({ uid: 'nope', choice: 'free', confirmed: true })).status, 404);
   assert.equal((await post({ uid: 'f1', choice: 'free' })).status, 428, 'ask needs the confirm step');
-  const ok = await post({ uid: 'f1', choice: 'pull', next_uid: 'n1', confirmed: true });
+  // The confirm step shows the server's plan, and the yes is pinned to its minute (#73 review).
+  const pv = await post({ uid: 'f1', choice: 'pull', next_uid: 'n1', dry_run: true });
+  assert.equal(pv.status, 200);
+  assert.equal(pv.json.at, '2026-11-10T13:40');
+  assert.deepEqual(pv.json.changes.map((c) => c.to.start.slice(11)), ['13:00', '13:40']);
+  assert.equal(fs.readFileSync(ics, 'utf8').includes('DTEND:20261110T200000Z'), true, 'dry run writes nothing');
+  const stale = await post({ uid: 'f1', choice: 'pull', next_uid: 'n1', at: '2026-11-10T13:30', confirmed: true });
+  assert.deepEqual([stale.status, stale.json.error], [409, 'stale']);
+  assert.equal((await post({ uid: 'f1', choice: 'pull', at: '13:40', confirmed: true })).status, 400);
+  const ok = await post({ uid: 'f1', choice: 'pull', next_uid: 'n1', at: pv.json.at, confirmed: true });
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
   assert.equal(ok.json.backup, undefined, 'no file paths go back to the page');
   assert.equal(ok.json.next.summary, 'Project');

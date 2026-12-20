@@ -329,17 +329,21 @@ export function timeView(cfg, { days = 0, now = Date.now() } = {}) {
 // After an early Finish on Today (#73): start the next block now, or take free time until it.
 // Same lib function and gate as `sec time reflow`; publishes when the upload command can run.
 async function timeReflow(cfg, body, { now }) {
-  fields(body, ['uid', 'choice', 'next_uid', 'confirmed']);
+  fields(body, ['uid', 'choice', 'next_uid', 'at', 'dry_run', 'confirmed']);
   const uid = text(body, 'uid', { max: 300, required: true });
   const choice = text(body, 'choice', { required: true, re: /^(pull|free)$/ });
   const nextUid = text(body, 'next_uid', { max: 300 }) || null;
+  const at = text(body, 'at', { re: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/ }) || null;
+  const dryRun = flag(body, 'dry_run');
   let r;
   try {
-    r = await reflow(cfg, { uid, choice, nextUid, confirmed: flag(body, 'confirmed'), ...(now ? { now } : {}) });
+    // dry_run: the server's own plan for the confirm step to show; `at` from it then pins the yes.
+    r = await reflow(cfg, { uid, choice, nextUid, at, dryRun, confirmed: flag(body, 'confirmed'), ...(now ? { now } : {}) });
   } catch (e) {
-    if (e instanceof ReflowError) throw new ActionError(e.code === 'connector' ? 409 : e.code === 'no_event' ? 404 : 409, e.code, e.message);
+    if (e instanceof ReflowError) throw new ActionError(e.code === 'no_event' ? 404 : 409, e.code, e.message);
     throw e;
   }
+  if (dryRun) return r;
   const pub = hasPublish(cfg.settings) ? publishLogged(cfg, `reflow ${r.finished.summary}`) : null;
   const { file, backup, ...rest } = r;
   return { ...rest, published: pub ? pub.status === 0 : false };

@@ -107,11 +107,14 @@ export function applyReflow(text, plan, tz) {
 }
 
 // Plan, gate, back up, write, log. `confirmed` is the user's yes under "ask".
-export async function reflow(cfg, { uid, choice, nextUid = null, confirmed = false, dryRun = false, now = Date.now() }) {
+// `at` (local YYYY-MM-DDTHH:MM) is the time the user saw in a preview: when the server's own minute
+// has moved on since, nothing is written (code "stale"), so a yes is never applied to other times.
+export async function reflow(cfg, { uid, choice, nextUid = null, at = null, confirmed = false, dryRun = false, now = Date.now() }) {
   const s = cfg.settings; const tz = s.timezone;
   const { file, text } = readMain(s);
   const plan = await reflowPlan(cfg, { uid, choice, now, text });
   if (nextUid && plan.next.uid !== nextUid) throw new ReflowError('changed', `The calendar changed: the next block is now "${plan.next.summary}" at ${plan.next.start.slice(11)}. Reload and choose again.`);
+  if (at && !dryRun && plan.at !== at) throw new ReflowError('stale', `It's ${plan.at.slice(11)} now, not ${String(at).slice(11)}, so the times have moved. Check the new times and confirm again.`);
   if (dryRun) return { ...plan, dry_run: true };
   checkGate(s, 'manage_calendar', confirmed);
   const { text: out, merged } = applyReflow(text, plan, tz);

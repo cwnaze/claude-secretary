@@ -101,13 +101,22 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
 /* ---------- Finished early (#73) ---------- */
 
 export interface Early { done: Placed; next: Placed; at: number }
+// POST /api/time/reflow's plan (lib/reflow.mjs): local "YYYY-MM-DDTHH:MM" times.
+interface Span { start: string; end: string }
+interface ReflowPlan {
+  choice: Choice; at: string; free_until?: string;
+  next: { uid?: string; summary?: string } & Span;
+  changes: { uid: string; summary: string; from: Span; to: Span }[];
+}
 type Choice = 'pull' | 'free';
 
 // After Finish on a block that had time left: start the next work block now, take the time off
 // until it, or leave the calendar as it is. Follows permission_manage_calendar: off shows the
 // choices disabled with the reason, ask confirms first, auto applies at once.
 export function EarlyPanel({ data, early, onDone }: { data: HomeData; early: Early; onDone: (changed: boolean) => void }) {
-  const [confirm, setConfirm] = useState<Choice | null>(null);
+  // The confirm step shows the server's own plan (a dry run), and the yes carries that plan's minute:
+  // if the server's clock has moved on by then it refuses, and the new times are shown instead.
+  const [confirm, setConfirm] = useState<{ choice: Choice; plan: ReflowPlan; moved?: boolean } | null>(null);
   const [busy, setBusy] = useState<Choice | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { done, next, at } = early;
@@ -117,36 +126,49 @@ export function EarlyPanel({ data, early, onDone }: { data: HomeData; early: Ear
     : level === 'off' ? 'Changing your calendar is off in Settings, so the calendar stays as it is.'
       : !done.e.ours || done.e.source !== 'main' || done.e.recurring ? `${name(done)} wasn't made by the secretary, so it isn't changed from here.` : null;
   const pullLocked = locked ?? (next.e.source !== 'main' || !next.e.ours || next.e.recurring ? `${name(next)} can't be moved from here, so only the free time is offered.` : null);
-  const what: Record<Choice, string> = {
-    pull: `${name(done)} ends at ${hhmm(at)} and ${name(next)} starts at ${hhmm(at)} instead of ${hhmm(next.start)}.`,
-    free: `${name(done)} ends at ${hhmm(at)}, and you're free until ${hhmm(next.start)}.`,
+  const t = (local: string) => local.slice(11, 16);
+  const describe = (choice: Choice, plan: ReflowPlan) => {
+    const [fin, pulled] = plan.changes;
+    return choice === 'pull' && pulled
+      ? `${fin.summary || 'Untitled'} ends at ${t(fin.to.end)}, and ${pulled.summary || 'Untitled'} moves to ${t(pulled.to.start)}–${t(pulled.to.end)} (was ${t(pulled.from.start)}–${t(pulled.from.end)}).${plan.changes.length > 2 ? ` ${plan.changes.length - 2} more ${plan.changes.length === 3 ? 'block moves' : 'blocks move'} up with it.` : ''}`
+      : `${fin.summary || 'Untitled'} ends at ${t(fin.to.end)}, and you're free until ${t(plan.free_until ?? plan.next.start)}.`;
   };
-  const apply = async (choice: Choice, confirmed: boolean) => {
+  const post = async (choice: Choice, extra: Record<string, unknown>) => {
+    const res = await fetch('/api/time/reflow', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+      body: JSON.stringify({ uid: done.e.uid ?? '', choice, ...(choice === 'pull' ? { next_uid: next.e.uid ?? '' } : {}), ...extra }),
+    });
+    return { res, body: await res.json().catch(() => null) };
+  };
+  const preview = async (choice: Choice, moved = false) => {
+    const { res, body } = await post(choice, { dry_run: true });
+    if (!res.ok) throw new Error(body?.message || 'The calendar was not changed.');
+    setConfirm({ choice, plan: body as ReflowPlan, moved });
+  };
+  const run = async (choice: Choice, fn: () => Promise<void>) => {
     setBusy(choice); setError(null);
-    try {
-      const res = await fetch('/api/time/reflow', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ uid: done.e.uid ?? '', choice, ...(choice === 'pull' ? { next_uid: next.e.uid ?? '' } : {}), ...(confirmed ? { confirmed: true } : {}) }),
-      });
-      const body = await res.json().catch(() => null);
-      if (res.status === 428) { setConfirm(choice); return; }
-      if (!res.ok) throw new Error(body?.message || 'The calendar was not changed.');
-      burst(pressed(), 'ok');
-      onDone(true);
-    } catch (err) {
+    try { await fn(); } catch (err) {
       setError(err instanceof Error ? err.message : 'The calendar was not changed.');
     } finally { setBusy(null); }
   };
-  const choose = (c: Choice) => (level === 'auto' ? apply(c, false) : setConfirm(c));
+  const apply = (choice: Choice, plan: ReflowPlan | null) => run(choice, async () => {
+    const { res, body } = await post(choice, plan ? { at: plan.at, confirmed: true } : {});
+    if (res.status === 409 && body?.error === 'stale') { await preview(choice, true); return; }
+    if (res.status === 428) { await preview(choice); return; }
+    if (!res.ok) throw new Error(body?.message || 'The calendar was not changed.');
+    burst(pressed(), 'ok');
+    onDone(true);
+  });
+  const choose = (c: Choice) => (level === 'auto' ? apply(c, null) : run(c, () => preview(c)));
   return (
     <section className={`panel ${s.early}`} aria-labelledby="early-h" role="region">
       <div className="plabel"><span>finished early</span><b>{hhmm(at)}</b></div>
       <h2 id="early-h" className={s.earlyH}><Titled text={name(next)} tail={`is next, at ${hhmm(next.start)}.`} /></h2>
       {confirm ? (
         <>
-          <p className={s.nowSub}>{what[confirm]}</p>
+          <p className={s.nowSub}>{confirm.moved ? 'The time moved on, so here are the new times. ' : ''}{describe(confirm.choice, confirm.plan)}</p>
           <div className={s.actions}>
-            <button type="button" className="btn" data-primary disabled={!!busy} aria-busy={!!busy || undefined} onClick={() => apply(confirm, true)}>{busy ? 'Saving…' : 'Confirm'}</button>
+            <button type="button" className="btn" data-primary disabled={!!busy} aria-busy={!!busy || undefined} onClick={() => apply(confirm.choice, confirm.plan)}>{busy ? 'Saving…' : 'Confirm'}</button>
             <button type="button" className="btn" disabled={!!busy} onClick={() => setConfirm(null)}>Back</button>
           </div>
         </>

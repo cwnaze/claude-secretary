@@ -84,8 +84,10 @@ the next task now, take free time until it, or leave the calendar as it is.
 logged the same way in every case. Either change trims the finished block to
 end now, so it follows `manage_calendar` like any edit (off: nothing; ask: show
 before → after and wait for a yes).
-- remote-ics: `sec time reflow <uid> pull|free --dry-run` shows the change;
-  then `sec time reflow <uid> pull|free --confirmed --publish`. With `pull`, the
+- remote-ics: `sec time reflow <uid> pull|free --dry-run` shows the change
+  (`changes`, and `at`, the minute it used); after the yes,
+  `sec time reflow <uid> pull|free --at <that at> --confirmed --publish`. If it
+  refuses because the time moved on, show the new dry run and ask again. With `pull`, the
   next block starts now and keeps its end (`time_pull_next: keep_end`) or its
   length, moving the blocks right after it up too (`keep_length`), and touching
   blocks of the same task merge. It refuses, with the reason, when the next
