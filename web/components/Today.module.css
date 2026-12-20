@@ -10,6 +10,10 @@
 .now[data-live] .nowH em { color: var(--accent); }
 .nowSub { margin-top: 12px; color: var(--muted); max-width: 70ch; }
 
+/* Finished early (#73): a quieter Now, with the three choices. */
+.early { padding-bottom: 24px; }
+.earlyH { margin-top: 4px; font: 900 clamp(26px, 2.6vw, 36px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); text-wrap: balance; overflow-wrap: anywhere; }
+
 
 /* Ledger: a figure, a ten-step budget strip, then the few lines that matter. */
 .fig { margin-top: 16px; font: 900 clamp(40px, 3.6vw, 56px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); overflow-wrap: anywhere; }

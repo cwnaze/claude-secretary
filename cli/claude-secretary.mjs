@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { pointerPath, loadConfig, expandHome } from '../skills/secretary/scripts/lib/config.mjs';
 import { storePath as plaidStorePath } from '../skills/secretary/scripts/lib/plaid.mjs';
 import { removeSchedule, scheduledJobs } from '../skills/secretary/scripts/lib/schedule.mjs';
+import { checkUpdate, applyUpdate, logUpdate, formatReport, formatResult } from '../skills/secretary/scripts/lib/update.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(here, '..');
@@ -28,6 +29,9 @@ Usage: npx claude-secretary <command> [options]
 Commands
   init        Install the plugin into Claude Code, then run the setup wizard (start here)
   install     Install or update the plugin only
+  update      Update to the newest release: shows what's new, updates the plugin and the global
+              npm package (if you have one), then brings Settings.md and the vault forward.
+              Your notes, keys and settings are kept
   config      Run the setup wizard (vault, profile, calendar, permissions)
   check       Health check of vault, settings and calendar
   ui          Open the web dashboard on http://localhost:7410/ (actions follow your permissions)
@@ -46,8 +50,12 @@ Options
                                (<vault>/Secretary and every note under it); asks first
   --remove-ics                 uninstall: also delete the local calendar file (calendar_file);
                                the published copy is not touched; asks first
-  -y, --yes                    uninstall: don't ask before deleting
+  -y, --yes                    uninstall: don't ask before deleting; update: don't ask before updating
+  --check                      update: only report the installed and latest versions and what's new
+  --dry-run                    update: list every command and settings change it would make; change nothing
+  --full                       update: print the release notes in full
   --port <n>                   ui: port for the dashboard (default: 7410)
+  --host <addr>                ui: address to listen on (default: 127.0.0.1; others need dashboard_auth, see docs/hosting.md)
 
 Inside Claude Code you can do the same with:
   /plugin marketplace add ${DEFAULT_SOURCE}
@@ -63,7 +71,7 @@ function parse(argv) {
     else if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split(/=(.*)/s);
       if (v !== undefined) flags[k] = v;
-      else if (['scope', 'source', 'port'].includes(k)) flags[k] = argv[++i];
+      else if (['scope', 'source', 'port', 'host'].includes(k)) flags[k] = argv[++i];
       else flags[k] = true;
     } else pos.push(a);
   }
@@ -178,6 +186,20 @@ async function uninstall(flags) {
   return code;
 }
 
+async function update(flags) {
+  const report = await checkUpdate();
+  console.log(formatReport(report, { full: !!flags.full }));
+  if (flags.check || flags['dry-run'] || report.up_to_date) return 0;
+  if (!flags.yes) {
+    if (!process.stdin.isTTY) throw new Error('updating needs --yes when not run interactively');
+    if (!(await confirm('\nUpdate now? [y/N] '))) { console.log('Nothing was changed.'); return 1; }
+  }
+  const res = applyUpdate(report, { stdio: 'inherit' });
+  logUpdate(res);
+  console.log(formatResult(res));
+  return res.ok ? 0 : 1;
+}
+
 function runSec(args) {
   const r = spawnSync(process.execPath, [SEC, ...args], { stdio: 'inherit' });
   return r.status ?? 1;
@@ -212,8 +234,9 @@ Then in Claude Code: "secretary check", or /${PLUGIN}:briefing to get your first
     case 'install': process.exit(installPlugin(flags) ? 0 : 1);
     case 'config': process.exit(runSec(['init']));
     case 'check': process.exit(runSec(['check']));
-    case 'ui': process.exit(runSec(['ui', '--open', ...(flags.port ? [`--port=${flags.port}`] : [])]));
+    case 'ui': process.exit(runSec(['ui', '--open', ...(flags.port ? [`--port=${flags.port}`] : []), ...(flags.host ? [`--host=${flags.host}`] : [])]));
     case 'uninstall': process.exit(await uninstall(flags));
+    case 'update': process.exit(await update(flags));
     default:
       console.error(`Unknown command "${cmd}".\n`); console.log(HELP); process.exit(1);
   }

@@ -155,6 +155,7 @@ works when asked in Claude Code. `briefing_allowed_tools` entries may not contai
 | `time_tracking` | true | Log start/finish times of calendar blocks (dashboard Start/Finish buttons, `sec time start` / `finish`) to a Time log note per day. `false` hides the buttons, refuses new records and leaves estimates at the planned length |
 | `time_group_by` | summary | Which blocks count as the same kind of task for estimates. `summary`: the title without numbers, dates and punctuation ("Homework 4" = "Homework 5"). `prefix`: the part before the first `:`, ` - `, `\|` or `(` ("Lecture 12: Entropy" → "lecture"). `code`: the first course-style code (`PHY2048`, `EEL 3701`). `tag`: the first `#tag` or leading `[tag]`. Titles a mode can't read fall back to `summary` |
 | `time_min_samples` | 3 | 1–20. Finished blocks of a kind needed before `sec time estimate` / `ics free --for` change a length; with fewer, the plan (or `default_meeting_min`) is used |
+| `time_pull_next` | keep_end | After an early Finish, "Start the next task now" moves the next work block to start now. `keep_end`: it keeps its end time. `keep_length`: it keeps its length, and secretary-made blocks right after it (back to back) move up by the same amount |
 
 Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 
@@ -167,6 +168,18 @@ Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 | `voice_name` | (blank) | Browser voice name for spoken replies; blank = the system voice. Up to 100 characters |
 | `voice_rate` | 1 | Speaking speed, 0.8 to 1.4 |
 | `voice_handsfree` | false | Keep listening after each reply (continuous conversation) |
+
+## Cloud hosting (this computer only)
+Kept in `~/.claude-secretary.json` (or the env var shown), never in Settings.md or the dashboard's
+Settings page. Set them with `sec hosting set` / `sec hosting password` (or `sec init --set`).
+| Key | Default | Meaning |
+|---|---|---|
+| `dashboard_auth` | off | `off`: localhost only. `cloudflare-access`: every request needs a valid Cloudflare Access token. `password`: a passphrase login. Env `SECRETARY_DASHBOARD_AUTH` |
+| `dashboard_public_url` | (blank) | The https address the dashboard is reached at, e.g. `https://secretary.example.com`. Needs `dashboard_auth`. Env `SECRETARY_PUBLIC_URL` |
+| `access_team` | (blank) | Cloudflare One team name (the part before `.cloudflareaccess.com`). Env `SECRETARY_ACCESS_TEAM` |
+| `access_aud` | (blank) | The Access application's AUD tag (comma-separated for several). Env `SECRETARY_ACCESS_AUD` |
+| `dashboard_hosts` | (blank) | Extra Host names to accept behind a proxy that rewrites Host. Env `SECRETARY_DASHBOARD_HOSTS` |
+| `dashboard_password_hash` | (blank) | scrypt hash written by `sec hosting password`; never the passphrase. Env `SECRETARY_DASHBOARD_PASSWORD_HASH` |
 
 ## Other
 | Key | Default | Meaning |

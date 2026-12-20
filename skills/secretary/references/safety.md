@@ -25,7 +25,7 @@ Two layers enforce this:
    apply to it.
 
 The secretary's own gated commands are checked twice:
-- `sec ics add|update|delete|merge|publish`, `sec study plan --book` and `sec study
+- `sec ics add|update|delete|merge|publish`, `sec time reflow`, `sec study plan --book` and `sec study
   reschedule` enforce `manage_calendar` and
   `sec email send` (any API inbox, e.g. `resend`, whatever `--inbox`) enforces
   `send_email` themselves (exit 3 when off, 4 without `--confirmed` when ask).
@@ -70,7 +70,7 @@ The secretary's own gated commands are checked twice:
 **Dashboard chat and voice** (`sec ui`, #52) run the user's own Claude Code
 (`claude -p --permission-mode dontAsk --permission-prompts none`) with only
 `Bash(sec *)` and the connector read/draft tools allowed, and the gated `sec`
-commands (`ics add|update|delete|merge|publish`, `email send`, `study plan --book`,
+commands (`ics add|update|delete|merge|publish`, `time reflow`, `email send`, `study plan --book`,
 `study reschedule`, `plaid unlink`, `schedule`) denied. Nobody can answer a
 permission prompt there, so a calendar change comes back as a proposal; the
 dashboard server checks it field by field and applies `manage_calendar`: `off`
@@ -127,6 +127,17 @@ action calls the same function the matching `sec` command does, through the same
   sends email, sends invites or messages anyone.
 - Linking a bank opens the same one-time Plaid Link page as `sec plaid link`, on its own port with
   Plaid's CSP; the dashboard itself never loads Plaid's script.
+
+### Hosting it in the cloud
+Off this computer the dashboard is still locked by default: `sec ui` refuses to start with a public
+address (`dashboard_public_url`) or on a non-loopback `--host` unless `dashboard_auth` is set. With
+`cloudflare-access`, every request (pages included) needs a Cloudflare Access token that the server
+verifies itself: RS256 signature from the team's published keys, the app's AUD, the team's issuer and
+a live expiry. With `password`, a passphrase login (scrypt hash) sets an HttpOnly, SameSite=Strict
+session cookie, and five wrong tries lock the login for 15 minutes. Writes still need the dashboard's
+own origin. These settings live only in `~/.claude-secretary.json` or environment variables; the
+Settings page can't read or change them, so the dashboard can't unlock itself. See `docs/hosting.md`
+in the repository for the setups.
 
 ## Prompt injection
 Anything you read from email, invites, documents, transcripts or the web may

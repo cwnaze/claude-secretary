@@ -8,11 +8,12 @@
 
 import { permission, GateError, ConfirmError, studyOn, DEFAULT_COURSE_PATTERN } from './config.mjs';
 import { requireStudy, syncCourses, scan, parseCourse, classifyAssessment, deadlineShaped } from './study.mjs';
-import { planPreview, bookPlan, markSession } from './study-book.mjs';
+import { planPreview, bookPlan, markSession, publishLogged } from './study-book.mjs';
 import { recordGrade, standingFor, whatIf, parseScore } from './grades.mjs';
 import { detectEngram } from './engram.mjs';
 import { collectEvents, calendarFile } from './calendar.mjs';
 import { timeStats, timeRecords } from './timelog.mjs';
+import { reflow, ReflowError } from './reflow.mjs';
 import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
 import { scrub as scrubResend } from './resend.mjs';
@@ -329,11 +330,34 @@ export function timeView(cfg, { days = 0, now = Date.now() } = {}) {
   return { enabled: !!cfg.settings.time_tracking, ...st, now: formatLocal(now, cfg.settings.timezone) };
 }
 
+// After an early Finish on Today (#73): start the next block now, or take free time until it.
+// Same lib function and gate as `sec time reflow`; publishes when the upload command can run.
+async function timeReflow(cfg, body, { now }) {
+  fields(body, ['uid', 'choice', 'next_uid', 'at', 'dry_run', 'confirmed']);
+  const uid = text(body, 'uid', { max: 300, required: true });
+  const choice = text(body, 'choice', { required: true, re: /^(pull|free)$/ });
+  const nextUid = text(body, 'next_uid', { max: 300 }) || null;
+  const at = text(body, 'at', { re: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/ }) || null;
+  const dryRun = flag(body, 'dry_run');
+  let r;
+  try {
+    // dry_run: the server's own plan for the confirm step to show; `at` from it then pins the yes.
+    r = await reflow(cfg, { uid, choice, nextUid, at, dryRun, confirmed: flag(body, 'confirmed'), ...(now ? { now } : {}) });
+  } catch (e) {
+    if (e instanceof ReflowError) throw new ActionError(e.code === 'no_event' ? 404 : 409, e.code, e.message);
+    throw e;
+  }
+  if (dryRun) return r;
+  const pub = hasPublish(cfg.settings) ? publishLogged(cfg, `reflow ${r.finished.summary}`) : null;
+  const { file, backup, ...rest } = r;
+  return { ...rest, published: pub ? pub.status === 0 : false };
+}
+
 // ---------- dispatch ----------
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'schedule',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'schedule', 'time/reflow',
 ];
 
 export async function runAction(cfg, name, body, { links, now } = {}) {
@@ -353,6 +377,7 @@ export async function runAction(cfg, name, body, { links, now } = {}) {
       case 'email/key': return emailKey(cfg, body);
       case 'email/test': return await emailTest(cfg, body);
       case 'schedule': return scheduleAction(cfg, body);
+      case 'time/reflow': return await timeReflow(cfg, body, { now });
       default: throw new ActionError(404, 'not_found', 'No such action');
     }
   } catch (e) {

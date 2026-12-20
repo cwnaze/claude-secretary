@@ -72,6 +72,9 @@ export function defaultSettings() {
     time_tracking: true,
     time_group_by: 'summary',
     time_min_samples: 3,
+    // Finish early, then "Start the next task now" (#73): keep the next block's end time, or keep
+    // its length and move the blocks right after it up too.
+    time_pull_next: 'keep_end',
     // Dashboard look (#11): one of four palettes, and light/dark or follow the system.
     ui_theme: 'bronze',
     ui_mode: 'system',
@@ -116,13 +119,17 @@ export const MACHINE_ONLY = ['calendar_feeds'];
 // Secrets kept only in the pointer file and never put in the settings object, so
 // `sec config`, briefings and the dashboard can't print them. Read with inboxKeyFor() / plaidCreds().
 // Per-inbox Resend keys are resend_api_key_<inbox> (isSecretKey matches them all).
-export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret'];
+// dashboard_password_hash is a scrypt hash, not the passphrase, but it is treated like a secret.
+export const MACHINE_SECRETS = ['resend_api_key', 'plaid_client_id', 'plaid_secret', 'dashboard_password_hash'];
 export { isSecretKey };
 export const isMachineSecret = (k) => MACHINE_SECRETS.includes(k) || isSecretKey(k);
 // Every key that lives only in the pointer file: the secrets plus plaid_env (which Plaid
 // environment this computer's keys and linked banks belong to). One test for init, loadConfig
 // and Settings.md rewrites, so Resend inbox keys and Plaid keys are handled the same way.
-export const POINTER_ONLY = [...MACHINE_SECRETS, 'plaid_env'];
+// The cloud hosting keys (lib/hosting.mjs) are per machine and must never be editable from the
+// dashboard (it must not be able to unlock itself), so they live here too.
+export const HOSTING_POINTER_KEYS = ['dashboard_auth', 'dashboard_public_url', 'dashboard_hosts', 'access_team', 'access_aud'];
+export const POINTER_ONLY = [...MACHINE_SECRETS, 'plaid_env', ...HOSTING_POINTER_KEYS];
 export const isPointerOnly = (k) => POINTER_ONLY.includes(k) || isSecretKey(k);
 
 export function pointerPath() {
@@ -312,6 +319,9 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
   numbers, so "Homework 4" and "Homework 5" match), **prefix** (the part before ":" or " - "),
   **code** (a course-style code like PHY2048), or **tag** (a #tag in the title).
 - **time_min_samples** — finished blocks of a kind needed before estimates change anything.
+- **time_pull_next** — when you finish a block early and choose "Start the next task now":
+  **keep_end** (the next block starts now and ends when it was going to) or **keep_length**
+  (it keeps its length, and the blocks right after it move up too).
 
 ## Dashboard
 - **ui_theme** — the dashboard's palette: **bronze**, **midnight**, **aubergine** or **deepsea**.
