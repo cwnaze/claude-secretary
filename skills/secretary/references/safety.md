@@ -92,6 +92,17 @@ echo, log or write it anywhere yourself. `SECRETARY_RESEND_API_URL` (for tests)
 is ignored unless it points at this machine (127.0.0.1, localhost, [::1]), so
 the key can't be redirected elsewhere.
 
+Google Calendar through the API (#78, `sec cal google`) only reads, with the
+`calendar.events.readonly` scope. The refresh token and the OAuth client secret go to
+the OS secret store (the macOS Keychain through `security -i`, so the token never
+appears in a process list; libsecret's `secret-tool` on Linux; elsewhere a 600 file
+beside the pointer): never the vault, `Log.md`, `sec config` or any output. The
+client ID, `google_calendar` (off|api) and `google_calendar_ids` sit in the pointer
+file. Events are cached in `~/.cache/claude-secretary/google-events.json` (600).
+Sign-in is a one-time loopback page on 127.0.0.1 with PKCE and a state check;
+`SECRETARY_GOOGLE_OAUTH_URL` / `SECRETARY_GOOGLE_API_URL` (tests) are ignored unless
+they point at this machine. Dashboard chat can't run `sec cal google`.
+
 Bank sync (Plaid) follows the same rule. The Plaid `client_id`/`secret` live in
 `$PLAID_CLIENT_ID`/`$PLAID_SECRET` or the pointer file, bank access tokens and sync
 cursors in `~/.claude-secretary.plaid.json` (mode 600, beside the pointer): never in

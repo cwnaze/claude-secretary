@@ -35,6 +35,15 @@ through the connector run `sec ics refresh` (or pass `--refresh` to the next
 `sec ics list/free`) so the secretary and the dashboard see it. A Google secret
 iCal address can still lag behind the live calendar on its own.
 
+**Google Calendar API** (optional, `sec cal google status`) — with it on, the
+secretary reads Google Calendar live through the API: `sec ics list/free`,
+briefings and the dashboard sync it before reading, so a change made through
+the connector or by hand shows on the next read; `sec cal sync` forces one.
+Writes still go through the connector. A warning saying Google Calendar needs
+a new sign-in means the day may be missing events: tell the user to run
+`sec cal google login` in a terminal, and don't present the day as complete.
+A `calendar_feeds` entry for the same Google calendar is skipped.
+
 **Feeds** — `calendar_feeds` are extra read-only calendars (e.g. Canvas, iCloud
 public calendar links) counted as busy. Never write to them.
 

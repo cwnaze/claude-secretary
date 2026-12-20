@@ -45,6 +45,9 @@ backends", "Several inboxes" and "Bank sync" below.
 | `calendar_bucket` / `calendar_key` | — | Filled into `{bucket}` / `{key}` |
 | `calendar_publish_command` | wrangler R2 put | Upload command; `{file}`, `{bucket}`, `{key}` placeholders |
 | `calendar_feeds` | [] | Extra read-only ICS URLs counted as busy (any OS; includes iCloud public calendar `webcal://` links). Stored in the pointer file on this computer, not in Settings.md |
+| `google_calendar` | off | Pointer file only, set with `sec cal google on\|off`. `api` reads Google Calendar through its API with incremental sync (live, unlike the secret iCal link) in `ics list/free`, briefings and the dashboard. Writes still go through the connector |
+| `google_calendar_ids` | [primary] | Pointer file only (`sec cal google calendars a,b`). Which Google calendars the API reads |
+| `google_client_id` | — | Pointer file only (`sec cal google setup --client-id`). Your own OAuth client, type Desktop app. Its secret and the refresh token are in the OS secret store, never here |
 | `calendar_apple` | off | `macos` = also read Apple Calendar (Calendar.app) directly via EventKit. macOS only; other systems skip it with a warning, so a synced Settings.md is safe on a PC |
 | `calendar_apple_names` | [] | Calendar titles to read with `calendar_apple` (case-insensitive); empty = all |
 | `all_day_is_busy` | false | Whether all-day events block scheduling |

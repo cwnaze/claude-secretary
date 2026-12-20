@@ -246,6 +246,7 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     timelog: dashboardTimelog(cfg, now),
     calendar_warnings: cal.warnings,
     calendar_as_of: cal.feeds_as_of ? formatLocal(cal.feeds_as_of, tz) : null,
+    ...(cal.google ? { google_calendar: { synced_at: cal.google.synced_at ? formatLocal(cal.google.synced_at, tz) : null, reauth: !!cal.google.reauth } } : {}),
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
     duet: (() => { let plaid = null; try { plaid = plaidSummary(); } catch { /* none */ } try { return duetIndicator(cfg, { now, plaid }); } catch { return { on: false }; } })(),

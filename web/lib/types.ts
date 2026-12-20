@@ -55,6 +55,7 @@ export interface HomeData {
   events: CalEvent[];
   calendar_warnings: string[];
   calendar_as_of: string | null; // when the oldest calendar feed copy shown was downloaded, local "YYYY-MM-DDTHH:MM"
+  google_calendar?: { synced_at: string | null; reauth: boolean }; // only with the Google Calendar API on (#78); synced_at is local
   timelog: Timelog;
   briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null } | null;
   duet?: { on: boolean; health?: 'set_up' | 'running' | 'stale'; last_brief?: { job: string; when: string } | null; last_run?: { job: string; when: string } | null };

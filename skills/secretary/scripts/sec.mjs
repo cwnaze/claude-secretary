@@ -24,6 +24,8 @@ import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey,
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
+import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
+import { scrubSecrets } from './lib/secrets.mjs';
 import { duetSetup, duetStatus, duetTest, pluginState, DUET_ACTION, JOBS as DUET_JOBS } from './lib/duet.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
@@ -133,6 +135,14 @@ Calendar (remote-ics backend; feeds and Apple Calendar are read with both backen
   ics delete <uid> [--confirmed] [--force] [--publish]
   ics publish [--dry-run]
   ics pull                        Download calendar_public_url into calendar_file (backs up first)
+Google Calendar through the API (read-only, incremental sync; replaces the lagging secret iCal link)
+  cal google setup [--client-id ID] [--secret-stdin]   Steps for your own OAuth client (Desktop app), and store it
+  cal google login [--no-open]    Sign in through your browser (loopback + PKCE); the refresh token goes to the
+                                 OS secret store (Keychain / keyring), never the vault
+  cal google on|off               Read Google Calendar through the API in ics list/free, briefings and the dashboard
+  cal google calendars <id,id>    Which calendars (default primary)
+  cal google status|logout
+  cal sync                        Sync now (ics list/free and briefings already sync before reading)
 
 Times are in your Settings timezone: 2026-11-10, 2026-11-10T14:30, today, tomorrow, now, +3d, +2h.
 Exit codes: 0 ok, 1 error, 3 permission off, 4 needs user confirmation.`;
@@ -307,7 +317,7 @@ async function main() {
         }
       }
       for (const u of s.calendar_feeds || []) {
-        try { await collectEvents({ ...s, calendar_feeds: [u], calendar_backend: 'connector' }, Date.now(), Date.now() + 86400000, { apple: false }); res.ok.push(`feed reachable: ${redact(u)}`); }
+        try { await collectEvents({ ...s, calendar_feeds: [u], calendar_backend: 'connector' }, Date.now(), Date.now() + 86400000, { apple: false, google: false }); res.ok.push(`feed reachable: ${redact(u)}`); }
         catch (e) { res.problems.push(`feed ${redact(u)}: ${e.message}`); }
       }
       if (appleEnabled(s)) {
@@ -317,6 +327,16 @@ async function main() {
           res.ok.push(`Apple Calendar readable (${cals.length} calendars)`);
           if (missing.length) res.problems.push(`calendar_apple_names not found in Calendar.app: ${missing.join(', ')}`);
         } catch (e) { res.problems.push(`Apple Calendar: ${e.message}`); }
+      }
+      if (googleConfig(cfg.pointer).mode === 'api') {
+        // Google Calendar through the API (#78): status, last sync and token health. Never the token.
+        const g = googleStatus();
+        let sync = null;
+        try { sync = await syncGoogle({ fromMs: Date.now(), toMs: Date.now() + 86400000 }); } catch (e) { sync = { errors: [{ code: e.code, message: e.message }] }; }
+        res.google_calendar = { ...g, synced_at: sync?.synced_at ? new Date(sync.synced_at).toISOString() : g.synced_at, token: !g.signed_in ? 'not signed in' : sync?.errors?.some((e) => e.code === 'reauth') ? 'needs sign-in again' : 'ok' };
+        if (!g.signed_in || res.google_calendar.token !== 'ok') res.problems.push('Google Calendar needs you to sign in: run `sec cal google login`.');
+        else if (sync?.errors?.length) for (const e of sync.errors) res.problems.push(`Google Calendar ${e.id || ''}: ${scrubSecrets(e.message, googleSecrets())}`);
+        else res.ok.push(`Google Calendar API synced (${(g.calendar_ids || []).join(', ')})`);
       }
       res.note = 'Email/calendar connectors cannot be seen from this script. Claude must check its own tool list for them.';
       out(res); return;
@@ -422,6 +442,7 @@ async function main() {
       out({ logged: true, job }); return;
     }
     case 'ics': return icsCommand(cfg, sub, rest, flags);
+    case 'cal': return calCommand(cfg, sub, rest, flags);
     case 'email': return emailCommand(cfg, sub, rest, flags);
     case 'study': return studyCommand(cfg, sub, rest, flags);
     case 'plaid': return plaidCommand(cfg, sub, rest, flags);
@@ -666,6 +687,74 @@ async function timeCommand(cfg, sub, rest, flags) {
       out(timeEstimate(cfg, task, { duration: flags.duration ? Number(flags.duration) : null })); return;
     }
     default: throw new Error('Usage: time start|finish|status|stats|estimate');
+  }
+}
+
+// ---------- Google Calendar through the API (#78) ----------
+async function calCommand(cfg, sub, rest, flags) {
+  const clean = (e) => { if (e?.message) e.message = scrubSecrets(e.message, googleSecrets()); return e; };
+  try {
+    if (sub === 'sync') {
+      if (googleConfig(cfg.pointer).mode !== 'api') throw new Error('Google Calendar API is off: `sec cal google setup`, then `sec cal google on`.');
+      const r = await syncGoogle({ fromMs: Date.now(), toMs: Date.now() + 7 * 86400000 });
+      out({ ...r, synced_at: r.synced_at ? formatLocal(r.synced_at, cfg.settings.timezone) : null });
+      if (r.errors.length) process.exitCode = 1;
+      return;
+    }
+    if (sub !== 'google') throw new Error('Usage: cal sync | cal google setup|login|logout|status|on|off|calendars');
+    const [what] = rest;
+    switch (what) {
+      case 'status': case undefined: out(googleStatus()); return;
+      case 'setup': {
+        const id = flags['client-id'] && flags['client-id'] !== true ? String(flags['client-id']).trim() : '';
+        if (id) setGoogleConfig({ clientId: id });
+        if (flags['secret-stdin']) {
+          const secret = readStdin().trim();
+          if (!secret) throw new Error('Pipe the client secret into `sec cal google setup --secret-stdin`. Nothing was stored.');
+          storeClientSecret(secret);
+        }
+        const g = googleStatus();
+        out({
+          ...g,
+          steps: [
+            'In console.cloud.google.com, create a project and turn on the Google Calendar API (APIs & Services → Library).',
+            'Google Auth Platform → Audience: choose Personal if it is offered (only your account, no verification, no 7-day token expiry). Otherwise External, then Publish app (In production); never leave it in Testing, which expires sign-ins after 7 days.',
+            `Data Access → Add scope ${'https://www.googleapis.com/auth/calendar.events.readonly'} (check its sensitivity class there).`,
+            'Clients → Create client → Desktop app. Copy the client ID and secret.',
+            'Run: sec cal google setup --client-id <ID> --secret-stdin   (paste the secret, then Ctrl-D)',
+            'Run: sec cal google login   (opens Google in your browser; approve read-only calendar access)',
+            'Run: sec cal google on   (then `sec cal google calendars primary,other@group.calendar.google.com` to read more than your main calendar)',
+          ],
+          ready: !!g.client_id && g.client_secret === 'set',
+        });
+        return;
+      }
+      case 'login': {
+        const r = await googleLogin({
+          onUrl: async (url) => {
+            process.stderr.write(`Open this link to sign in to Google (read-only calendar access):\n${url}\n`);
+            if (!flags['no-open']) spawnSync(process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open', [url], { stdio: 'ignore' });
+          },
+          timeoutMs: flags.timeout ? Number(flags.timeout) * 60000 : undefined,
+        });
+        out({ ...r, next: googleConfig().mode === 'api' ? 'Run `sec cal sync` to read your calendar now.' : 'Run `sec cal google on` to use it.' });
+        return;
+      }
+      case 'logout': out(googleLogout()); return;
+      case 'on': case 'off': {
+        if (what === 'on' && !googleStatus().signed_in) throw new Error('Sign in first: `sec cal google login`.');
+        out(setGoogleConfig({ mode: what === 'on' ? 'api' : 'off' })); return;
+      }
+      case 'calendars': {
+        const ids = String(rest[1] || '').split(',').map((x) => x.trim()).filter(Boolean);
+        if (!ids.length) throw new Error('Usage: cal google calendars primary,name@group.calendar.google.com');
+        out(setGoogleConfig({ calendarIds: ids })); return;
+      }
+      default: throw new Error('Usage: cal google setup|login|logout|status|on|off|calendars');
+    }
+  } catch (e) {
+    if (e instanceof GoogleError) throw new Exit(1, clean(e).message);
+    throw clean(e);
   }
 }
 

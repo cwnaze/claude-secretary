@@ -330,7 +330,11 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
         <span>agenda</span>
         <b>week {isoWeek(data.date)} · {count === 0 ? 'nothing scheduled' : plural(count, 'event')}{day.free ? ` · ${duration(day.free.end - day.free.start)} open` : ''}</b>
       </h2>
-      {data.calendar_backend === 'connector' && <p className={s.notice}>Your main calendar is a connector, so only your read-only feeds show here. Ask Claude for the full day.</p>}
+      {data.google_calendar
+        ? (data.google_calendar.reauth
+          ? <p className={s.notice} role="alert">Google Calendar needs you to sign in again: run <code>sec cal google login</code>. This day may be missing events.</p>
+          : <p className={s.asOf}><span>Google Calendar · synced {data.google_calendar.synced_at ? hhmm(minutesOf(data.google_calendar.synced_at)) : 'not yet'}</span></p>)
+        : data.calendar_backend === 'connector' && <p className={s.notice}>Your main calendar is a connector, so only your read-only feeds show here. Ask Claude for the full day.</p>}
       {trackError && <p className={s.notice} role="alert">{trackError}</p>}
       {data.calendar_as_of && (
         <p className={s.asOf}>

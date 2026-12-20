@@ -4,4 +4,4 @@
 :HL["/fonts/archivo-latin-900-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 :HL["/fonts/archivo-latin-500-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 1:[["children",{"s":"__PAGE__","h":160}]]
-0:{"b":"-J8Ys6ed6oX6ateIXCwNr","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"JL3jSI2UcBkYn9vreng8i","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
