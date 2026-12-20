@@ -54,6 +54,11 @@ run `sec apple access` and tell the user to allow Full Access when macOS asks.
   - connector backend: export the tool's busy times to a JSON file
     `[{"start":"2026-11-10T14:00","end":"2026-11-10T15:00"}]` and pass `--busy-json file`.
   - Slots are free windows ≥ duration; propose specific start times inside them.
+  - With `day_planning: on`, the slots already leave out the user's routines
+    (meals, wake-up, wind down), travel around events with a place, and sleep
+    (`routines_counted` says how many). `sec day plan [date]` shows the whole day
+    to the minute, with `conflicts` it couldn't solve; offer a fix for each
+    rather than moving anything yourself. With it off, never bring routines up.
 - Times print in the user's zone. When scheduling with someone elsewhere, show
   both zones ("2:00 PM ET / 11:00 AM PT").
 

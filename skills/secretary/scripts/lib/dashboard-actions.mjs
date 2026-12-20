@@ -316,6 +316,7 @@ export function featuresView(cfg, links) {
     study: { status: studyOn(s) ? 'on' : 'off', school: s.school || '', term_name: s.term_name || '' },
     engram: { status: String(s.engram_home || '').trim().toLowerCase() === 'off' ? 'off' : eg ? 'detected' : 'not_detected', url: eg?.url || undefined },
     time: { status: s.time_tracking ? 'on' : 'off', finished },
+    day_plan: { status: String(s.day_planning || 'off') === 'on' ? 'on' : 'off', routines: Array.isArray(s.day_routines) ? s.day_routines.length : 0 },
     schedule: scheduleView(cfg),
   };
 }

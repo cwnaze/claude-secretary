@@ -9,6 +9,7 @@ import { inboxes } from './email.mjs';
 import { collectEvents } from './calendar.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
+import { planDay, dayPlanningOn } from './dayplan.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
 import { plaidSummary } from './plaid.mjs';
 import { duetIndicator } from './duet.mjs';
@@ -257,6 +258,8 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     invoices: invoicesDue(cfg, 7, day),
     spend,
     permissions: Object.fromEntries(ACTIONS.map((a) => [a, permission(st, a)])),
+    // Minute-by-minute day plan (#70), only with day_planning: on.
+    ...(dayPlanningOn(st) ? { day_plan: await planDay(cfg, day, { events: cal.events }).catch((e) => ({ enabled: true, items: [], conflicts: [], error: e.message })) } : {}),
   };
 }
 

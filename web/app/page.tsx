@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar, homeCounts } from '@/components/TopBar';
 import { Dial } from '@/components/Dial';
-import { Agenda, BriefingPanel, HeldPanel, InboxLine, LedgerPanel, NowPanel, PeoplePanel, Stepper, dayName, useStepper } from '@/components/Today';
+import { Agenda, BriefingPanel, DayPlanPanel, HeldPanel, InboxLine, LedgerPanel, NowPanel, PeoplePanel, Stepper, dayName, useStepper } from '@/components/Today';
 import { EventDetails } from '@/components/EventDetails';
 import { Loading, Message } from '@/components/Message';
 import { useHome } from '@/lib/useHome';
@@ -132,6 +132,7 @@ export default function Home() {
 
         <div className={`${s.right} stagger`}>
           <NowPanel data={data} day={day} today={today} pending={pending} onTrack={onTrack} onOpen={setOpen} onToday={stepper.today} />
+          {day.isToday || data.day_plan ? <DayPlanPanel data={data} nowMin={day.nowMin} /> : null}
           <InboxLine data={data} today={today} />
           <div className={s.pair}>
             <HeldPanel data={data} today={today} />

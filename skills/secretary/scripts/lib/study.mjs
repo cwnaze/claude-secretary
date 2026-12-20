@@ -9,6 +9,7 @@ import path from 'node:path';
 import { findNotes, createNote, setFields } from './vault.mjs';
 import { studyOn } from './config.mjs';
 import { collectEvents, readMain, calendarFile } from './calendar.mjs';
+import { routineBusy } from './dayplan.mjs';
 import { parseCalendar, parseDateProp, freeSlots } from './ics.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal, partsInTz, zonedToUtc } from './tz.mjs';
 import { fmtEvents } from './views.mjs';
@@ -485,6 +486,8 @@ export async function busyFor(cfg, fromMs, toMs) {
     .map((e) => ({ start: e.start, end: e.end }));
   const courses = listCourses(cfg);
   busy.push(...meetingBusy(courses, fromMs, toMs, s.timezone));
+  // Day planning (#70): study blocks never land on meals, wake-up, wind down or sleep.
+  busy.push(...routineBusy(cfg, cal.events, fromMs, toMs).map((b) => ({ start: b.start, end: b.end })));
   const mode = officeMode(s);
   const office = mode === 'off' ? [] : officeBusy(courses, fromMs, toMs, s.timezone);
   if (mode === 'busy') busy.push(...office);

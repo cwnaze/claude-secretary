@@ -19,6 +19,7 @@ import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
 import { validateDuetSettings, duetOn } from './duet.mjs';
 import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resend.mjs';
+import { validateDayPlan } from './dayplan.mjs';
 import { CRED_FIELDS, ENVS as PLAID_ENVS, plaidCreds, redactId, validClientId, validSecret, CATEGORY_ENTRY } from './plaid.mjs';
 import {
   isInboxKey, parseInboxKey, inboxKey, isSecretKey, inboxSecretField, inboxKeyFor, validateInboxes, usesInboxList, inboxes,
@@ -126,6 +127,7 @@ export function validateSettings(s) {
   }
   for (const d of list(s.briefing_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`briefing_days: "${d}" is not one of ${DAYS.join(', ')}`);
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
+  errs.push(...validateDayPlan({ ...s, day_routines: list(s.day_routines ?? []) }));
   if (!['summary', 'prefix', 'code', 'tag'].includes(String(s.time_group_by))) errs.push('time_group_by must be summary, prefix, code or tag');
   { const n = Number(s.time_min_samples); if (!Number.isInteger(n) || n < 1 || n > 20) errs.push('time_min_samples must be a whole number from 1 to 20 (estimates use the last 20 sessions of a kind)'); }
   if (!UI_THEMES.includes(String(s.ui_theme ?? 'bronze'))) errs.push(`ui_theme must be ${UI_THEMES.join(', ')}`);
@@ -427,7 +429,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       s[k] = coerce(k, v, defaults);
     }
     for (const k of ['work_days', 'vips', 'calendar_feeds', 'calendar_apple_names']) s[k] = list(s[k]);
-    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns', 'grade_scale', 'email_inboxes', 'plaid_category_map', 'plaid_skip_categories', 'plaid_country_codes']) s[k] = list(s[k]);
+    for (const k of ['work_days', 'vips', 'calendar_feeds', 'briefing_days', 'briefing_allowed_tools', 'study_preferred_times', 'study_days', 'exam_patterns', 'day_routines', 'grade_scale', 'email_inboxes', 'plaid_category_map', 'plaid_skip_categories', 'plaid_country_codes']) s[k] = list(s[k]);
     s.plaid_country_codes = s.plaid_country_codes.map((c) => c.toUpperCase());
     for (const k of Object.keys(s)) if (isInboxKey(k) && parseInboxKey(k).field === 'addresses') s[k] = list(s[k]);
     for (const k of ['briefing_morning', 'briefing_evening', 'study_scan_time']) if (String(s[k]).trim() === 'off') s[k] = '';

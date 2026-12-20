@@ -63,6 +63,12 @@ neither, pick by local time: before 15:00 morning, otherwise evening.
      reschedule` (see the study skill); don't run it unasked. For each
      `grade_alerts` entry, one line: current grade and what the goal needs on the
      remaining work (or that it's out of reach).
+   - **Day plan** (only when `briefing-data` has `day_plan`, i.e. `day_planning: on`):
+     today minute by minute from wake to bed (`items`: calendar events, travel,
+     routines, free time). Use it for the Schedule section below instead of the
+     event list, and put each of its `conflicts` (a meeting over lunch, no time
+     to travel) under Heads-up with a suggested fix. Without `day_plan`, don't
+     mention routines at all.
 2. **Analyse** — don't just list:
    - Conflicts and double-bookings; back-to-backs with no buffer; events past
      `hard_stop`; meetings that need prep (see the meetings skill).
