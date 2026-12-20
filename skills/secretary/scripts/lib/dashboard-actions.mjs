@@ -18,7 +18,7 @@ import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys,
 import { scrub as scrubResend } from './resend.mjs';
 import {
   plaidCreds, plaidStatus, readStore, writeStore, userId, publicItem, clientFor, syncAll, completeLink,
-  storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS,
+  storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS, plaidSummary,
 } from './plaid.mjs';
 import { createLinkServer } from './plaid-link.mjs';
 import { logAction } from './vault.mjs';
@@ -269,9 +269,10 @@ async function emailTest(cfg, body) {
 
 export function scheduleView(cfg) {
   const kind = scheduler();
-  const wanted = scheduledJobs(cfg.settings).map((j) => ({ kind: j.kind, time: j.time, days: j.weekdays.length }));
+  const wanted = scheduledJobs(cfg.settings, { plaidLinked: linkedBanks() }).map((j) => ({ kind: j.kind, time: j.time, times: j.times.map((t) => t.time), days: j.weekdays.length }));
   let installed = [];
-  try { installed = installedJobs().map((j) => ({ kind: j.kind })); } catch { /* can't read: none */ }
+  // A job with several times is several crontab lines: one entry per kind.
+  try { installed = [...new Set(installedJobs().map((j) => j.kind))].map((kind) => ({ kind })); } catch { /* can't read: none */ }
   const same = wanted.length === installed.length && wanted.every((w) => installed.some((i) => i.kind === w.kind));
   return { scheduler: kind, supported: kind === 'launchd' || kind === 'cron', wanted, installed, in_sync: same, command: 'sec schedule install', remove_command: 'claude-secretary uninstall' };
 }
@@ -279,17 +280,20 @@ export function scheduleView(cfg) {
 // The same install/remove as `sec schedule install`: launchd agents or crontab lines that run
 // `claude -p` with the tools in briefing_allowed_tools (which the dashboard can't change).
 // Always behind the confirm step.
+// How many banks are linked (the bank sync job runs only while one is).
+function linkedBanks() { try { return plaidSummary()?.linked || 0; } catch { return 0; } }
+
 function scheduleAction(cfg, body) {
   fields(body, ['action', 'confirmed']);
   const action = text(body, 'action', { required: true, re: /^(install|remove)$/ });
-  if (!flag(body, 'confirmed')) throw new ConfirmError(action === 'install' ? 'This replaces your scheduled briefing jobs with the ones in Settings.' : 'This removes every scheduled briefing job.');
+  if (!flag(body, 'confirmed')) throw new ConfirmError(action === 'install' ? 'This replaces your scheduled jobs (briefs, inbox triage, bank sync, study scan) with the ones in Settings.' : 'This removes every scheduled secretary job.');
   const view = scheduleView(cfg);
   if (!view.supported) throw new ActionError(409, 'unsupported', `Scheduled jobs aren't supported on ${process.platform} yet. Use your system's task scheduler.`);
   if (action === 'remove') { const r = removeSchedule(); logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: 'removed from the dashboard' }); return { ...r, schedule: scheduleView(cfg) }; }
   if (!cfg.settingsFound) throw new ActionError(409, 'not_set_up', 'Save your settings first: no Settings.md yet.');
   const claude = findClaude();
   if (!claude) throw new ActionError(422, 'no_claude', 'Could not find the claude command. Run `sec schedule install --claude /path/to/claude` in a terminal.');
-  const r = installSchedule({ settings: cfg.settings, cwd: cfg.rootDir, claude, sec: findSec() });
+  const r = installSchedule({ settings: cfg.settings, cwd: cfg.rootDir, claude, sec: findSec(), plaidLinked: linkedBanks() });
   logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.time}`).join(', ') || 'none' });
   return { scheduler: r.scheduler, jobs: r.jobs.map((j) => ({ kind: j.kind, time: j.time })), schedule: scheduleView(cfg) };
 }

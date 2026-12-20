@@ -3,7 +3,7 @@
 // alive between messages (stream-json in and out) and resumed by session id after it idles out.
 // It runs with the Secretary plugin, `--permission-mode dontAsk` and `--permission-prompts none`,
 // so nothing can stop to wait for an answer nobody can give, and it may use only `sec` and the
-// user's connector read/draft tools (sessionTools(), the same list Duet uses). Gated `sec`
+// user's connector read/draft tools (sessionTools(), the same list scheduled runs use). Gated `sec`
 // commands are denied outright: the session never changes the calendar itself. It ends a reply
 // with a <proposal>{…}</proposal> line instead; this module checks the proposal, applies
 // permission_manage_calendar (off: refused; ask: the page shows Confirm/Cancel and the change
@@ -19,7 +19,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { permission, pointerPath } from './config.mjs';
-import { sessionTools, pluginState } from './duet.mjs';
+import { sessionTools, pluginState } from './unattended.mjs';
 import { classify } from './guard.mjs';
 import { logAction } from './vault.mjs';
 
@@ -45,10 +45,10 @@ export const LIMITS = {
 // them; calendar changes come back as proposals. (The guard hook and sec's own gate stop them
 // too; this keeps the session from even trying.)
 export const DENIED_SEC = [
-  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
+  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
   // Keys, settings, the log and the schedulers are never touched from chat.
-  'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)', 'Bash(sec duet *)',
+  'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)',
   'Bash(sec schedule *)', 'Bash(sec init *)', 'Bash(sec config *)', 'Bash(sec ui *)', 'Bash(sec uninstall *)',
   'Bash(claude-secretary *)', 'Bash(npx claude-secretary *)',
 ];
@@ -107,7 +107,7 @@ export function voicePrompt(settings) {
     '',
     'Calendar changes:',
     `- ${cal}`,
-    '- Never run `sec ics add|update|delete|publish` yourself; those commands are blocked here.',
+    '- Never run `sec ics add|update|delete|merge|publish` yourself; those commands are blocked here.',
     '- To make a change, say in one sentence exactly what will change, then end the reply with one line holding a proposal, for example:',
     '  <proposal>{"action":"add","summary":"Dentist","start":"2026-12-14T15:00","end":"2026-12-14T16:00"}</proposal>',
     '- Fields: action "add" (summary, start, and end or duration in minutes; optional location, description; or all_day true with date and optional end_date), "update" (uid plus any of start and end together, summary, location, description) or "delete" (uid). Times as YYYY-MM-DDTHH:MM, dates as YYYY-MM-DD. Find uids with `sec ics list`.',

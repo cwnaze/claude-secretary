@@ -40,12 +40,15 @@ creating notes.
 
 ## Bank sync (Plaid)
 
-**Duet runs.** `/secretary:expenses sync duet` comes from Claude Duet every few
-hours while a bank is linked. Follow the core skill's **Duet mode**: run
-`sec plaid sync` (nothing else: no link, unlink or settings changes), then
-`sec expenses summary` for budget categories at 80% or more. Log it with
-`sec duet log bank --summary "<n new, n updated>"` (`--status "failed: <why>"`
-on an error; a bank that needs signing in again is reported, not relinked) and
+**Scheduled runs.** `/secretary:expenses sync scheduled` comes from the local
+scheduler (`sec schedule install`) every 4 hours while a bank is linked (when a
+global `sec` is installed the job runs `sec plaid sync` itself, with no model
+call); the older `... sync duet` means the same. Follow the core skill's
+**Unattended mode**: run `sec plaid sync` (nothing else: no link, unlink or
+settings changes), then `sec expenses summary` for budget categories at 80% or
+more. Log it with `sec log --action bank_sync --summary "<n new, n updated>"`
+(`--status "failed: <why>"` on an error; a bank that needs signing in again is
+reported, not relinked) and
 reply in at most 5 plain lines: new expenses, budget warnings, banks that need
 attention. No banks linked: log that and say so in one line. Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 

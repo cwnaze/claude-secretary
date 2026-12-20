@@ -225,5 +225,5 @@ export function saveSettings(cfg, body) {
   const tmp = `${cfg.settingsPath}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, next, { mode: 0o600 });
   fs.renameSync(tmp, cfg.settingsPath);
-  return { changed, schedule_changed: changed.some((k) => k.startsWith('briefing_') || k === 'study_scan_time' || k === 'study_support') };
+  return { changed, schedule_changed: changed.some((k) => k.startsWith('briefing_') || ['study_scan_time', 'study_support', 'triage_every_hours', 'work_start', 'work_end', 'work_days', 'hard_stop'].includes(k)) };
 }
