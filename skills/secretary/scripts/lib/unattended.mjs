@@ -91,7 +91,13 @@ export function sessionTools(s) {
     const label = i.legacy ? 'your email connector' : `inbox ${i.name}'s connector`;
     if (i.server && KNOWN_CONNECTOR_TOOLS[i.server]) tools.push(...toolsOf(i.server));
     else if (i.server) hints.push(`${label} (${i.server}): its search/read and create-draft tools (mcp__${i.server}__…), never send, reply or forward`);
-    else hints.push(`${label}: its search/read and create-draft tools, never send, reply or forward (Gmail: ${toolsOf('claude_ai_Gmail').join(', ')})`);
+    else {
+      // No server named (the default connector inbox): Claude's own Gmail connector, the same way
+      // the calendar falls back to claude_ai_Google_Calendar. Another provider's tools go in
+      // the inbox's server setting or briefing_allowed_tools.
+      tools.push(...toolsOf('claude_ai_Gmail'));
+      hints.push(`${label}: Gmail's read/draft tools are allowed; for another mail connector, name it in the inbox's server setting (its search/read and create-draft tools, never send, reply or forward)`);
+    }
   }
   if (s.calendar_backend === 'connector') {
     // A scheduled brief reads the calendar through its connector; Google Calendar's read tools are

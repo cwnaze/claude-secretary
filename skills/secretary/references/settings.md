@@ -106,7 +106,7 @@ inbox_work_addresses: [you@your-domain.com]
 |---|---|
 | `inbox_<name>_provider` | `connector` (an email MCP tool) or `resend` |
 | `inbox_<name>_addresses` | The inbox's own addresses. They count as the user's own (like `my_emails`), and for an API inbox `sec email list` keeps only mail sent to them (blank = everything its key can see) |
-| `inbox_<name>_server` | Connector only, optional: the MCP server name (`claude_ai_Gmail` for `mcp__claude_ai_Gmail__*`) |
+| `inbox_<name>_server` | Connector only, optional: the MCP server name (`claude_ai_Gmail` for `mcp__claude_ai_Gmail__*`). Left out, scheduled runs and the chat get `claude_ai_Gmail`'s read/draft tools |
 | `inbox_<name>_from` | Resend only, required: the sender for this inbox |
 | `resend_api_key_<name>` | Pointer file only: this inbox's own Resend key. `$RESEND_API_KEY_<NAME>` overrides it; without either the shared `RESEND_API_KEY` / `resend_api_key` is used. Set with `pbpaste \| sec email key set --inbox <name>` |
 

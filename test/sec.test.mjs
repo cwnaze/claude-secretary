@@ -875,7 +875,11 @@ test('schedule: jobs, claude args and job files come from settings', () => {
   const jobs = briefingJobs(st);
   assert.deepEqual(jobs, [{ kind: 'morning', time: '07:30', hour: 7, minute: 30, times: [{ time: '07:30', hour: 7, minute: 30 }], weekdays: [0, 1] }]);
   assert.equal(briefingJobs({ ...st, briefing_days: [] }).length, 0);
-  assert.deepEqual(claudeArgs('evening', st), ['-p', '/secretary:briefing evening scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)']);
+  // Default settings (connector inbox, no server named): Claude's Gmail connector's read/draft tools.
+  const GMAIL = ['search_threads', 'get_thread', 'get_message', 'list_labels', 'list_drafts', 'get_draft', 'create_draft', 'update_draft'].map((t) => `mcp__claude_ai_Gmail__${t}`);
+  assert.deepEqual(claudeArgs('evening', st), ['-p', '/secretary:briefing evening scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)', ...GMAIL]);
+  assert.deepEqual(claudeArgs('triage', defaultSettings()).slice(-GMAIL.length - 1), ['Bash(sec *)', ...GMAIL], 'scheduled triage can read mail out of the box');
+  assert.deepEqual(claudeArgs('evening', { ...st, email_backend: 'none' }).slice(-2), ['--allowedTools', 'Bash(sec *)'], 'no inbox: sec only');
   assert.throws(() => claudeArgs('morning', { ...st, briefing_allowed_tools: ["x'; rm -rf ~; '"] }), /aren't allowed/);
   const ctx = { claude: '/usr/local/bin/claude', cwd: '/v/Secretary', settings: st };
   // cron lines embed the log path under the home folder, which on Windows has \ and : and is
