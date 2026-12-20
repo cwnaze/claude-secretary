@@ -57,3 +57,21 @@ test('spend: legend percentages add up to 100', opts, () => {
   assert.equal(p.reduce((a, b) => a + b, 0), 100);
   assert.deepEqual(lib.percents([]), []);
 });
+
+test('spend: the donut total fits inside the ring', opts, () => {
+  const usd = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(n);
+  assert.deepEqual(lib.donutCenter(42.5, usd), { text: '$42.50', size: 17, fit: null });
+  assert.deepEqual(lib.donutCenter(300, usd), { text: '$300', size: 17, fit: null });
+  assert.deepEqual(lib.donutCenter(1050.5, usd), { text: '$1,051', size: 17, fit: null }, 'cents dropped from 1,000 up');
+  assert.deepEqual(lib.donutCenter(12345.67, usd), { text: '$12,346', size: 17, fit: null });
+  assert.deepEqual(lib.donutCenter(123456.7, usd), { text: '$123,457', size: 15, fit: null });
+  assert.equal(lib.donutCenter(1234567, usd).size, 13);
+  const chf = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'CHF' }).format(n);
+  assert.match(lib.donutCenter(98765.4, chf).text, /^CHF\s98,765$/);
+  const c = lib.donutCenter(1234567.8, chf);
+  assert.equal(c.fit, lib.DONUT_TEXT_MAX, 'a long currency code is squeezed to fit');
+  for (const n of [9.99, 999.99, 1000, 54321.09, 7654321]) {
+    const { text, size, fit } = lib.donutCenter(n, usd);
+    assert.ok(fit !== null || [...text].length * 0.58 * size <= lib.DONUT_TEXT_MAX, `${n}: ${text}`);
+  }
+});

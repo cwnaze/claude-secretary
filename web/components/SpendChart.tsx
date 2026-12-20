@@ -2,7 +2,7 @@
 
 import type { Category } from '@/lib/types';
 import { money } from '@/lib/time';
-import { budgetUse, percents, spendSlices } from '@/lib/spend';
+import { budgetUse, donutCenter, percents, spendSlices } from '@/lib/spend';
 import s from './SpendChart.module.css';
 
 // #63: the month's spending split as a donut, and each budget as a small ring. Drawn in SVG with the
@@ -17,6 +17,7 @@ export function SpendDonut({ categories, cur, label }: { categories: Category[];
   const { total, slices } = spendSlices(categories);
   if (!slices.length) return null;
   const pct = percents(slices.map((x) => x.share));
+  const center = donutCenter(total, (n) => money(n, cur));
   const R = 52; const C = 2 * Math.PI * R; const gap = slices.length > 1 ? 2 : 0;
   let at = 0;
   const arcs = slices.map((x) => {
@@ -36,7 +37,8 @@ export function SpendDonut({ categories, cur, label }: { categories: Category[];
             <circle key={x.key} cx="70" cy="70" r={R} className={s.arc} style={{ stroke: toneVar(x.tone) }} strokeDasharray={dash} strokeDashoffset={offset} />
           ))}
         </g>
-        <text x="70" y="68" className={s.centerFig}>{money(total, cur).replace(/[.,]00(?=\D*$)/, '')}</text>
+        <text x="70" y="68" className={s.centerFig} style={{ fontSize: `${center.size}px` }}
+          {...(center.fit ? { textLength: center.fit, lengthAdjust: 'spacingAndGlyphs' } : {})}>{center.text}</text>
         <text x="70" y="86" className={s.centerSub}>SPENT</text>
       </svg>
       <figcaption>

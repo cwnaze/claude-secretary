@@ -49,3 +49,15 @@ export function percents(shares: readonly number[]): number[] {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+// The donut's center figure, fitted to the hole (about 88 units across inside the ring at r=52, so
+// keep it under 80). Cents are dropped from 1,000 up, the font steps down with the length (Archivo
+// 900 runs about 0.58 em per character), and anything still too wide (a long currency code) is
+// squeezed with textLength. `fmt` formats an amount (money() with the page's currency).
+export const DONUT_TEXT_MAX = 80;
+export function donutCenter(total: number, fmt: (n: number) => string): { text: string; size: number; fit: number | null } {
+  const text = fmt(total >= 1000 ? Math.round(total) : total).replace(/[.,]00(?=\D*$)/, '');
+  const n = [...text].length;
+  const size = n <= 7 ? 17 : n <= 8 ? 15 : 13;
+  return { text, size, fit: n * 0.58 * size > DONUT_TEXT_MAX ? DONUT_TEXT_MAX : null };
+}
