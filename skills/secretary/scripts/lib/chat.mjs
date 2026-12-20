@@ -49,7 +49,8 @@ export const DENIED_SEC = [
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
   // Keys, settings, the log and the schedulers are never touched from chat.
   'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)',
-  'Bash(sec schedule *)', 'Bash(sec init *)', 'Bash(sec config *)', 'Bash(sec ui *)', 'Bash(sec uninstall *)',
+  'Bash(sec schedule *)', 'Bash(sec init *)', 'Bash(sec config *)', 'Bash(sec ui *)', 'Bash(sec uninstall *)', 'Bash(sec hosting *)',
+  'Bash(sec update)', 'Bash(sec update *)',
   'Bash(claude-secretary *)', 'Bash(npx claude-secretary *)',
 ];
 // Files with keys and tokens. The Read tool is not given at all; these deny rules also cover the

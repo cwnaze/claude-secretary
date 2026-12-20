@@ -169,6 +169,18 @@ Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 | `voice_rate` | 1 | Speaking speed, 0.8 to 1.4 |
 | `voice_handsfree` | false | Keep listening after each reply (continuous conversation) |
 
+## Cloud hosting (this computer only)
+Kept in `~/.claude-secretary.json` (or the env var shown), never in Settings.md or the dashboard's
+Settings page. Set them with `sec hosting set` / `sec hosting password` (or `sec init --set`).
+| Key | Default | Meaning |
+|---|---|---|
+| `dashboard_auth` | off | `off`: localhost only. `cloudflare-access`: every request needs a valid Cloudflare Access token. `password`: a passphrase login. Env `SECRETARY_DASHBOARD_AUTH` |
+| `dashboard_public_url` | (blank) | The https address the dashboard is reached at, e.g. `https://secretary.example.com`. Needs `dashboard_auth`. Env `SECRETARY_PUBLIC_URL` |
+| `access_team` | (blank) | Cloudflare One team name (the part before `.cloudflareaccess.com`). Env `SECRETARY_ACCESS_TEAM` |
+| `access_aud` | (blank) | The Access application's AUD tag (comma-separated for several). Env `SECRETARY_ACCESS_AUD` |
+| `dashboard_hosts` | (blank) | Extra Host names to accept behind a proxy that rewrites Host. Env `SECRETARY_DASHBOARD_HOSTS` |
+| `dashboard_password_hash` | (blank) | scrypt hash written by `sec hosting password`; never the passphrase. Env `SECRETARY_DASHBOARD_PASSWORD_HASH` |
+
 ## Other
 | Key | Default | Meaning |
 |---|---|---|

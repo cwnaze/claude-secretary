@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadConfig, permission, ACTIONS, pointerPath, writePointer, checkGate, GateError } from './lib/config.mjs';
+import { loadConfig, permission, ACTIONS, pointerPath, writePointer, readPointer, checkGate, GateError } from './lib/config.mjs';
 import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
 import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
@@ -17,6 +17,7 @@ import { parseInlineList } from './lib/yaml.mjs';
 import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
+import { hostingConfig, checkServe, validateHostingValues, hashPassword, createAccessVerifier, systemdUnits, caddyfile, isLoopbackBind, PASSWORD_KEY, MIN_PASSWORD } from './lib/hosting.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
 import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList } from './lib/email.mjs';
 import { parseArgs } from './lib/args.mjs';
@@ -29,6 +30,7 @@ import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, cl
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
+import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
 import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
@@ -39,6 +41,12 @@ Setup
   check                          Health check: vault, settings, calendar, feeds, Apple Calendar, uploader
   vaults                         Obsidian vaults on this machine, including iCloud Drive
   apple status|access|calendars  Apple Calendar on macOS: access state, ask for access, list calendars
+  update [--check] [--dry-run] [--confirmed] [--text]
+                                 Update to the newest release: the plugin, the global npm package if you have
+                                 one, then Settings.md/vault migrations (notes and keys are kept). Shows the
+                                 release notes in between. --check / --dry-run only report; without
+                                 --confirmed it reports the plan and exits 4
+  update --migrate-only [--confirmed]   Only the Settings.md/vault migrations (a dry run without --confirmed)
   can <action>                   Permission level: off | ask | auto  (exit 0 allowed, 3 off)
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
@@ -101,7 +109,17 @@ Study (only with study_support: on)
   study grades [<course>]         Weighted %, letter, counted vs remaining weight, needed for the next letter
   study whatif <course> [--target A-|85]   Score needed on the remaining work (every letter without --target)
 Dashboard
-  ui [--port ${DEFAULT_PORT}] [--open]      Serve the web dashboard on localhost (actions follow your permissions)
+  ui [--port ${DEFAULT_PORT}] [--host 127.0.0.1] [--open]   Serve the web dashboard (actions follow your permissions).
+                                 Only 127.0.0.1 unless dashboard_auth is set; see docs/hosting.md
+Cloud hosting (settings on this computer only; never in the vault or the Settings page)
+  hosting status                  Auth mode, public address, Access team/AUD (set or not), problems
+  hosting set [--auth off|cloudflare-access|password] [--public-url https://...] [--access-team T]
+              [--access-aud AUD] [--hosts h1,h2]   Save hosting settings ('' clears one)
+  hosting password                Set the dashboard passphrase (asked twice; or one line on stdin)
+  hosting check                   Fetch your Cloudflare Access team's signing keys to test the team name
+  hosting systemd [--unit NAME] [--out DIR] [--port N] [--name Secretary]   Print (or write to DIR) systemd units for a Linux server: secretary-ui,
+                                 secretary-remote-control (in tmux), secretary-vault-sync (+ .timer)
+  hosting caddy [--port N]        Print a Caddyfile for dashboard_public_url (Oracle-only setup)
 Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
   email status [--inbox N]        Every inbox: provider, sender, addresses, whether an API key is set (redacted)
   email key set|clear [--inbox N] Store a Resend API key on this computer (read from stdin), or remove it
@@ -241,6 +259,132 @@ function afterWrite(cfg, flags, summary) {
   return flags.publish ? publishLogged(cfg, summary) : null;
 }
 
+// ---------- cloud hosting ----------
+function hostingStatus() {
+  const ptr = readPointer() || {};
+  const h = hostingConfig({ pointer: ptr, env: process.env });
+  const fromEnv = Object.entries({ dashboard_auth: 'SECRETARY_DASHBOARD_AUTH', dashboard_public_url: 'SECRETARY_PUBLIC_URL', access_team: 'SECRETARY_ACCESS_TEAM', access_aud: 'SECRETARY_ACCESS_AUD', dashboard_hosts: 'SECRETARY_DASHBOARD_HOSTS', [PASSWORD_KEY]: 'SECRETARY_DASHBOARD_PASSWORD_HASH' }).filter(([, e]) => process.env[e]).map(([k]) => k);
+  return {
+    auth: h.auth,
+    public_url: h.publicUrl || null,
+    extra_hosts: h.hosts,
+    access: h.auth === 'cloudflare-access' || h.access ? { team: h.access?.team || null, issuer: h.access?.issuer || null, aud: h.access ? `set (${h.access.aud.length})` : 'not set' } : null,
+    password: h.passwordHash ? 'set' : 'not set',
+    from_env: fromEnv,
+    listens_on: '127.0.0.1 (sec ui --host to change; needs dashboard_auth)',
+    problems: h.errors,
+    ready: !h.errors.length && (h.auth === 'off' ? 'local only' : true),
+  };
+}
+
+function askHidden(prompt) {
+  return new Promise((resolve, reject) => {
+    const input = process.stdin; let buf = '';
+    process.stderr.write(prompt);
+    input.setRawMode(true); input.resume(); input.setEncoding('utf8');
+    const done = (err) => { input.setRawMode(false); input.pause(); input.removeListener('data', onData); process.stderr.write('\n'); err ? reject(err) : resolve(buf); };
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n') return done();
+        if (ch === '\u0003') return done(new Error('Cancelled'));
+        if (ch === '\u007f' || ch === '\b') buf = buf.slice(0, -1); else if (ch >= ' ') buf += ch;
+      }
+    };
+    input.on('data', onData);
+  });
+}
+
+async function hostingCommand(sub, flags) {
+  if (!sub || sub === 'status') { out(hostingStatus()); return; }
+  if (sub === 'set') {
+    const map = { auth: 'dashboard_auth', 'public-url': 'dashboard_public_url', 'access-team': 'access_team', 'access-aud': 'access_aud', hosts: 'dashboard_hosts' };
+    const vals = {};
+    for (const [f, k] of Object.entries(map)) if (flags[f] !== undefined) vals[k] = flags[f] === true ? '' : String(flags[f]).trim();
+    if (!Object.keys(vals).length) throw new Error('Usage: hosting set [--auth off|cloudflare-access|password] [--public-url https://...] [--access-team T] [--access-aud AUD] [--hosts h1,h2]');
+    const errs = validateHostingValues(vals);
+    if (errs.length) throw new Error(`Invalid hosting settings:\n  - ${errs.join('\n  - ')}`);
+    writePointer((cur) => { const next = { ...(cur || {}) }; for (const [k, v] of Object.entries(vals)) { if (v) next[k] = v; else delete next[k]; } return next; });
+    out(hostingStatus()); return;
+  }
+  if (sub === 'password') {
+    let pw;
+    if (process.stdin.isTTY && !flags.stdin) {
+      pw = await askHidden(`New dashboard passphrase (${MIN_PASSWORD}+ characters): `);
+      if (pw !== await askHidden('Again: ')) throw new Error('The two passphrases differ; nothing saved.');
+    } else pw = readStdin().split(/\r?\n/)[0];
+    const hash = hashPassword(pw);
+    writePointer((cur) => ({ ...(cur || {}), [PASSWORD_KEY]: hash }));
+    out({ password: 'set', note: 'Restart `sec ui` (or the secretary-ui service) to use it. Set --auth password with `sec hosting set` if you have not.' });
+    return;
+  }
+  if (sub === 'check') {
+    const h = hostingConfig({ pointer: readPointer() || {}, env: process.env });
+    if (!h.access) throw new Error('Set access_team and access_aud first: sec hosting set --access-team T --access-aud AUD');
+    const v = createAccessVerifier({ team: h.access.team, aud: h.access.aud });
+    try { await v.refresh(); } catch (e) { throw new Error(`Could not fetch ${v.certsUrl}: ${e.message}. Check the team name (Zero Trust → Settings → Team name).`); }
+    out({ ok: true, certs: v.certsUrl, issuer: v.issuer });
+    return;
+  }
+  if (sub === 'caddy') {
+    const h = hostingConfig({ pointer: readPointer() || {}, env: process.env });
+    if (!h.publicUrl) throw new Error('Set the public address first: sec hosting set --public-url https://secretary.example.com');
+    process.stdout.write(caddyfile(h.publicUrl, Number(flags.port || DEFAULT_PORT)));
+    return;
+  }
+  if (sub === 'systemd') {
+    const cfg = loadConfig();
+    const which = (c) => { const r = spawnSync('sh', ['-c', `command -v ${c}`], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : ''; };
+    const os = await import('node:os');
+    const units = systemdUnits({
+      user: os.userInfo().username, home: os.homedir(), vault: cfg.vault, port: Number(flags.port || DEFAULT_PORT), sessionName: typeof flags.name === 'string' ? flags.name : 'Secretary',
+      paths: { node: process.execPath, sec: fs.realpathSync(process.argv[1]), claude: findClaude() || `${os.homedir()}/.local/bin/claude`, tmux: which('tmux') || '/usr/bin/tmux', git: which('git') || '/usr/bin/git', sh: '/bin/sh' },
+    });
+    if (flags.unit) {
+      const name = Object.keys(units).find((n) => n === flags.unit || n === `secretary-${flags.unit}` || n.startsWith(`secretary-${flags.unit}.`) || n.startsWith(`${flags.unit}.`));
+      if (!name) throw new Error(`Unknown unit "${flags.unit}". Units: ${Object.keys(units).join(', ')}`);
+      process.stdout.write(units[name]);
+      return;
+    }
+    if (flags.out) {
+      const dir = path.resolve(String(flags.out));
+      fs.mkdirSync(dir, { recursive: true });
+      for (const [name, text] of Object.entries(units)) fs.writeFileSync(path.join(dir, name), text);
+      out({ written: Object.keys(units).map((n) => path.join(dir, n)), next: `sudo cp ${dir}/secretary-* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now secretary-ui secretary-remote-control secretary-vault-sync.timer` });
+      return;
+    }
+    for (const [name, text] of Object.entries(units)) process.stdout.write(`# /etc/systemd/system/${name}\n${text}\n`);
+    return;
+  }
+  throw new Error('Usage: hosting status|set|password|check|systemd|caddy');
+}
+
+// ---------- update ----------
+// Never run from scheduled runs or the dashboard chat (scheduled mode changes no settings; chat denies it).
+async function updateCommand(flags) {
+  const text = !!flags.text;
+  if (flags['migrate-only']) {
+    const r = runMigrations({ dryRun: !flags.confirmed });
+    if (flags.confirmed && !flags['no-log'] && (r.applied.length || r.failed)) {
+      logUpdate({ from: 'settings', to: 'settings', now: 'current', steps: [], migrations: r, ok: !r.failed });
+    }
+    if (text) console.log(formatResult({ ok: !r.failed, from: 'settings', now: 'current', steps: [], migrations: r, notes: [] }));
+    else out(r);
+    if (r.failed) throw new Exit(1, 'A migration failed; see "failed".');
+    return;
+  }
+  const report = await checkUpdate();
+  const show = (x) => (text ? console.log(formatReport(x)) : out(x));
+  if (flags.check || flags['dry-run'] || report.up_to_date) { show({ ...report, dry_run: flags['dry-run'] ? true : undefined }); return; }
+  if (!flags.confirmed) {
+    show({ ...report, needs_confirmation: true });
+    throw new Exit(4, 'Updating installs a new version and changes Settings.md: show the user the release notes, steps and migrations, get an explicit yes, then re-run with --confirmed.');
+  }
+  const res = applyUpdate(report);
+  if (!flags['no-log']) logUpdate(res);
+  if (text) console.log(formatResult(res)); else out(res);
+  if (!res.ok) throw new Exit(1, 'The update did not fully finish; see steps and migrations.');
+}
+
 // ---------- commands ----------
 async function main() {
   const { pos, flags, multi } = parseArgs(process.argv.slice(2));
@@ -270,16 +414,24 @@ async function main() {
   }
 
   if (cmd === 'ui') {
-    const port = await listen(createServer(), Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT));
+    const hosting = hostingConfig({ pointer: readPointer() || {}, env: process.env });
+    const host = String(flags.host || process.env.SECRETARY_HOST || '127.0.0.1');
+    checkServe(hosting, host); // refuses a public address or a non-loopback bind with no auth
+    const port = await listen(createServer({ hosting }), Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
     const url = `http://localhost:${port}/`;
     console.log(`Secretary dashboard: ${url}  (Ctrl-C to stop)`);
-    if (flags.open) spawnSync(process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open', [url], { stdio: 'ignore' });
+    if (hosting.auth !== 'off') console.log(`Listening on ${host}:${port}; sign-in: ${hosting.auth}${hosting.publicUrl ? `; public address: ${hosting.publicUrl}/` : ''}`);
+    if (flags.open && isLoopbackBind(host)) spawnSync(process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open', [url], { stdio: 'ignore' });
     return new Promise(() => {});
   }
+
+  if (cmd === 'hosting') return hostingCommand(sub, flags);
 
   if (cmd === 'schedule' && sub === 'remove') { out(removeSchedule({ dryRun: !!flags['dry-run'] })); return; }
 
   if (cmd === 'duet') throw new Exit(1, 'The Claude Duet integration was removed in 1.2.0. Run jobs on a schedule with `sec schedule install` (briefs, inbox triage, bank sync, study scan).');
+
+  if (cmd === 'update') return updateCommand(flags);
 
   const cfg = loadConfig();
   const s = cfg.settings; const tz = s.timezone;
@@ -297,6 +449,7 @@ async function main() {
     case 'check': {
       const res = { vault: cfg.vault, settings: cfg.settingsFound ? 'ok' : 'MISSING — run init', problems: [], ok: [] };
       try { fs.accessSync(cfg.vault, fs.constants.W_OK); res.ok.push('vault is writable'); } catch { res.problems.push(`vault not writable: ${cfg.vault}`); }
+      try { checkServe(hostingConfig({ pointer: cfg.pointer, env: process.env })); } catch (e) { res.problems.push(`hosting: ${e.message.replace(/\s+/g, ' ')} (see \`sec hosting status\`)`); }
       if (cfg.settingsFound) { try { ensureLayout(cfg); res.ok.push('folder layout present'); } catch (e) { res.problems.push(`layout: ${e.message}`); } }
       for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) res.problems.push(e); }
       for (const [t, dir] of Object.entries(folderOverrides(cfg))) {

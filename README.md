@@ -32,6 +32,26 @@ Or from inside Claude Code:
 Requires Claude Code, Node 18+ and an Obsidian vault (any version; the vault is
 just a folder). In a session that was already running, run `/reload-plugins`.
 
+### Update
+
+```bash
+npx claude-secretary@latest update            # shows what's new, asks, then updates
+npx claude-secretary@latest update --check    # only report: installed vs latest, release notes
+npx claude-secretary@latest update --dry-run  # list every command and settings change; change nothing
+```
+
+It compares the version you have (the plugin's) with the newest one on npm and shows
+the release notes in between. After a yes it updates the plugin
+(`claude plugin marketplace update cwnaze`, then `claude plugin update secretary@cwnaze`),
+updates the global npm package if you installed one, and brings `Settings.md` and the
+vault forward: settings added since your `Settings.md` was written appear at their
+defaults, calendar feed links still in the vault move to `~/.claude-secretary.json`, and
+folders for new note types are created. Your notes, settings values and keys are kept,
+and running it again changes nothing. Then run `/reload-plugins` in any open Claude Code
+session. Inside Claude Code, ask Claude to update the secretary (it runs `sec update`
+and asks you first). Add `--yes` in scripts. An `npx` copy needs no update of its own:
+`@latest` fetches the newest one.
+
 ### Uninstall
 
 ```bash
@@ -267,7 +287,7 @@ To use `sec` in your own terminal too, install the package globally:
 ```sh
 npm install -g claude-secretary   # puts sec and claude-secretary on your PATH (Windows too)
 sec followups due
-npm update -g claude-secretary    # keep it in step with the plugin version
+claude-secretary update           # keeps the plugin and this global copy in step
 ```
 
 It reads the same `~/.claude-secretary.json` and vault as the plugin. Skip it if you only use
