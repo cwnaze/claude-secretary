@@ -1,6 +1,8 @@
 // Classifies MCP tool calls into the secretary's gated actions and decides
 // what a PreToolUse hook should answer. Pure functions; no I/O.
 
+import os from 'node:os';
+import path from 'node:path';
 import { parseArgs } from './args.mjs';
 
 const MAIL_SERVER = /gmail|outlook|e-?mail|mail|imap|smtp|resend|sendgrid|postmark|mailgun|m365|microsoft[-_ ]?365|office[-_ ]?365|fastmail|proton/;
@@ -345,28 +347,45 @@ export function classifySecArgs(args, { appended = false } = {}) {
 
 // `sec init` that could loosen what the secretary may do. Skills and unattended runs pre-allow
 // `Bash(sec *)`, so without this a model could turn its own permissions up, or lift the draft-only
-// lock, and then act. `unlock`: sets email_mode to anything but draft_only, or points the secretary
-// at another vault or root (whose Settings.md may not be locked). `loosen`: sets a permission_* to
-// ask or auto. The hook denies an unlock while email_mode is draft_only and asks for a loosen.
+// lock, and then act. `unlock`: sets email_mode to anything but draft_only. `vault` / `root`: the
+// --vault / --root given, which unlock only when they differ from the current ones (another vault's
+// Settings.md may not be locked); `isUnlock()` compares them, as sec's own refuseUnlock() does.
+// `loosen`: sets a permission_* to ask or auto. The hook denies an unlock while email_mode is
+// draft_only and asks for a loosen.
 export const SETTINGS_CHANGE = 'change_settings';
 export function settingsChange(flags, sets = []) {
   const pairs = (sets || []).map((s) => { const t = String(s); const i = t.indexOf('='); return i < 1 ? null : [t.slice(0, i).trim().toLowerCase(), t.slice(i + 1).trim().toLowerCase()]; }).filter(Boolean);
-  const unlock = pairs.some(([k, v]) => k === 'email_mode' && v !== 'draft_only') || flags.vault !== undefined || flags.root !== undefined;
+  const unlock = pairs.some(([k, v]) => k === 'email_mode' && v !== 'draft_only');
+  const str = (v) => (v === undefined || v === true ? undefined : String(v));
+  const vault = str(flags.vault); const root = str(flags.root);
   const loosen = pairs.some(([k, v]) => k.startsWith('permission_') && v !== 'off');
-  return unlock || loosen ? { action: SETTINGS_CHANGE, confirmed: true, unlock, loosen } : null;
+  return unlock || loosen || vault !== undefined || root !== undefined ? { action: SETTINGS_CHANGE, confirmed: true, unlock, loosen, vault, root } : null;
+}
+
+// Whether a settings change lifts the lock, given the current vault and root (null when the
+// settings can't be read: then any --vault / --root counts). `cwd` resolves a relative --vault.
+export function isUnlock(hit, current, { cwd = process.cwd(), home = os.homedir() } = {}) {
+  if (hit.unlock) return true;
+  if (!current) return hit.vault !== undefined || hit.root !== undefined;
+  if (hit.vault !== undefined) {
+    const v = hit.vault === '~' ? home : hit.vault.startsWith('~/') ? path.join(home, hit.vault.slice(2)) : hit.vault;
+    if (path.resolve(cwd, v) !== path.resolve(current.vault)) return true;
+  }
+  return hit.root !== undefined && hit.root !== (current.root || 'Secretary');
 }
 
 // The hook's answer for a settings change. draftOnly: email_mode is draft_only now; null when
 // the config can't be read.
-export function decideSettings(hit, draftOnly) {
-  if (hit.unlock && draftOnly === true) {
+export function decideSettings(hit, draftOnly, current = null, opts = {}) {
+  const unlock = isUnlock(hit, draftOnly === null ? null : current, opts);
+  if (unlock && draftOnly === true) {
     return {
       permissionDecision: 'deny',
       permissionDecisionReason: 'Secretary plugin blocked this: email is locked to drafts (email_mode is "draft_only"), and only the user can lift that lock. Claude may not change email_mode, the vault or the root folder while it is on. Leave it as it is; the user can change it on the dashboard\'s Settings page, in Secretary/Settings.md, or by running `sec init` in their own terminal.',
     };
   }
   // Settings unreadable: an unlock may be lifting a lock that can't be seen, so it asks too.
-  if (hit.loosen || (hit.unlock && draftOnly === null)) {
+  if (hit.loosen || (unlock && draftOnly === null)) {
     return { permissionDecision: 'ask', permissionDecisionReason: 'Secretary plugin: this turns up what the secretary may do on your behalf (a permission_* or email_mode setting, or another vault). Approve only if you asked for exactly this change.' };
   }
   return null;

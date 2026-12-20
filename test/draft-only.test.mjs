@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, defaultSettings, permission, checkGate, GateError, emailDraftOnly } from '../skills/secretary/scripts/lib/config.mjs';
 import { API_BACKENDS, DraftOnlyError, EMAIL_MODES } from '../skills/secretary/scripts/lib/email.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
-import { decide, classify, classifyBash, decideSettings } from '../skills/secretary/scripts/lib/guard.mjs';
+import { decide, classify, classifyBash, decideSettings, isUnlock } from '../skills/secretary/scripts/lib/guard.mjs';
 import { claudeArgs } from '../skills/secretary/scripts/lib/schedule.mjs';
 import { saveSettings, settingsView } from '../skills/secretary/scripts/lib/settings-api.mjs';
 import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
@@ -191,6 +191,10 @@ test('draft-only: the guard hook denies every send, MCP or Bash, and still allow
     assert.match(d.permissionDecisionReason, /only the user can lift/);
   }
   assert.equal(bash('sec init --non-interactive --set email_mode=draft_only'), null, 'tightening is fine');
+  // The setup skill's own write (the same vault and root) still goes through while locked.
+  assert.equal(bash(`sec init --non-interactive --vault ${vault} --root Secretary --set briefing_morning=08:00`), null);
+  assert.equal(hook({ tool_name: 'Bash', tool_input: { command: 'sec init --non-interactive --vault V --set timezone=UTC' }, cwd: path.dirname(vault) }), null, 'a relative vault from the session\'s folder');
+  assert.equal(bash(`sec init --non-interactive --vault ${vault} --root Other`).permissionDecision, 'deny', 'another root');
   assert.equal(bash('sec init --non-interactive --set timezone=UTC'), null);
   assert.equal(bash('sec init --non-interactive --set permission_contact_people=auto').permissionDecision, 'ask', 'turning a permission up asks');
   // Back to normal (the user edits Settings.md): auto defers to Claude Code's own permissions again.
@@ -208,7 +212,15 @@ test('draft-only: sec init settings changes are classified for the guard', () =>
   assert.deepEqual(g('sec init --non-interactive --set email_mode=normal'), ['change_settings:unlock']);
   assert.deepEqual(g('sec init --set email_mode=draft_only'), []);
   assert.deepEqual(g('sec init --set permission_send_email=ask --set email_mode=normal'), ['change_settings:unlock:loosen']);
-  assert.deepEqual(g('sec init --vault ~/V'), ['change_settings:unlock']);
+  assert.deepEqual(g('sec init --vault ~/V'), ['change_settings'], 'a vault is only an unlock when it differs');
+  const [hv] = classifyBash('sec init --vault ~/V --root Secretary');
+  assert.equal(isUnlock(hv, { vault: path.join(os.homedir(), 'V'), root: 'Secretary' }), false, 'same vault and root');
+  assert.equal(isUnlock(hv, { vault: '/elsewhere', root: 'Secretary' }), true);
+  assert.equal(isUnlock(classifyBash('sec init --vault V')[0], { vault: '/home/x/V', root: 'Secretary' }, { cwd: '/home/x' }), false, 'relative to the command\'s cwd');
+  assert.equal(isUnlock(classifyBash('sec init --root Other')[0], { vault: '/v', root: 'Secretary' }), true);
+  assert.equal(isUnlock(hv, null), true, 'settings unreadable: any vault counts');
+  assert.equal(decideSettings(hv, true, { vault: path.join(os.homedir(), 'V'), root: 'Secretary' }), null);
+  assert.equal(decideSettings(hv, true, { vault: '/elsewhere', root: 'Secretary' }).permissionDecision, 'deny');
   assert.deepEqual(g('sec init --non-interactive'), []);
   assert.deepEqual(g('sec note new --type draft --title X --stdin <<\'EOF\'\nsec init --set email_mode=normal\nEOF'), [], 'a note mentioning it is not');
   const unlock = { action: 'change_settings', unlock: true, loosen: false };

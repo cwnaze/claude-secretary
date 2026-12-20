@@ -44,7 +44,7 @@ async function main() {
   let decision = null; let action = null;
   for (const h of hits) {
     if (h.action === SETTINGS_CHANGE) {
-      const d = decideSettings(h, readable ? emailDraftOnly(cfg.settings) : null);
+      const d = decideSettings(h, readable ? emailDraftOnly(cfg.settings) : null, readable ? { vault: cfg.vault, root: cfg.root } : null, { cwd: typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd() });
       if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = SETTINGS_CHANGE; }
       if (decision?.permissionDecision === 'deny') break;
       continue;
