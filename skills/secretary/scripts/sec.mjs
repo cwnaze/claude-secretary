@@ -131,8 +131,10 @@ Calendar (remote-ics backend; feeds and Apple Calendar are read with both backen
                                   last error). The dashboard, ics list/free and briefing-data use this cache
   ics connector sync              Read the connector's events (yesterday to +14 days) now through a short
                                   claude -p run with only its read tools (uses your Claude plan)
-  ics connector store [--json J]  Save {"events":[{uid,summary,start,end,all_day,location,calendar,status,busy}]}
-                                  (--json or stdin), after a brief or triage has read the calendar anyway
+  ics connector store [--json J] [--from D --to D]
+                                  Save {"events":[{uid,summary,start,end,all_day,location,calendar,status,busy}]}
+                                  (--json or stdin), after a brief or triage has read the calendar anyway.
+                                  Replaces only the days --from..--to (default: the days the events cover)
   ics show <uid>
   ics add --summary S (--start T --end T | --start T --duration MIN | --all-day --date D [--end-date D])
           [--location L] [--description D] [--confirmed] [--publish]
@@ -794,7 +796,8 @@ async function icsCommand(cfg, sub, rest, flags) {
         let raw;
         try { raw = JSON.parse(flags.json !== undefined && flags.json !== true ? String(flags.json) : readStdin()); } catch { throw new Exit(1, 'ics connector store: --json (or stdin) must be JSON like {"events":[...]}'); }
         if (raw && typeof raw.error === 'string') { storeError(s, raw.error === 'reauth' ? 'reauth' : 'connector_error'); out({ stored: 0, error: raw.error }); return; }
-        out({ ...storeEvents(s, raw), status: connectorStatus(s) });
+        const range = (k) => (flags[k] === undefined || flags[k] === true ? null : String(flags[k]));
+        try { out({ ...storeEvents(s, raw, { from: range('from'), to: range('to') }), status: connectorStatus(s) }); } catch (e) { throw new Exit(1, `ics connector store: ${e.message}`); }
         return;
       }
       throw new Error('Usage: ics connector [status|sync|store]');

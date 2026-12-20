@@ -17,7 +17,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { findChatClaude } from './chat.mjs';
-import { addDays, formatLocal, todayIn, zonedToUtc } from './tz.mjs';
+import { addDays, formatLocal, partsInTz, todayIn, zonedToUtc } from './tz.mjs';
 
 export const READ_TOOLS = ['list_calendars', 'list_events', 'get_event'];
 export const WINDOW = { before: 1, after: 14 }; // days around today that a sync fetches
@@ -108,10 +108,45 @@ export function normalizeEvents(raw, tz) {
   return { events, dropped };
 }
 
+// Days (YYYY-MM-DD, inclusive, in the user's timezone) → [startMs, endMs).
+const dayRange = (from, to, tz) => {
+  const [a, b, c] = from.split('-').map(Number); const [x, y, z] = addDays(to, 1).split('-').map(Number);
+  return [zonedToUtc(a, b, c, 0, 0, 0, tz), zonedToUtc(x, y, z, 0, 0, 0, tz)];
+};
+const localDay = (ms, tz) => { const p = partsInTz(ms, tz); return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`; };
+
+// Save events into the cache, replacing only the days `from`..`to` (inclusive). Without them, the
+// days the events themselves cover (a brief stores the day or two it read). Cached events
+// outside that range stay. `fetched_at` (what "stale" is measured from) moves only when the
+// range covers the whole sync window, so a brief's one day never makes a 14-day copy look fresh.
 export function storeEvents(settings, raw, { now = Date.now(), from = null, to = null } = {}) {
-  const { events, dropped } = normalizeEvents(raw, settings.timezone);
-  writeCache({ fetched_at: now, server: connectorServer(settings), from, to, events, error: null });
-  return { stored: events.length, dropped };
+  const tz = settings.timezone;
+  const { events, dropped } = normalizeEvents(raw, tz);
+  if ((from && !DATE.test(from)) || (to && !DATE.test(to))) throw new Error('from and to must be dates (YYYY-MM-DD)');
+  let f = from; let t = to;
+  if (!f || !t) {
+    if (!events.length) return { stored: 0, dropped, replaced: null }; // nothing read, nothing to replace
+    const days = events.flatMap((e) => [localDay(e.start, tz), localDay(Math.max(e.start, e.end - 1), tz)]).sort();
+    f = f || days[0]; t = t || days[days.length - 1];
+  }
+  if (t < f) throw new Error('to is before from');
+  const [lo, hi] = dayRange(f, t, tz);
+  const prev = readCache();
+  const keep = (prev?.events || []).filter((e) => !(e.start < hi && e.end > lo));
+  const today = todayIn(tz, now);
+  const full = f <= addDays(today, -WINDOW.before) && t >= addDays(today, WINDOW.after);
+  const merged = [...keep, ...events].sort((a, b) => a.start - b.start).slice(-MAX_EVENTS);
+  writeCache({
+    ...(prev || {}),
+    fetched_at: full ? now : prev?.fetched_at ?? null,
+    stored_at: now,
+    server: connectorServer(settings),
+    from: full ? f : prev?.from ?? null,
+    to: full ? t : prev?.to ?? null,
+    events: merged,
+    error: null,
+  });
+  return { stored: events.length, dropped, replaced: { from: f, to: t }, full };
 }
 
 // Keep the events but say what went wrong (a stale day beats an empty one).

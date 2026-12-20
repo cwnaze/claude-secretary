@@ -1,5 +1,5 @@
 // Connector calendar on the dashboard (#64): lib/connector-cal.mjs, `sec ics connector`, the merge
-// in collectEvents and POST /api/calendar/connector-sync. A fake `claude` answers like
+// in collectEvents (POST /api/calendar/connector-sync is tested in dashboard-actions.test.mjs). A fake `claude` answers like
 // `claude -p --output-format json`; no network but a local feed server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -132,6 +132,43 @@ test('sec ics connector: a lapsed sign-in keeps the old events and says how to f
   assert.equal(run(['ics', 'connector', 'sync'], { SECRETARY_CLAUDE: '/nonexistent/claude' }).json.error, 'no_claude');
 });
 
+test('sec ics connector store: replaces only the days it read, and never makes the copy look fresh', (t) => {
+  const { run, home } = setup(t);
+  const cacheFile = path.join(home, '.cache', 'claude-secretary', 'connector-events.json');
+  const day = todayNY();
+  const plus = (n) => { const [y, m, d] = day.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+  // A brief's store before any sync: saved, but the copy still counts as stale (the dashboard syncs).
+  const ev = (uid, summary, d, h) => ({ uid, summary, start: `${d}T${h}:00`, end: `${d}T${h}:30` });
+  assert.equal(run(['ics', 'connector', 'store', '--json', JSON.stringify({ events: [ev('d3', 'Dentist', plus(3), '10')] })]).code, 0);
+  assert.equal(run(['ics', 'connector']).json.stale, true, 'a partial store never sets the sync time');
+  // The full sync replaces the whole window (Dentist on +3 was not in the fake's answer, so it goes).
+  assert.equal(run(['ics', 'connector', 'sync']).json.ok, true);
+  const synced = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.equal(synced.events.length, 4);
+  assert.ok(!JSON.stringify(synced).includes('Dentist'));
+  // A brief adds tomorrow (derived range: the days its events cover). Today's events stay.
+  const r = run(['ics', 'connector', 'store', '--json', JSON.stringify({ events: [ev('t1', 'Gym', plus(1), '07')] })]);
+  assert.deepEqual(r.json.replaced, { from: plus(1), to: plus(1) });
+  assert.equal(r.json.full, false);
+  let c = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.equal(c.events.length, 5, 'the 14-day copy is kept');
+  assert.equal(c.fetched_at, synced.fetched_at, 'and keeps its sync time');
+  assert.equal(run(['ics', 'connector']).json.stale, false);
+  // A brief that read today and found it changed: --from/--to replace exactly those days, even
+  // a day it found empty (tomorrow's Gym is gone).
+  const r2 = run(['ics', 'connector', 'store', '--from', day, '--to', plus(1), '--json', JSON.stringify({ events: [ev('n1', 'New meeting', day, '16')] })]);
+  assert.equal(r2.code, 0, r2.err);
+  c = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  const names = c.events.map((e) => e.summary);
+  assert.ok(names.includes('New meeting'));
+  for (const gone of ['Supabase sync', 'Standup', 'Gym']) assert.ok(!names.includes(gone), gone);
+  // An empty store with no range changes nothing.
+  assert.deepEqual(run(['ics', 'connector', 'store', '--json', '{"events":[]}']).json.replaced, null);
+  assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).events.length, c.events.length);
+  assert.equal(run(['ics', 'connector', 'store', '--from', 'tomorrow', '--json', '{"events":[]}']).code, 1, 'dates only');
+  assert.equal(run(['ics', 'connector', 'store', '--from', plus(2), '--to', day, '--json', '{"events":[]}']).code, 1, 'to before from');
+});
+
 test('sec ics connector store: a brief can save what it read, or the reauth state', (t) => {
   const { run } = setup(t);
   const day = todayNY();
@@ -160,37 +197,6 @@ test('collectEvents: a feed of the same calendar is not shown twice', async (t) 
   const all = JSON.stringify(list.json);
   assert.equal((all.match(/Standup/g) || []).length, 1, all);
   assert.ok(all.includes('Supabase sync'));
-});
-
-test('dashboard: /api/home reports the connector copy; POST calendar/connector-sync reads it again, same-site only', async (t) => {
-  const { env, fake } = setup(t);
-  const prev = Object.fromEntries(['HOME', 'USERPROFILE', 'XDG_CACHE_HOME', 'SECRETARY_CONFIG', 'FAKE_LOG', 'FAKE_DAY'].map((k) => [k, process.env[k]]));
-  for (const k of Object.keys(prev)) process.env[k] = env[k];
-  t.after(() => { for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } resetSyncState(); });
-  resetSyncState();
-  const { createServer, listen } = await import('../skills/secretary/scripts/lib/server.mjs');
-  const { loadConfig } = await import('../skills/secretary/scripts/lib/config.mjs');
-  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig(), connectorClaude: fake });
-  const port = await listen(server, 0);
-  t.after(() => server.close());
-  const home = async () => (await fetch(`http://127.0.0.1:${port}/api/home`)).json();
-  let h = await home();
-  assert.equal(h.connector.stale, true, 'never read: stale');
-  assert.equal(h.connector.as_of, null);
-  const post = (headers = {}) => fetch(`http://127.0.0.1:${port}/api/calendar/connector-sync`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}`, ...headers }, body: '{}' });
-  assert.equal((await post({ origin: 'https://evil.example' })).status, 403);
-  assert.equal((await fetch(`http://127.0.0.1:${port}/api/calendar/connector-sync`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: '{"run":"x"}' })).status, 400);
-  const r = await post();
-  assert.equal(r.status, 200);
-  const body = await r.json();
-  assert.equal(body.ok, true, JSON.stringify(body));
-  assert.equal(body.status.stale, false);
-  h = await home();
-  assert.ok(h.events.some((e) => e.summary === 'Supabase sync'));
-  assert.ok(h.connector.as_of);
-  // a second press right away doesn't start another claude run
-  const again = await (await post()).json();
-  assert.equal(again.error, 'too_soon');
 });
 
 test('connector-cal: settings', () => {

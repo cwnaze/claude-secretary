@@ -35,8 +35,9 @@ neither, pick by local time: before 15:00 morning, otherwise evening.
      calendar tool and merge with the feed events from `briefing-data` (which may
      already hold a cached copy of them: match by title and start). Then save what
      you read for the dashboard with
-     `sec ics connector store --json '{"events":[{"uid":…,"summary":…,"start":…,"end":…,"all_day":false,"location":…,"calendar":…,"status":…,"busy":true}]}'`
-     (times as given by the tool; a single quote inside a title as `'\''`). If the
+     `sec ics connector store --from <first day read> --to <last day read> --json '{"events":[{"uid":…,"summary":…,"start":…,"end":…,"all_day":false,"location":…,"calendar":…,"status":…,"busy":true}]}'`
+     (days as YYYY-MM-DD; times as given by the tool; a single quote inside a title as `'\''`).
+     Only those days are replaced in the cache, so give exactly the days you read. If the
      calendar tool says it needs to be connected or signed in again, run
      `sec ics connector store --json '{"error":"reauth"}'` and put "Run /mcp to
      reconnect your calendar" under Heads-up.
