@@ -7,6 +7,7 @@
 import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { loadConfig, permission } from '../skills/secretary/scripts/lib/config.mjs';
 import { logAction } from '../skills/secretary/scripts/lib/vault.mjs';
+import { consumePass } from '../skills/secretary/scripts/lib/chat-confirm.mjs';
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -44,7 +45,10 @@ async function main() {
   let decision = null; let action = null;
   for (const h of hits) {
     const level = readable ? permission(cfg.settings, h.action) : null;
-    const d = level === 'ask' && !h.confirmed ? null : decide(h.action, level);
+    // A calendar change the user just confirmed on the dashboard (chat-confirm.mjs): one pass, one call.
+    const passed = level === 'ask' && h.action === 'manage_calendar' && input.tool_name !== 'Bash' && process.env.SECRETARY_CHAT_CONFIRM
+      && consumePass(process.env.SECRETARY_CHAT_CONFIRM, input.tool_name, input.tool_input);
+    const d = passed || (level === 'ask' && !h.confirmed) ? null : decide(h.action, level);
     if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = h.action; }
     if (decision?.permissionDecision === 'deny') break;
   }
