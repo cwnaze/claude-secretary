@@ -43,6 +43,17 @@ export const duration = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 
 export const hhmm = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 
 export type TrackAction = 'start' | 'finish';
+
+// Meals and breaks aren't "the next task" (#73); same words as lib/reflow.mjs isBreak().
+const BREAKS = ['lunch', 'breakfast', 'brunch', 'dinner', 'supper', 'meal', 'snack', 'coffee', 'break'];
+export const isBreak = (summary?: string) => BREAKS.some((w) => new RegExp(`(^|[^\\p{L}\\p{N}])${w}($|[^\\p{L}\\p{N}])`, 'u').test(String(summary || '').toLowerCase()));
+
+// After an early Finish: the next work block today that starts later than now, if any.
+export function nextWork(day: Day, done: Placed, nowMin: number): Placed | null {
+  return day.placed
+    .filter((x) => x !== done && x.e.uid !== done.e.uid && x.start > nowMin && x.e.busy && x.e.status !== 'CANCELLED' && !isBreak(x.e.summary))
+    .sort((a, b) => a.start - b.start)[0] ?? null;
+}
 export type Track = { action?: TrackAction; open?: HomeData['timelog']['open'][number]; done?: HomeData['timelog']['done'][number] } | null;
 
 // A time-log session belongs to this block: same event (UID, else title) and, when recorded, the same start.

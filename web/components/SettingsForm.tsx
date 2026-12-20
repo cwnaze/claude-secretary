@@ -100,6 +100,12 @@ const TIME: Field[] = [
     ],
   },
   { key: 'time_min_samples', label: 'Estimate after', hint: 'Finished blocks of a kind needed before Claude sizes new ones from them.', kind: 'number', unit: 'blocks' },
+  {
+    key: 'time_pull_next', label: 'Starting the next task early', kind: 'choice', options: [
+      { value: 'keep_end', label: 'Keep its end', hint: 'The next block starts now and still ends when it was going to.' },
+      { value: 'keep_length', label: 'Keep its length', hint: 'The next block keeps its length, and the blocks right after it move up too.' },
+    ],
+  },
 ];
 
 const CONNECTOR: Option[] = [{ value: 'connector', label: 'Connected' }, { value: 'none', label: 'None' }];

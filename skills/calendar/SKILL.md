@@ -77,6 +77,23 @@ when sizing new blocks; never to move or resize existing events on your own.
   length, `default` means too little history (fewer than `time_min_samples`)
   and keeps the plan.
 
+**Finished early.** When the user finishes a block before its planned end and
+something else is planned later today, offer three choices in one line: start
+the next task now, take free time until it, or leave the calendar as it is.
+"Next task" means the next work block, not a meal or break. The finish is
+logged the same way in every case. Either change trims the finished block to
+end now, so it follows `manage_calendar` like any edit (off: nothing; ask: show
+before → after and wait for a yes).
+- remote-ics: `sec time reflow <uid> pull|free --dry-run` shows the change;
+  then `sec time reflow <uid> pull|free --confirmed --publish`. With `pull`, the
+  next block starts now and keeps its end (`time_pull_next: keep_end`) or its
+  length, moving the blocks right after it up too (`keep_length`), and touching
+  blocks of the same task merge. It refuses, with the reason, when the next
+  block isn't the secretary's, repeats, or something sits between now and it.
+- connector: make the same edits with the calendar tools (trim the finished
+  event's end to now; for "start now", move the next event's start to now),
+  then apply the merge rule below.
+
 **Booking with estimates.** Before proposing a block for a task (study,
 homework, writing, focus work), run `sec time estimate "<task>" --duration
 <what the user asked for>`. If `enough_data` and the suggestion differs from

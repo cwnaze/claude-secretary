@@ -165,6 +165,7 @@ in Duet. Without Duet, none of these run on their own; each still works when ask
 | `time_tracking` | true | Log start/finish times of calendar blocks (dashboard Start/Finish buttons, `sec time start` / `finish`) to a Time log note per day. `false` hides the buttons, refuses new records and leaves estimates at the planned length |
 | `time_group_by` | summary | Which blocks count as the same kind of task for estimates. `summary`: the title without numbers, dates and punctuation ("Homework 4" = "Homework 5"). `prefix`: the part before the first `:`, ` - `, `\|` or `(` ("Lecture 12: Entropy" → "lecture"). `code`: the first course-style code (`PHY2048`, `EEL 3701`). `tag`: the first `#tag` or leading `[tag]`. Titles a mode can't read fall back to `summary` |
 | `time_min_samples` | 3 | 1–20. Finished blocks of a kind needed before `sec time estimate` / `ics free --for` change a length; with fewer, the plan (or `default_meeting_min`) is used |
+| `time_pull_next` | keep_end | After an early Finish, "Start the next task now" moves the next work block to start now. `keep_end`: it keeps its end time. `keep_length`: it keeps its length, and secretary-made blocks right after it (back to back) move up by the same amount |
 
 Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 

@@ -57,6 +57,7 @@ skills/secretary/scripts/lib/
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
   timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
+  reflow.mjs    after an early Finish (#73): reflowPlan/reflow trim the block and pull the next work block in or leave the gap free (`sec time reflow`, POST /api/time/reflow); isBreak()
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
   duet.mjs      Claude Duet (#48): duetRoutines() from settings, duetSetup() (`sec duet setup`: checks, Remote Control command,
                 standing rule, routine texts), duetStatus() + duet_run rows from Log.md (`sec duet status`), validateDuetSettings()
@@ -227,7 +228,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      only appends one row to that day's `timelog` note. Body `action`, `uid`, `summary`, `start`;
      must name a timed block on today's calendar; the time is the server's clock.
   3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
-     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `schedule`.
+     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`).
      Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
      e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same
      gate: `checkGate()` for calendar writes (`off` → 403, `ask` → 428 until `confirmed: true`),
