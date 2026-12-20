@@ -95,6 +95,21 @@
   }
 }
 
+/* Block hues for the day dial and the agenda (#69, lib/tone.ts). Shared by all four palettes: a
+   colour-blind-aware set (blue, orange, teal, pink, yellow, violet), 3:1 or better on every
+   palette's ground, panel and panel-top in its mode. Never red or green alone, which carry alert/ok. */
+:root {
+  --tone-1: #7cb6ff; --tone-2: #f0a35e; --tone-3: #4fd1c5; --tone-4: #f28dc0; --tone-5: #e8d36a; --tone-6: #b39cff;
+}
+:root[data-mode='light'] {
+  --tone-1: #1f63c2; --tone-2: #b35a00; --tone-3: #0b7a70; --tone-4: #b0306f; --tone-5: #7a6a00; --tone-6: #6a4bc4;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-mode='system'] {
+    --tone-1: #1f63c2; --tone-2: #b35a00; --tone-3: #0b7a70; --tone-4: #b0306f; --tone-5: #7a6a00; --tone-6: #6a4bc4;
+  }
+}
+
 /* The ✦ mark and the fold chevron, drawn (the label fonts carry no such glyphs). */
 :root { --sparkle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 0c.5 4.6 2.9 7 7.5 8-4.6 1-7 3.4-7.5 8-.5-4.6-2.9-7-7.5-8C5.1 7 7.5 4.6 8 0Z'/%3E%3C/svg%3E"); --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5 10.5 8 6 12.5'/%3E%3C/svg%3E"); }
 
