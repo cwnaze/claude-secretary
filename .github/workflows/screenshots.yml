@@ -1,6 +1,7 @@
-# Takes the README's dashboard screenshots from a made-up demo vault (scripts/screenshots.mjs)
-# and uploads them as the "screenshots" artifact. It never commits: download the artifact,
-# check the pictures, and commit docs/images/ yourself.
+# Takes the README's dashboard screenshots from a made-up demo vault (scripts/screenshots.mjs).
+# On a pull request from this repository, it commits changed pictures in docs/images/ to the
+# PR's branch (a push made with the workflow token does not start this workflow again).
+# Run by hand, it only uploads them as the "screenshots" artifact.
 name: Screenshots
 
 on:
@@ -12,13 +13,15 @@ on:
       - .github/workflows/screenshots.yml
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   screenshots:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
@@ -32,17 +35,20 @@ jobs:
           npx playwright install --with-deps chromium
           echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
 
-      - name: Take screenshots (dark)
+      - name: Take screenshots
         run: node scripts/screenshots.mjs --theme bronze --mode dark
-
-      - name: Take a light-mode Today
-        run: |
-          mkdir -p /tmp/light
-          node scripts/screenshots.mjs --theme bronze --mode light --out /tmp/light --only today
-          mv /tmp/light/today.png docs/images/today-light.png
 
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots
           path: docs/images/
           retention-days: 14
+
+      - name: Commit the pictures to the PR branch
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          git add docs/images
+          if git diff --cached --quiet; then echo "No picture changed"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Update README screenshots from the demo vault"
+          git push origin "HEAD:${{ github.head_ref }}"
