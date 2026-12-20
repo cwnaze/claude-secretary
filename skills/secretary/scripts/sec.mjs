@@ -29,6 +29,7 @@ import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, cl
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
+import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
 import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
@@ -39,6 +40,12 @@ Setup
   check                          Health check: vault, settings, calendar, feeds, Apple Calendar, uploader
   vaults                         Obsidian vaults on this machine, including iCloud Drive
   apple status|access|calendars  Apple Calendar on macOS: access state, ask for access, list calendars
+  update [--check] [--dry-run] [--confirmed] [--text]
+                                 Update to the newest release: the plugin, the global npm package if you have
+                                 one, then Settings.md/vault migrations (notes and keys are kept). Shows the
+                                 release notes in between. --check / --dry-run only report; without
+                                 --confirmed it reports the plan and exits 4
+  update --migrate-only [--confirmed]   Only the Settings.md/vault migrations (a dry run without --confirmed)
   can <action>                   Permission level: off | ask | auto  (exit 0 allowed, 3 off)
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
@@ -201,6 +208,33 @@ function afterWrite(cfg, flags, summary) {
   return flags.publish ? publishLogged(cfg, summary) : null;
 }
 
+// ---------- update ----------
+// Never run from Duet or the dashboard chat (Duet mode changes no settings; chat denies it).
+async function updateCommand(flags) {
+  const text = !!flags.text;
+  if (flags['migrate-only']) {
+    const r = runMigrations({ dryRun: !flags.confirmed });
+    if (flags.confirmed && !flags['no-log'] && (r.applied.length || r.failed)) {
+      logUpdate({ from: 'settings', to: 'settings', now: 'current', steps: [], migrations: r, ok: !r.failed });
+    }
+    if (text) console.log(formatResult({ ok: !r.failed, from: 'settings', now: 'current', steps: [], migrations: r, notes: [] }));
+    else out(r);
+    if (r.failed) throw new Exit(1, 'A migration failed; see "failed".');
+    return;
+  }
+  const report = await checkUpdate();
+  const show = (x) => (text ? console.log(formatReport(x)) : out(x));
+  if (flags.check || flags['dry-run'] || report.up_to_date) { show({ ...report, dry_run: flags['dry-run'] ? true : undefined }); return; }
+  if (!flags.confirmed) {
+    show({ ...report, needs_confirmation: true });
+    throw new Exit(4, 'Updating installs a new version and changes Settings.md: show the user the release notes, steps and migrations, get an explicit yes, then re-run with --confirmed.');
+  }
+  const res = applyUpdate(report);
+  if (!flags['no-log']) logUpdate(res);
+  if (text) console.log(formatResult(res)); else out(res);
+  if (!res.ok) throw new Exit(1, 'The update did not fully finish; see steps and migrations.');
+}
+
 // ---------- commands ----------
 async function main() {
   const { pos, flags, multi } = parseArgs(process.argv.slice(2));
@@ -240,6 +274,8 @@ async function main() {
   if (cmd === 'schedule' && sub === 'remove') { out(removeSchedule({ dryRun: !!flags['dry-run'] })); return; }
 
   if (cmd === 'duet' && sub !== 'log') return duetCommand(sub, flags);
+
+  if (cmd === 'update') return updateCommand(flags);
 
   const cfg = loadConfig();
   const s = cfg.settings; const tz = s.timezone;
