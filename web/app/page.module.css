@@ -1,4 +1,5 @@
-/* Today: the dial and its agenda on the left; what needs you, the inbox and the briefing on the right. */
+/* Today: the dial and its agenda on the left; what needs you, the inbox and the briefing on the right.
+   Ledger, study and people are one quiet line linking to their tabs (#103). */
 .main { display: grid; grid-template-columns: minmax(0, 620px) minmax(0, 1fr); gap: var(--gap); align-items: stretch; }
 .left, .right { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
 /* Both columns end level for any data: the last panel in each takes the remaining height

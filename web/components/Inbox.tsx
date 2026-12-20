@@ -7,6 +7,7 @@ import { obsidian } from '@/lib/obsidian';
 import { clockAmPm, fromCreated, minutesOf, relativeDay, shortDate, unlink } from '@/lib/time';
 import type { InboxData, Level, LogRow, MailFollowup, TriageBucket } from '@/lib/types';
 import { ReadAloud } from './ReadAloud';
+import { Fold, Quiet, andList } from './Fold';
 import s from './Inbox.module.css';
 
 type Tone = 'alert' | 'hold' | 'ok' | 'due';
@@ -35,6 +36,7 @@ function toolName(raw: string): string {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 const when = (r: LogRow, today: string) => `${relativeDay(r.when.slice(0, 10), today)}, ${clockAmPm(minutesOf(r.when))}`;
 
 function dueLine(f: MailFollowup, today: string): { text: string; tone: Tone } | null {
@@ -84,6 +86,12 @@ export function Inbox() {
   const buckets = (triage?.buckets ?? []).filter((b) => b.count > 0);
   const open = buckets.filter((b) => OPEN_BUCKETS.includes(b.name));
   const folded = buckets.filter((b) => !OPEN_BUCKETS.includes(b.name));
+  // Empty parts share one quiet line instead of a panel each (#103).
+  const none = [
+    needsYou === 0 && 'nothing is waiting on you',
+    waiting.length === 0 && 'you’re not waiting on anyone',
+    data.sent.length === 0 && `Claude sent nothing in the last ${data.days} days${data.permissions.send_email === 'off' ? ' (sending is off)' : ''}`,
+  ].filter(Boolean) as string[];
 
   if (!triage && needsYou + waiting.length + data.sent.length + data.history.length === 0) {
     return (
@@ -115,11 +123,9 @@ export function Inbox() {
             {data.inboxes.length > 1 && <> Covers {data.inboxes.length} inboxes: {data.inboxes.map((i) => i.name).join(', ')}.</>}
           </p>
 
-          <div className={s.part}>
-            <h2 className={s.h2}>Waiting on you</h2>
-            {needsYou === 0 ? (
-              <p className={`empty ${s.empty}`}>No drafts held, no replies you owe, and nothing was blocked.</p>
-            ) : (
+          {needsYou > 0 && (
+            <div className={s.part}>
+              <h2 className={s.h2}>Waiting on you</h2>
               <ul data-rows>
                 {data.blocked.map((r, i) => (
                   <li key={`b-${r.when}-${i}`} className={s.line}>
@@ -145,23 +151,21 @@ export function Inbox() {
                 ))}
                 {owe.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="You promised" />)}
               </ul>
-            )}
-          </div>
+            </div>
+          )}
 
-          <div className={s.part}>
-            <h2 className={s.h2}>Waiting on others</h2>
-            {waiting.length === 0 ? (
-              <p className={`empty ${s.empty}`}>You&rsquo;re not waiting on anyone&rsquo;s reply. Threads in the triage&rsquo;s Waiting bucket get tracked here.</p>
-            ) : (
+          {waiting.length > 0 && (
+            <div className={s.part}>
+              <h2 className={s.h2}>Waiting on others</h2>
               <ul data-rows>{waiting.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="Waiting on" />)}</ul>
-            )}
-          </div>
+            </div>
+          )}
 
-          <div className={s.part}>
-            <h2 className={s.h2}>Sent <small>last {data.days} days</small></h2>
-            {data.sent.length === 0 ? (
-              <p className={`empty ${s.empty}`}>Claude hasn&rsquo;t sent anything for you{data.permissions.send_email === 'off' ? ', and sending is off' : ''}.</p>
-            ) : (
+          {none.length > 0 && <Quiet>{cap(andList(none))}.</Quiet>}
+
+          {/* What was sent doesn't need you: folded, opened when you want it. */}
+          {data.sent.length > 0 && (
+            <Fold label={`sent · last ${data.days} days`} figure={data.sent.length}>
               <ul data-rows>
                 {data.sent.map((r, i) => (
                   <li key={`s-${r.when}-${i}`} className={s.line}>
@@ -173,8 +177,8 @@ export function Inbox() {
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
+            </Fold>
+          )}
         </section>
 
         <section className={s.right} aria-label="Latest triage">
@@ -201,15 +205,11 @@ export function Inbox() {
               )}
             </div>
           ) : (
-            <div className={s.part}>
-              <h2 className={s.h2}>Triage</h2>
-              <p className={`empty ${s.empty}`}>No triage yet. Ask Claude to &ldquo;go through my inbox&rdquo;: it sorts your mail into urgent, to reply, waiting and the rest, and the result shows here.</p>
-            </div>
+            <Quiet>No triage yet. Ask Claude to &ldquo;go through my inbox&rdquo;: it sorts your mail into urgent, to reply, waiting and the rest, and the result shows here.</Quiet>
           )}
 
           {data.history.length > 0 && (
-            <div className={s.part}>
-              <h2 className={s.h2}>Earlier triages</h2>
+            <Fold label="earlier triages" figure={data.history.length}>
               <ul data-rows>
                 {data.history.map((h) => (
                   <li key={h.path} className={s.line}>
@@ -220,7 +220,7 @@ export function Inbox() {
                   </li>
                 ))}
               </ul>
-            </div>
+            </Fold>
           )}
         </section>
       </main>
