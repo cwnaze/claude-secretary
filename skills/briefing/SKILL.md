@@ -112,7 +112,7 @@ Two things need you today: the Q3 sign-off and slides for Jane by 3.
    urgent) and the note path. Offer the obvious next action (e.g. "Want me to
    draft the reply to Jane?") — don't take it.
 5. **Read it aloud** only if `tts_read_briefings` is true (`sec config`) and this
-   run isn't `scheduled`: `sec speak --note "<note path>"`. If it fails
+   run isn't `duet` or `scheduled`: `sec speak --note "<note path>"`. If it fails
    (exit 1), say why in one line and carry on; the brief is already written. If its
    output has `fallback_from`, say in one line which voice read it instead and why.
    The user can also ask for any brief to be read: `sec speak --briefing [YYYY-MM-DD]`.
