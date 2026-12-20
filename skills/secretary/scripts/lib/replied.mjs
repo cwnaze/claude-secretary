@@ -8,6 +8,10 @@
 // (when the provider returns those headers); otherwise one sent to the inbound sender with the
 // same subject once Re:/Fwd: prefixes are stripped. Either way the reply must be newer than the
 // thread's latest inbound message, so a newer message from the other person reopens it.
+// A forwarded copy of a sent reply is addressed only to the user's own address, so its real
+// recipient is read from the forwarded header block in its text ("To: Ana <ana@x.co>"); with no
+// text to read, it matches on the subject alone, but only when exactly one thread has that
+// subject (otherwise it can't tell which person it answered, and counts for none).
 
 import { bareAddress, addressedTo, ownAddresses, API_BACKENDS } from './email.mjs';
 import { logRows } from './views.mjs';
@@ -24,6 +28,27 @@ const headerIds = (m) => {
   const raw = [m?.in_reply_to, m?.references, get('in-reply-to'), get('references')].flat().filter(Boolean).join(' ');
   return raw.split(/[\s,]+/).map(msgId).filter(Boolean);
 };
+
+// Recipients named in a forwarded message's header block (Gmail "---------- Forwarded message",
+// Apple Mail "Begin forwarded message:", Outlook "From: … Sent: … To: …"). Only the first block:
+// later ones belong to older messages quoted inside it.
+const FWD_START = /^\s*(-{2,}\s*forwarded message\s*-*|begin forwarded message:?|-{2,}\s*original message\s*-*)\s*$/i;
+export function forwardedTo(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/^\s*>\s?/, ''));
+  let i = lines.findIndex((l) => FWD_START.test(l));
+  if (i < 0) i = lines.findIndex((l) => /^\s*\*?from:\*?\s.+@/i.test(l)) - 1;
+  if (i < -1) return [];
+  for (let j = i + 1; j < Math.min(lines.length, i + 12); j++) {
+    const m = lines[j].match(/^\s*\*?(to|cc):\*?\s*(.+)$/i);
+    if (m && m[1].toLowerCase() === 'to') {
+      const cc = lines.slice(j + 1, j + 3).map((l) => l.match(/^\s*\*?cc:\*?\s*(.+)$/i)?.[1]).filter(Boolean);
+      return [m[2], ...cc].join(',').match(/[^\s<>,;"'()]+@[^\s<>,;"'()]+\.[a-z]{2,}/gi)?.map((a) => a.toLowerCase()) ?? [];
+    }
+    if (!lines[j].trim() && j > i + 1) break;
+  }
+  return [];
+}
 
 // Did the reply ask something? Its own lines only: quoted text (">" lines, and everything after
 // "On … wrote:") is the other person's.
@@ -58,7 +83,12 @@ export function threadStates(inbound, sent, { own = [] } = {}) {
   for (const m of inbound) (mine.has(bareAddress(m.from)) ? copies : theirs).push(m);
   const sends = [
     ...sent.map((x) => ({ ...x, at: x.at ?? ms(x.created_at) })),
-    ...copies.map((m) => ({ id: m.id, created_at: m.created_at, at: ms(m.created_at), to: [...listOf(m.to), ...listOf(m.cc)], subject: m.subject, headers: m.headers, in_reply_to: m.in_reply_to, references: m.references, via: 'copy' })),
+    ...copies.map((m) => {
+      const to = [...listOf(m.to), ...listOf(m.cc)];
+      // Sent only to the user's own addresses: a forwarded copy, whose real recipient is in its text.
+      const ownOnly = to.every((a) => mine.has(bareAddress(a)));
+      return { id: m.id, created_at: m.created_at, at: ms(m.created_at), to: ownOnly ? forwardedTo(m.text) : to, own_only: ownOnly || undefined, subject: m.subject, headers: m.headers, in_reply_to: m.in_reply_to, references: m.references, via: 'copy' };
+    }),
   ].filter((x) => x.at !== null);
 
   const threads = new Map();
@@ -67,6 +97,8 @@ export function threadStates(inbound, sent, { own = [] } = {}) {
     if (!threads.has(key)) threads.set(key, { subject: m.subject, from: m.from, inbox: m.inbox, messages: [] });
     threads.get(key).messages.push({ ...m, at: ms(m.created_at) });
   }
+  const perSubject = new Map();
+  for (const t of threads.values()) { const k = normSubject(t.subject); perSubject.set(k, (perSubject.get(k) || 0) + 1); }
   const out = [];
   for (const t of threads.values()) {
     t.messages.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
@@ -78,7 +110,10 @@ export function threadStates(inbound, sent, { own = [] } = {}) {
       const refs = headerIds(x);
       if (refs.length) return refs.some((r) => ids.has(r));
       const rcpt = [...listOf(x.to), ...listOf(x.cc), ...listOf(x.bcc)].map(bareAddress);
-      return subj !== '' && rcpt.includes(who) && normSubject(x.subject) === subj;
+      if (subj === '' || normSubject(x.subject) !== subj) return false;
+      // A forwarded copy whose text named no recipient: the subject decides if only one thread has it.
+      if (x.own_only && !rcpt.length) return perSubject.get(subj) === 1;
+      return rcpt.includes(who);
     }).sort((a, b) => b.at - a.at);
     const reply = replies[0];
     const firstAt = t.messages[t.messages.length - 1].at ?? 0;
@@ -130,7 +165,7 @@ export async function sentMail(cfg, inbox, { sinceMs, client = API_BACKENDS[inbo
 
 // Thread states for one API inbox since `sinceMs`. Sent mail that can't be read (a sending-only
 // key) is a warning, not an error: the Log and copies from the user's own address still count.
-export async function inboxThreads(cfg, inbox, { sinceMs, now = Date.now(), details = 20 } = {}) {
+export async function inboxThreads(cfg, inbox, { sinceMs, now = Date.now(), details = 20, copies = 10 } = {}) {
   const s = cfg.settings; const tz = s.timezone;
   const client = API_BACKENDS[inbox.provider].client(cfg, inbox);
   const warnings = [];
@@ -141,6 +176,16 @@ export async function inboxThreads(cfg, inbox, { sinceMs, now = Date.now(), deta
   const inbound = got.items
     .filter((e) => (ms(e.created_at) ?? 0) >= sinceMs && (addressedTo(inbox, e) || mineSet.has(bareAddress(e.from))))
     .map((e) => ({ ...e, inbox: inbox.name }));
+  // Forwarded copies (from and to the user's own addresses): the list gives no text, so read the
+  // newest few to find who the forwarded reply went to.
+  let f = 0;
+  for (const e of inbound) {
+    if (f >= copies || typeof e.text === 'string' || !mineSet.has(bareAddress(e.from))) continue;
+    const to = [...listOf(e.to), ...listOf(e.cc)];
+    if (!to.every((a) => mineSet.has(bareAddress(a)))) continue;
+    f++;
+    try { e.text = (await client.getReceived(e.id))?.text ?? null; } catch { /* subject alone then */ }
+  }
   let sent = [];
   try {
     const r = await sentMail(cfg, inbox, { sinceMs, client });

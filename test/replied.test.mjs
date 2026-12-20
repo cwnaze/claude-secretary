@@ -7,7 +7,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { threadStates, normSubject, asksSomething, loggedSends } from '../skills/secretary/scripts/lib/replied.mjs';
+import { threadStates, normSubject, asksSomething, loggedSends, forwardedTo } from '../skills/secretary/scripts/lib/replied.mjs';
 import { createResend } from '../skills/secretary/scripts/lib/resend.mjs';
 import { listen } from '../skills/secretary/scripts/lib/server.mjs';
 
@@ -54,6 +54,32 @@ test('replied: thread states from sent mail, headers, copies and newer inbound (
   assert.ok(!('self' in st), 'a copy from the user is not a thread to triage');
 });
 
+test('replied: forwarded copies of sent replies count (#75 review)', () => {
+  const inbound = [
+    { id: 'a1', inbox: 'work', from: 'ana@x.co', to: ['me@work.co'], subject: 'Budget', created_at: '2026-12-09T10:00:00Z' },
+    // Forwarded with no readable text: only one thread has this subject, so it counts.
+    { id: 'fa', inbox: 'work', from: 'me@work.co', to: ['me@work.co'], subject: 'Fwd: Re: Budget', created_at: '2026-12-09T11:00:00Z' },
+    { id: 'g1', inbox: 'work', from: 'gus@x.co', to: ['me@work.co'], subject: 'Plans', created_at: '2026-12-09T10:00:00Z' },
+    { id: 'h1', inbox: 'work', from: 'hal@y.co', to: ['me@work.co'], subject: 'Plans', created_at: '2026-12-09T10:00:00Z' },
+    // Same subject in two threads: the forwarded header block says it went to hal.
+    { id: 'fh', inbox: 'work', from: 'me@work.co', to: ['me@work.co'], subject: 'Fwd: Re: Plans', created_at: '2026-12-09T11:00:00Z',
+      text: 'FYI\n\n---------- Forwarded message ---------\nFrom: Me <me@work.co>\nDate: Wed, Dec 9, 2026\nSubject: Re: Plans\nTo: Hal <hal@y.co>\n\nSounds good.\n\n> On Wed gus wrote:\n> To: gus@x.co' },
+    { id: 'k1', inbox: 'work', from: 'kim@x.co', to: ['me@work.co'], subject: 'Notes', created_at: '2026-12-09T10:00:00Z' },
+    { id: 'l1', inbox: 'work', from: 'lou@y.co', to: ['me@work.co'], subject: 'Notes', created_at: '2026-12-09T10:00:00Z' },
+    // Same subject in two threads and no text: can't tell which, so neither.
+    { id: 'fk', inbox: 'work', from: 'me@work.co', to: ['me@work.co'], subject: 'Fwd: Re: Notes', created_at: '2026-12-09T11:00:00Z' },
+  ];
+  const st = Object.fromEntries(threadStates(inbound, [], { own: ['me@work.co'] }).map((t) => [t.last_inbound_id, t]));
+  assert.equal(st.a1.state, 'replied'); assert.equal(st.a1.replied_via, 'copy');
+  assert.equal(st.h1.state, 'replied', 'forwarded To: line names hal');
+  assert.equal(st.g1.state, 'needs_reply', 'quoted older To: lines are ignored');
+  assert.equal(st.k1.state, 'needs_reply'); assert.equal(st.l1.state, 'needs_reply');
+  assert.ok(!('fa' in st) && !('fh' in st), 'copies are not threads');
+  assert.deepEqual(forwardedTo('Begin forwarded message:\n\nFrom: Me <me@work.co>\nSubject: Re: X\nDate: today\nTo: "Ana B" <ana@x.co>, bo@y.co\nCc: cy@z.co\n\nhi'), ['ana@x.co', 'bo@y.co', 'cy@z.co']);
+  assert.deepEqual(forwardedTo('From: Me <me@work.co>\nSent: Wednesday\nTo: Dee <dee@q.co>\nSubject: Re: X'), ['dee@q.co']);
+  assert.deepEqual(forwardedTo('no header here'), []);
+});
+
 test('replied: Resend client reads sent mail from GET /emails', async () => {
   const calls = [];
   const fetch = async (url) => { calls.push(url); return new Response(JSON.stringify({ object: 'list', has_more: false, data: [] }), { status: 200 }); };
@@ -78,6 +104,9 @@ test('CLI email sent/threads and briefing-data use the replied state (#75)', asy
         { id: 'r2', from: 'bo@y.co', to: ['me@work.co'], subject: 'Trip', created_at: iso(90) },
         { id: 'r3', from: 'me@work.co', to: ['cy@z.co'], cc: ['me@work.co'], subject: 'Re: Lunch', created_at: iso(30) },
         { id: 'r4', from: 'cy@z.co', to: ['me@work.co'], subject: 'Lunch', created_at: iso(60) },
+        { id: 'r5', from: 'dee@q.co', to: ['me@work.co'], subject: 'Plans', created_at: iso(70) },
+        { id: 'r6', from: 'eve@q.co', to: ['me@work.co'], subject: 'Plans', created_at: iso(65) },
+        { id: 'r7', from: 'me@work.co', to: ['me@work.co'], subject: 'Fwd: Re: Plans', created_at: iso(20) }, // forwarded sent reply
       ] }));
     }
     if (u.pathname === '/emails') {
@@ -87,6 +116,7 @@ test('CLI email sent/threads and briefing-data use the replied state (#75)', asy
         { id: 's9', from: 'other@work.co', to: ['bo@y.co'], subject: 'Re: Trip', created_at: iso(80) }, // another sender on the same key
       ] }));
     }
+    if (u.pathname === '/emails/receiving/r7') return res.end(JSON.stringify({ id: 'r7', text: '---------- Forwarded message ---------\nFrom: Me <me@work.co>\nSubject: Re: Plans\nTo: Dee <dee@q.co>\n\nYes.' }));
     if (u.pathname === '/emails/s1') return res.end(JSON.stringify({ id: 's1', text: 'Sure, does Friday work?\n\nOn Mon Ana wrote:\n> ok' }));
     res.statusCode = 404; res.end('{}');
   });
@@ -111,15 +141,17 @@ test('CLI email sent/threads and briefing-data use the replied state (#75)', asy
   assert.equal(by.Budget.state, 'replied'); assert.equal(by.Budget.reply_asks, true);
   assert.equal(by.Trip.state, 'needs_reply');
   assert.equal(by.Lunch.state, 'replied'); assert.equal(by.Lunch.replied_via, 'copy');
-  assert.equal(th.json.needs_reply, 1);
+  const plans = Object.fromEntries(th.json.threads.filter((x) => x.subject === 'Plans').map((x) => [x.from, x.state]));
+  assert.deepEqual(plans, { 'dee@q.co': 'replied', 'eve@q.co': 'needs_reply' }, 'the forwarded copy\'s text says it went to dee');
+  assert.equal(th.json.needs_reply, 2);
 
   const ls = await run(['email', 'list']);
   assert.equal(ls.json.emails.find((e) => e.id === 'r3').from_self, true);
 
   const bd = await run(['briefing-data']);
   assert.equal(bd.code, 0, bd.err);
-  assert.deepEqual(bd.json.email_threads.needs_reply.map((x) => x.subject), ['Trip']);
-  assert.equal(bd.json.email_threads.replied, 2);
+  assert.deepEqual(bd.json.email_threads.needs_reply.map((x) => x.subject), ['Plans', 'Trip']);
+  assert.equal(bd.json.email_threads.replied, 3);
 
   // A sending-only key: sent mail can't be read, which is a warning (key redacted); copies still count.
   fullAccess = false;

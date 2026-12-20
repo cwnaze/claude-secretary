@@ -80,9 +80,11 @@ reported, never silently skipped.
    report. For connector inboxes, check the thread in the email tool: if the
    user's message is the latest, it is answered.
    **When replies aren't in Resend** (the user answers from another provider,
-   e.g. their Gmail): suggest they BCC the inbox address on replies, or forward
-   their sent mail to it. Those copies arrive from their own address and count
-   as sent, never as new mail to triage.
+   e.g. their Gmail): suggest they BCC the inbox address on replies (the most
+   reliable), or forward their sent mail to it. Those copies arrive from their
+   own address and count as sent, never as new mail to triage. A forwarded copy
+   is matched by the "To:" line its mail client puts in the forwarded header;
+   without one it matches by subject only when a single thread has that subject.
 3. **Capture commitments**: when the user promised something in a thread ("I'll
    send it Friday") or someone owes them something, create a follow-up:
    `sec note new --type followup --title "<verb> <thing> to/from <person>" --field kind=promise|waiting_on --field due=<date> --field 'counterpart=[[Name]]' --field "source=email: <subject>"`
