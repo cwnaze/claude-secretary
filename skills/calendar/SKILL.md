@@ -58,7 +58,10 @@ run `sec apple access` and tell the user to allow Full Access when macOS asks.
     (meals, wake-up, wind down), travel around events with a place, and sleep
     (`routines_counted` says how many). `sec day plan [date]` shows the whole day
     to the minute, with `conflicts` it couldn't solve; offer a fix for each
-    rather than moving anything yourself. With it off, never bring routines up.
+    rather than moving anything yourself. With the connector backend, pass the
+    connector's events to both (`--busy-json file`, with `summary` and
+    `location` when known) so routines go around them; a plan with
+    `incomplete: true` has none of them. With it off, never bring routines up.
 - Times print in the user's zone. When scheduling with someone elsewhere, show
   both zones ("2:00 PM ET / 11:00 AM PT").
 

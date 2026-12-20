@@ -69,6 +69,12 @@ neither, pick by local time: before 15:00 morning, otherwise evening.
      event list, and put each of its `conflicts` (a meeting over lunch, no time
      to travel) under Heads-up with a suggested fix. Without `day_plan`, don't
      mention routines at all.
+     If `day_plan.incomplete` is true (the calendar is a connector), the plan has
+     none of the user's meetings. After reading today's events from the
+     connector, write them as JSON (`[{"start":"YYYY-MM-DDTHH:MM","end":"…","summary":"…","location":"…"}]`)
+     to a temporary file and run `sec day plan --busy-json <file>`; use that plan
+     instead. If you can't, keep the connector's event list for Schedule and
+     don't use the plan.
 2. **Analyse** — don't just list:
    - Conflicts and double-bookings; back-to-backs with no buffer; events past
      `hard_stop`; meetings that need prep (see the meetings skill).

@@ -487,7 +487,7 @@ export async function busyFor(cfg, fromMs, toMs) {
   const courses = listCourses(cfg);
   busy.push(...meetingBusy(courses, fromMs, toMs, s.timezone));
   // Day planning (#70): study blocks never land on meals, wake-up, wind down or sleep.
-  busy.push(...routineBusy(cfg, cal.events, fromMs, toMs).map((b) => ({ start: b.start, end: b.end })));
+  busy.push(...(await routineBusy(cfg, fromMs, toMs)).map((b) => ({ start: b.start, end: b.end })));
   const mode = officeMode(s);
   const office = mode === 'off' ? [] : officeBusy(courses, fromMs, toMs, s.timezone);
   if (mode === 'busy') busy.push(...office);

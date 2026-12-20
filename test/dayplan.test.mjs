@@ -83,3 +83,42 @@ test('CLI day plan: off changes nothing; on, sec ics free skips routines and bri
   assert.equal(run('briefing-data', '--date', '2099-12-21').json.day_plan.items.length, plan.items.length);
   assert.equal(run('init', '--non-interactive', '--set', 'day_routines=Nap').code, 1);
 });
+
+test('CLI day plan: routines see the whole day; connector events come in with --busy-json (#70 review)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-day-'));
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [SEC, ...args], { env: { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '' }, encoding: 'utf8' });
+    let json = null; try { json = JSON.parse(r.stdout); } catch { /* not json */ }
+    return { code: r.status, err: r.stderr, json };
+  };
+  const ics = path.join(home, 'cal.ics');
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${ics}`, '--set', 'permission_manage_calendar=auto', '--set', 'work_start=08:00', '--set', 'work_end=18:00', '--set', 'day_planning=on').code, 0);
+  // An early class moves the morning routines; ics free from 09:00 must agree with the plan.
+  assert.equal(run('ics', 'add', '--summary', 'Class', '--start', '2099-12-21T07:00', '--end', '2099-12-21T09:00', '--confirmed').code, 0);
+  const plan = run('day', 'plan', '2099-12-21').json;
+  const morning = plan.items.filter((x) => x.kind === 'routine' && x.start >= '2099-12-21T09:00' && x.start < '2099-12-21T11:00');
+  assert.ok(morning.length, `a morning routine lands after the class: ${JSON.stringify(plan.items.map((x) => [x.title, x.start]))}`);
+  const free = run('ics', 'free', '--from', '2099-12-21T09:00', '--to', '2099-12-21T18:00', '--duration', '15', '--buffer', '0').json;
+  const routines = plan.items.filter((x) => x.kind === 'routine');
+  assert.ok(free.slots[0].start >= morning[morning.length - 1].end, `no slot before the moved routines end: ${free.slots[0].start}`);
+  assert.ok(!free.slots.some((sl) => routines.some((m) => sl.start < m.end && m.start < sl.end)), 'slots never overlap the plan\'s routines');
+
+  // Connector backend: no plan from feeds alone; with the connector's events it plans around them.
+  assert.equal(run('init', '--non-interactive', '--set', 'calendar_backend=connector').code, 0);
+  const bare = run('day', 'plan', '2099-12-22').json;
+  assert.equal(bare.incomplete, true);
+  assert.equal(run('briefing-data', '--date', '2099-12-22').json.day_plan.incomplete, true);
+  const file = path.join(home, 'busy.json');
+  fs.writeFileSync(file, JSON.stringify([{ start: '2099-12-22T11:30', end: '2099-12-22T13:00', summary: 'Team lunch meeting', location: 'HQ' }]));
+  const full = run('day', 'plan', '2099-12-22', '--busy-json', file).json;
+  assert.equal(full.incomplete, undefined);
+  const mtg = full.items.find((x) => x.title === 'Team lunch meeting');
+  assert.equal(mtg.kind, 'event');
+  assert.ok(!full.items.some((x) => x.kind === 'routine' && x.start < mtg.end && mtg.start < x.end), 'no routine over the meeting');
+  assert.ok(!full.items.some((x) => x.kind === 'free' && x.start < mtg.end && mtg.start < x.end), 'the meeting is not free time');
+  const slots = run('ics', 'free', '--from', '2099-12-22T08:00', '--to', '2099-12-22T18:00', '--duration', '30', '--buffer', '0', '--busy-json', file).json.slots;
+  const lunch = full.items.find((x) => x.title === 'Lunch');
+  if (lunch) assert.ok(!slots.some((x) => x.start < lunch.end && lunch.start < x.end), 'ics free leaves the moved lunch alone');
+  fs.writeFileSync(file, '[{"start":"2099-12-22T10:00"}]');
+  assert.equal(run('day', 'plan', '2099-12-22', '--busy-json', file).code, 1);
+});

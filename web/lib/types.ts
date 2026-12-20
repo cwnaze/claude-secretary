@@ -83,7 +83,7 @@ export interface HomeData {
 
 // The minute-by-minute day (#70): planDay() in lib/dayplan.mjs. Times are local "YYYY-MM-DDTHH:MM".
 export interface DayPlanItem { kind: 'event' | 'routine' | 'travel' | 'free' | 'sleep'; title: string; start: string; end: string; minutes: number; uid?: string; location?: string }
-export interface DayPlan { enabled: boolean; date?: string; wake?: string; bed?: string; items: DayPlanItem[]; conflicts: { item: string; reason: string }[]; free_min?: number; error?: string }
+export interface DayPlan { enabled: boolean; date?: string; wake?: string; bed?: string; items: DayPlanItem[]; conflicts: { item: string; reason: string }[]; free_min?: number; error?: string; incomplete?: boolean; note?: string }
 
 export type HomeState = import('./useApi').ApiState<HomeData>;
 

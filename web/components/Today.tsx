@@ -111,6 +111,7 @@ export function DayPlanPanel({ data, nowMin }: { data: HomeData; nowMin: number 
     <section className="panel" aria-labelledby="plan-h">
       <h2 id="plan-h" className="plabel"><span>the day, to the minute</span><b>{plan.wake?.slice(11)}–{plan.bed?.slice(11)}{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
       {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
+      {plan.incomplete && <p className={s.notice}>Your calendar comes from a connector, so its meetings aren&apos;t in this plan. Time shown as free may not be.</p>}
       {plan.conflicts.map((c) => <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}</p>)}
       <ul className={`rows ${s.gapTop}`} data-rows>
         {items.map((x) => {

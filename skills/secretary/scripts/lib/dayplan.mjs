@@ -161,8 +161,24 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
   return { date, wake, bed, work_day: work, items, conflicts };
 }
 
-// The plan for one local day, formatted for sec, briefings and the dashboard.
-export async function planDay(cfg, date, { events = null } = {}) {
+// Events from outside sec (a calendar connector's, as `--busy-json`): [{start, end, summary?,
+// location?, all_day?}] with local or ISO times. Busy unless marked free.
+export function extraEvents(list, tz) {
+  if (!Array.isArray(list)) throw new Error('--busy-json must be a JSON array of {start, end, summary?}');
+  return list.map((b, i) => {
+    const start = parseWhen(String(b?.start ?? ''), tz); const end = parseWhen(String(b?.end ?? ''), tz);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new Error(`--busy-json item ${i + 1}: needs a start before its end`);
+    return { uid: b.uid ? String(b.uid) : `extra-${i}`, summary: String(b.summary || 'Busy'), location: b.location ? String(b.location) : '', start, end, allDay: !!b.all_day, transparent: !!b.free, status: 'CONFIRMED', ours: false, source: 'connector' };
+  });
+}
+
+// With calendar_backend: connector, sec can't read the user's own calendar: a plan without the
+// connector's events would call meetings free time.
+const connectorOnly = (s) => s.calendar_backend === 'connector';
+
+// The plan for one local day, formatted for sec, briefings and the dashboard. `extra`: events
+// read elsewhere (the connector's), added to the ones sec collects.
+export async function planDay(cfg, date, { events = null, extra = null } = {}) {
   const s = cfg.settings; const tz = s.timezone;
   if (!dayPlanningOn(s)) return { enabled: false, note: 'Day planning is off (day_planning: off in Settings).' };
   let warnings = [];
@@ -170,23 +186,30 @@ export async function planDay(cfg, date, { events = null } = {}) {
     const r = await collectEvents(s, parseWhen(date, tz), parseWhen(addDays(date, 1), tz));
     events = r.events; warnings = r.warnings;
   }
-  const p = planFromEvents(cfg, date, events);
+  const incomplete = connectorOnly(s) && !extra;
+  const p = planFromEvents(cfg, date, [...events, ...(extra || [])]);
   const fmt = (x) => ({ ...x, start: formatLocal(x.start, tz), end: formatLocal(x.end, tz), minutes: Math.round((x.end - x.start) / MIN) });
   return {
     enabled: true, date, timezone: tz, work_day: p.work_day, wake: formatLocal(p.wake, tz), bed: formatLocal(p.bed, tz),
     items: p.items.map(fmt), conflicts: p.conflicts,
     free_min: p.items.filter((x) => x.kind === 'free').reduce((t, x) => t + Math.round((x.end - x.start) / MIN), 0),
+    ...(incomplete ? { incomplete: true, note: 'Your calendar is read through a connector, so its events are not in this plan: time shown as free may have meetings. Pass them with `sec day plan --busy-json FILE`.' } : {}),
     ...(warnings.length ? { warnings } : {}),
   };
 }
 
 // Routine, travel and sleep time as busy intervals over [fromMs, toMs), so new blocks never land
-// on meals or sleep. `events` are those already collected for the same range.
-export function routineBusy(cfg, events, fromMs, toMs) {
+// on meals or sleep. Each day is planned from all of its events, wake to bed, not only those
+// inside the range: an 07:00 class moves breakfast even when the range starts at 09:00, so this
+// matches `sec day plan`. `extra`: events read elsewhere (the connector's).
+export async function routineBusy(cfg, fromMs, toMs, { extra = [] } = {}) {
   if (!dayPlanningOn(cfg.settings)) return [];
-  const tz = cfg.settings.timezone;
+  const s = cfg.settings; const tz = s.timezone;
+  const first = formatLocal(fromMs, tz).slice(0, 10); const last = formatLocal(toMs, tz).slice(0, 10);
+  const { events: own } = await collectEvents(s, parseWhen(first, tz), parseWhen(addDays(last, 1), tz));
+  const events = [...own, ...extra];
   const out = []; const lengths = routineLengths(cfg);
-  for (let d = formatLocal(fromMs, tz).slice(0, 10), last = formatLocal(toMs, tz).slice(0, 10); d <= last; d = addDays(d, 1)) {
+  for (let d = first; d <= last; d = addDays(d, 1)) {
     const { items } = planFromEvents(cfg, d, events, { lengths });
     out.push(...items.filter((x) => ['routine', 'travel', 'sleep'].includes(x.kind)).map((x) => ({ start: x.start, end: x.end, summary: x.title, kind: x.kind })));
   }
