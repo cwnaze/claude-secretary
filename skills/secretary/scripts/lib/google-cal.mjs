@@ -194,13 +194,13 @@ async function apiGet(pathname, query, { fetchImpl = globalThis.fetch, tries = 4
 // Full or incremental sync of one calendar into the cache entry `c`.
 // A full sync covers today −30 days to +1 year, widened to the asked range plus 30 days of slack
 // (so paging back day by day doesn't start over every day) and to the window it replaces.
-async function syncOne(id, c, { now, fetchImpl, baseDelay, fromMs = now, toMs = now, prev = null }) {
+async function syncOne(id, c, { now, fetchImpl, baseDelay, fromMs = now, toMs = now, prev = null, resolved = null }) {
   const full = !c?.sync_token;
   const window = {
     min: Math.min(now - 30 * DAY, fromMs - 30 * DAY, prev?.min ?? Infinity),
     max: Math.max(now + 365 * DAY, toMs + 30 * DAY, prev?.max ?? -Infinity),
   };
-  const entry = full ? { events: {}, window } : c;
+  const entry = full ? { events: {}, window, ...(resolved ? { resolved_id: resolved } : {}) } : c;
   let pageToken; let next = null;
   do {
     const q = full
@@ -211,10 +211,35 @@ async function syncOne(id, c, { now, fetchImpl, baseDelay, fromMs = now, toMs = 
       if (ev.status === 'cancelled') delete entry.events[ev.id];
       else entry.events[ev.id] = slim(ev);
     }
+    // "primary" is an alias: learn the real calendar ID (the account's address), so Google's iCal
+    // export of the same calendar, whose address carries that ID, can be recognised and skipped.
+    if (id === 'primary' && !entry.resolved_id) entry.resolved_id = primaryIdFrom(data);
     pageToken = data.nextPageToken;
     if (data.nextSyncToken) next = data.nextSyncToken;
   } while (pageToken);
   return { ...entry, sync_token: next || entry.sync_token, fetched_at: Date.now(), full };
+}
+
+// The primary calendar's real ID from an events.list page: an event the user organises (or is
+// invited to) carries their address with self: true; otherwise the list's own summary, which for
+// the primary calendar is the address unless the user renamed it. Only the address is kept.
+function primaryIdFrom(data) {
+  const isAddr = (v) => typeof v === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+  for (const ev of data.items || []) {
+    if (ev.organizer?.self && isAddr(ev.organizer.email)) return ev.organizer.email.toLowerCase();
+    if (ev.creator?.self && isAddr(ev.creator.email)) return ev.creator.email.toLowerCase();
+    const me = (ev.attendees || []).find((a) => a?.self && isAddr(a.email));
+    if (me) return me.email.toLowerCase();
+  }
+  return isAddr(data.summary) ? data.summary.toLowerCase() : undefined;
+}
+
+// Every ID the API reads, with "primary" resolved once a sync has learned it.
+export function googleCalendarIds(ids = googleConfig().calendar_ids) {
+  const cache = readCache();
+  const out = new Set(ids);
+  for (const id of ids) if (cache.calendars?.[id]?.resolved_id) out.add(cache.calendars[id].resolved_id);
+  return [...out];
 }
 
 // What the secretary needs from an event: no attendees' details, no conference data.
@@ -238,12 +263,12 @@ export async function syncGoogle({ fromMs = Date.now(), toMs = Date.now(), now =
   for (const id of Object.keys(cache.calendars)) if (!cfg.calendar_ids.includes(id)) delete cache.calendars[id];
   for (const id of cfg.calendar_ids) {
     let c = cache.calendars[id];
-    const prev = c?.window || null;
+    const prev = c?.window || null; const resolved = c?.resolved_id || null;
     if (c && (fromMs < c.window.min || toMs > c.window.max)) c = null;
     try {
-      try { c = await syncOne(id, c, { now, fetchImpl, baseDelay, fromMs, toMs, prev }); } catch (e) {
+      try { c = await syncOne(id, c, { now, fetchImpl, baseDelay, fromMs, toMs, prev, resolved }); } catch (e) {
         if (!(e instanceof GoogleError && e.code === 'gone')) throw e;
-        c = await syncOne(id, null, { now, fetchImpl, baseDelay, fromMs, toMs, prev });
+        c = await syncOne(id, null, { now, fetchImpl, baseDelay, fromMs, toMs, prev, resolved });
         c.recovered = true;
       }
       cache.calendars[id] = c;
@@ -279,8 +304,8 @@ function dateMs(d, tz) { const [y, m, dd] = String(d).split('-').map(Number); re
 export function feedIsGoogleApiCalendar(url, ids) {
   const m = String(url).match(/calendar\.google\.com\/calendar\/ical\/([^/]+)\//);
   if (!m) return false;
-  const id = decodeURIComponent(m[1]);
-  return ids.includes(id);
+  const id = decodeURIComponent(m[1]).toLowerCase();
+  return ids.some((x) => String(x).toLowerCase() === id);
 }
 
 // For collectEvents, `sec check` and the dashboard: sync now, then read the cache. Never throws:

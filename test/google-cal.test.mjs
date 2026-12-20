@@ -20,7 +20,7 @@ function google() {
   const st = { challenge: null, calls: [], limited: 1, items: null };
   const iso = (d, h) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10) + `T${h}:00:00Z`;
   st.items = {
-    a: { id: 'a', iCalUID: 'uid-a@google.com', summary: 'Standup', status: 'confirmed', start: { dateTime: iso(0, '14') }, end: { dateTime: iso(0, '15') } },
+    a: { id: 'a', iCalUID: 'uid-a@google.com', summary: 'Standup', status: 'confirmed', organizer: { email: 'Me@Gmail.com', self: true }, start: { dateTime: iso(0, '14') }, end: { dateTime: iso(0, '15') } },
     b: { id: 'b', iCalUID: 'uid-b@google.com', summary: 'Dentist', status: 'confirmed', location: 'Main St', start: { dateTime: iso(1, '16') }, end: { dateTime: iso(1, '17') } },
   };
   // Only in a full sync whose window reaches back 60 days.
@@ -192,6 +192,28 @@ test('google calendar: an older day widens the full sync once; removed calendars
   const r = await run(['ics', 'list', '--from', 'today', '--to', '+3d']);
   assert.ok(!r.json.events.some((e) => e.summary === 'Work offsite'), 'work is not in google_calendar_ids');
   assert.ok(!('work' in JSON.parse(fs.readFileSync(cache, 'utf8')).calendars), 'pruned on sync');
+});
+
+test('google calendar: the main calendar\'s iCal feed is skipped with the default primary ID (#78 review)', async (t) => {
+  const { home, run } = await setup(t);
+  const { setSecret } = await import('../skills/secretary/scripts/lib/secrets.mjs');
+  // Google's secret address for the main calendar carries the account's address, not "primary".
+  const feed = 'https://calendar.google.com/calendar/ical/me%40gmail.com/private-abc123/basic.ics';
+  assert.equal((await run(['init', '--non-interactive', '--set', `calendar_feeds=${feed}`])).code, 0);
+  await run(['cal', 'google', 'setup', '--client-id', CLIENT, '--secret-stdin'], SECRET);
+  setSecret('google_refresh_token', REFRESH);
+  assert.equal((await run(['cal', 'google', 'on'])).code, 0);
+  // calendar_ids is left at the default ["primary"]; the first sync learns its real ID.
+  const r = await run(['ics', 'list', '--from', 'today', '--to', '+3d']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.events.map((e) => e.summary), ['Standup', 'Dentist']);
+  assert.ok(!r.json.warnings.some((w) => /calendar\.google\.com/.test(w)), `the stale feed is never fetched: ${JSON.stringify(r.json.warnings)}`);
+  const cache = JSON.parse(fs.readFileSync(path.join(home, '.cache', 'claude-secretary', 'google-events.json'), 'utf8'));
+  assert.equal(cache.calendars.primary.resolved_id, 'me@gmail.com');
+  // An incremental sync keeps it, and later reads still skip the feed.
+  const again = await run(['ics', 'list', '--from', 'today', '--to', '+3d']);
+  assert.ok(!again.json.warnings.some((w) => /calendar\.google\.com/.test(w)));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.cache', 'claude-secretary', 'google-events.json'), 'utf8')).calendars.primary.resolved_id, 'me@gmail.com');
 });
 
 test('google calendar: a feed of the same calendar is skipped, and duplicates go by iCal UID', async (t) => {

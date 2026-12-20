@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseCalendar, occurrences, emptyCalendar } from './ics.mjs';
 import { expandHome, readPointer } from './config.mjs';
-import { googleConfig, googleEvents, feedIsGoogleApiCalendar } from './google-cal.mjs';
+import { googleConfig, googleEvents, feedIsGoogleApiCalendar, googleCalendarIds } from './google-cal.mjs';
 import { readAppleEvents } from './apple.mjs';
 
 export function cacheDir() {
@@ -119,6 +119,7 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
   if (gOn) {
     gcal = await googleEvents(fromMs, toMs, tz);
     warnings.push(...gcal.warnings);
+    try { gIds = googleCalendarIds(gIds); } catch { /* cache unreadable: configured IDs only */ }
   }
   const googleUids = new Set((gcal?.events || []).map((e) => e.uid));
   if (main && settings.calendar_backend === 'remote-ics' && settings.calendar_file) {
