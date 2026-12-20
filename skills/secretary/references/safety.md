@@ -72,6 +72,9 @@ The secretary's own gated commands are checked twice:
 the connector read/draft tools and the vault's files allowed (Read/Edit/Write/Glob/Grep
 scoped to the vault; `Settings.md` and `Log.md`, `.obsidian`, `.git`, `.claude`,
 `.mcp.json` and `CLAUDE.md` write-denied; `Settings.md` and the key files read-denied).
+The guard hook checks those files by real path with case folded, so `SETTINGS.md` or
+a symlink can't reach them on a case-insensitive disk, and in the chat the shell runs
+only `sec` commands (no other program, no redirects).
 Denied in `sec`: the calendar and study writes (`ics add|update|delete|publish|pull`,
 `study plan --book`, `study reschedule`, `study engram link`), `email send`, keys
 (`plaid key|link|unlink`, `email key`), `init`, `uninstall`, `ui`, `schedule install|remove`,

@@ -15,6 +15,7 @@ import {
   vaultRules, maxTurnsOf, calendarServer,
 } from '../skills/secretary/scripts/lib/chat.mjs';
 import { createPass, consumePass, passExists, passSpent, dropPass } from '../skills/secretary/scripts/lib/chat-confirm.mjs';
+import { shellRefusal } from '../skills/secretary/scripts/lib/chat-files.mjs';
 
 process.env.ENGRAM_CONFIG = path.join(os.tmpdir(), `no-engram-${process.pid}.json`);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -31,7 +32,7 @@ const fs = require('fs');
 const log = (o) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(o) + '\\n');
 const args = process.argv.slice(2);
 if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: process.env.FAKE_LOGGED_IN !== '0' })); process.exit(0); }
-log({ spawn: args, pid: process.pid, source: process.env.SECRETARY_SOURCE, pass: process.env.SECRETARY_CHAT_CONFIRM || null });
+log({ spawn: args, pid: process.pid, source: process.env.SECRETARY_SOURCE, pass: process.env.SECRETARY_CHAT_CONFIRM || null, chatSession: process.env.SECRETARY_CHAT_SESSION || null });
 const sid = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 out({ type: 'system', subtype: 'init', session_id: sid, tools: ['Bash'] });
@@ -433,6 +434,59 @@ test('chat (#68): vault files are in reach, the secretary\'s own notes and code 
   assert.equal(calendarServer({ calendar_connector: 'my_cal' }), 'my_cal');
 });
 
+test('chat (#68): the guard checks protected files by real path, any spelling (chat sessions only)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-chatfiles-'));
+  const V = path.join(home, 'V');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '' };
+  delete env.SECRETARY_CHAT_SESSION;
+  assert.equal(spawnSync(process.execPath, [SEC, 'init', '--non-interactive', '--vault', V], { env }).status, 0);
+  const GUARD = path.join(here, '..', 'hooks', 'guard.mjs');
+  const hook = (tool_name, tool_input, { chat = true } = {}) => {
+    const r = spawnSync(process.execPath, [GUARD], { env: chat ? { ...env, SECRETARY_CHAT_SESSION: '1' } : env, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: V }), encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+  };
+  const deny = (...a) => hook(...a)?.permissionDecision === 'deny';
+  // Mixed-case spellings of Settings.md, Log.md and the shut folders: refused by real path.
+  for (const f of ['Secretary/SETTINGS.md', 'secretary/Settings.MD', 'SECRETARY/log.md', '.Obsidian/plugins/x/main.js', '.GIT/hooks/pre-commit', '.Claude/settings.json', '.MCP.json', 'Notes/Claude.md', 'claude.MD']) {
+    assert.ok(deny('Write', { file_path: path.join(V, f), content: 'x' }), `Write ${f}`);
+    assert.ok(deny('Edit', { file_path: path.join(V, f), old_string: 'a', new_string: 'b' }), `Edit ${f}`);
+  }
+  assert.ok(deny('Read', { file_path: path.join(V, 'secretary', 'SETTINGS.md') }), 'Read Settings.md in any case');
+  assert.ok(deny('Read', { file_path: path.join(home, '.Claude-Secretary.json') }), 'key file in any case');
+  assert.ok(deny('Write', { file_path: 'Secretary/../Secretary/Settings.md', content: 'x' }), 'relative to the vault');
+  // A symlink inside the vault that points at Settings.md.
+  fs.mkdirSync(path.join(V, 'Notes'), { recursive: true });
+  fs.symlinkSync(path.join(V, 'Secretary', 'Settings.md'), path.join(V, 'Notes', 'innocent.md'));
+  assert.ok(deny('Write', { file_path: path.join(V, 'Notes', 'innocent.md'), content: 'x' }), 'a symlink to Settings.md');
+  assert.ok(deny('Read', { file_path: path.join(V, 'Notes', 'innocent.md') }));
+  // Grep over a folder holding Settings.md is refused; a narrower one is fine.
+  assert.ok(deny('Grep', { pattern: 'calendar', path: path.join(V, 'SECRETARY') }));
+  assert.ok(deny('Grep', { pattern: 'calendar' }), 'no path means the vault (the cwd)');
+  fs.mkdirSync(path.join(V, 'Projects'), { recursive: true });
+  assert.equal(hook('Grep', { pattern: 'x', path: path.join(V, 'Projects') }), null);
+  // Ordinary notes are fine; Glob only lists names.
+  assert.equal(hook('Write', { file_path: path.join(V, 'Notes', 'Groceries.md'), content: 'x' }), null);
+  assert.equal(hook('Read', { file_path: path.join(V, 'Secretary', 'Log.md') }), null, 'Log.md may be read');
+  assert.equal(hook('Glob', { pattern: '**/*.md' }), null);
+  // The shell runs only sec, with no redirects.
+  assert.equal(hook('Bash', { command: 'sec find --type person' }), null);
+  assert.equal(hook('Bash', { command: 'sec email list >/dev/null 2>&1' }), null);
+  for (const c of ['cat Secretary/SETTINGS.md', 'f=Secretary/SETTINGS.md; cat "$f"', 'sec config | head', 'sec config > Notes/out.md', 'sec find < Secretary/SETTINGS.md', 'sh -c "cat x"', 'echo "$(cat Secretary/Settings.md)"']) {
+    assert.ok(deny('Bash', { command: c }), c);
+  }
+  assert.match(hook('Bash', { command: 'ls' }).permissionDecisionReason, /only `sec`/);
+  assert.match(fs.readFileSync(path.join(V, 'Secretary', 'Log.md'), 'utf8'), /chat_files \| Write \| blocked by guard/);
+  // Outside a chat session the guard leaves files and the shell alone.
+  assert.equal(hook('Write', { file_path: path.join(V, 'Secretary', 'SETTINGS.md'), content: 'x' }, { chat: false }), null);
+  assert.equal(hook('Bash', { command: 'cat Secretary/Settings.md' }, { chat: false }), null);
+  // Unreadable config in a chat session: file tools and the shell are refused.
+  fs.writeFileSync(path.join(home, '.claude-secretary.json'), '{broken');
+  assert.ok(deny('Read', { file_path: path.join(V, 'Notes', 'Groceries.md') }));
+  assert.equal(shellRefusal('sec ics list && sec followups'), null);
+  assert.ok(shellRefusal('node -e "1"'));
+});
+
 test('chat (#68): connector calendar tools follow permission_manage_calendar', () => {
   const base = { ...defaultSettings(), calendar_backend: 'connector' };
   const W = ['create_event', 'update_event', 'delete_event'].map((t) => `mcp__claude_ai_Google_Calendar__${t}`);
@@ -523,6 +577,12 @@ test('chat (#68): a pass is never spent on another tool', async (t) => {
   assert.equal(yes.lines.find((l) => l.type === 'action').ok, false);
   const g = fakeLog().find((l) => l.guard);
   assert.match(g.guard, /"permissionDecision":"ask"/, 'the guard asks (and a headless session can\'t answer)');
+});
+
+test('chat (#68): the chat claude process runs with the guard chat-session marker', async (t) => {
+  const { say, fakeLog } = await setup(t);
+  await say('hi');
+  assert.equal(fakeLog().find((l) => l.spawn).chatSession, '1');
 });
 
 test('chat (#68): no vault folder, no chat (never falls back to the home folder)', async (t) => {

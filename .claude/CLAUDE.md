@@ -31,7 +31,7 @@ the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 .claude-plugin/plugin.json       plugin manifest (name MUST stay "secretary", see Invariants)
 .claude-plugin/marketplace.json  marketplace "cwnaze", one plugin, source "./" (repo root)
 bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs; on Claude's PATH while the plugin is enabled
-hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
+hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*", "Read|Edit|Write|MultiEdit|NotebookEdit|Grep" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
 cli/claude-secretary.mjs         npm bin: init | install | config | check | uninstall (shells out to `claude plugin ...`)
 skills/<name>/SKILL.md           10 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses, study
@@ -65,6 +65,7 @@ skills/secretary/scripts/lib/
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
+  chat-files.mjs  dashboard chat only (SECRETARY_CHAT_SESSION): the guard's real-path, case-folded checks on file tools and the shell (protected files, sec-only shell)
   server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings and POST /api/timelog (localhost Origin + JSON + size cap), serves ui/ + /api/*
   dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
   study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
@@ -237,7 +238,9 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      read view `GET /api/chat`): runs the user's own `claude -p` (stream-json in/out, one process
      per tab, resumed by session id) with `Bash(sec *)` + connector read/draft tools + vault file tools
      (`vaultRules()`: scoped to the vault, Settings.md/Log.md/.obsidian/.git/.claude/.mcp.json/CLAUDE.md
-     write-denied, Settings.md and key files read-denied; the cwd is the vault and never falls back)
+     write-denied, Settings.md and key files read-denied; the cwd is the vault and never falls back;
+     the rules match by spelling, so the guard also checks those files by real, case-folded path in
+     chat sessions and lets the shell run only `sec`: `lib/chat-files.mjs`)
      allowed and `DENIED_SEC` denied, and streams NDJSON back. Calendar and study changes come
      back as a `<proposal>` that `checkProposal()` validates strictly; the server applies
      `permission_manage_calendar` (off refuses, ask holds it until the page sends

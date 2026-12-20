@@ -140,11 +140,11 @@ export function substitutionEnd(text, start) {
 }
 
 // Splits a command line into simple commands (arrays of words). Quotes are honoured;
-// heredoc bodies are dropped. Best effort, never throws on odd input.
+// heredoc bodies are dropped. `.nested` holds command substitutions, `.redirects` the redirect targets. Best effort, never throws on odd input.
 export function shellCommands(src) {
   const text = String(src ?? '');
-  const cmds = []; cmds.nested = []; let words = []; let w = null; const heredocs = []; let dropNext = false;
-  const endWord = () => { if (w !== null) { if (dropNext) dropNext = false; else words.push(w); w = null; } };
+  const cmds = []; cmds.nested = []; cmds.redirects = []; let words = []; let w = null; const heredocs = []; let dropNext = false;
+  const endWord = () => { if (w !== null) { if (dropNext) { dropNext = false; cmds.redirects.push(w); } else words.push(w); w = null; } };
   const endCmd = () => { endWord(); dropNext = false; if (words.length) cmds.push(words); words = []; };
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -261,7 +261,7 @@ function skipOptions(words, i, spec) {
 
 // What a simple command runs: { args } for sec (args after the program), { nested } for a
 // command string to classify again (sh -c, eval, env -S), or null.
-function secInvocation(words) {
+export function secCommandOf(words) {
   let i = 0; let appends = false;
   for (let guard = 0; guard < 20 && i < words.length; guard++) {
     // Reserved words and grouping in front of a command: `if sec …`, `then sec …`, `do …`,
@@ -342,7 +342,7 @@ export function classifyBash(command, depth = 0) {
   const cmds = shellCommands(command);
   for (const inner of cmds.nested) found.push(...classifyBash(inner, depth + 1));
   for (const words of cmds) {
-    const r = secInvocation(words);
+    const r = secCommandOf(words);
     if (!r) continue;
     if (r.nested !== undefined) { found.push(...classifyBash(r.nested, depth + 1)); continue; }
     const c = classifySecArgs(r.args, { appended: r.appends });
