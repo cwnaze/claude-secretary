@@ -104,6 +104,17 @@ const TIME: Field[] = [
   },
 ];
 
+// Minute-by-minute day plan (#70): off by default; the rest only matters when it's on.
+const DAY_PLAN: Field[] = [
+  { key: 'day_planning', label: 'Plan my whole day', hint: 'Lays out wake to bed to the minute on Today and in the morning brief, with your routines around the calendar. New blocks never land on them.', kind: 'choice', options: [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }] },
+  { key: 'day_wake', label: 'Wake up', hint: 'On working days.', kind: 'time' },
+  { key: 'day_bed', label: 'Bedtime', hint: 'On working days.', kind: 'time' },
+  { key: 'day_wake_weekend', label: 'Wake up, other days', kind: 'time' },
+  { key: 'day_bed_weekend', label: 'Bedtime, other days', kind: 'time' },
+  { key: 'day_routines', label: 'Routines', hint: 'Separate with commas, each like "Lunch 30-45 11:30-13:30", "Shower 15 after wake" or "Wind down 30 before bed".', kind: 'list' },
+  { key: 'day_travel_min', label: 'Travel time', hint: 'Kept free before and after events that have a place.', kind: 'number', unit: 'min' },
+];
+
 const CONNECTOR: Option[] = [{ value: 'connector', label: 'Connected' }, { value: 'none', label: 'None' }];
 const EMAIL_BACKEND: Field = {
   key: 'email_backend', label: 'Email', kind: 'choice', options: [
@@ -167,7 +178,7 @@ const NEWS_MORE: Field[] = [
   { key: 'news_stories_per_topic', label: 'Stories per topic', kind: 'number', unit: 'stories' },
 ];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, NEWS, ...NEWS_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, ...DAY_PLAN, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, NEWS, ...NEWS_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 // Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
 const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
@@ -408,6 +419,8 @@ export function SettingsForm() {
             {rows([VOICE])}
             {String(draft.voice) === 'on' && rows(VOICE_MORE)}
           </Section>
+
+          <Section id="dayplan" title="Day planning" aside="Optional: your routines around the calendar">{rows(DAY_PLAN)}</Section>
 
           <Section id="time" title="Time tracking" aside="Used to size new blocks">
             {rows(TIME)}

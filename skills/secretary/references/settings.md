@@ -173,6 +173,11 @@ works when asked in Claude Code. `briefing_allowed_tools` entries may not contai
 ## Time tracking
 | Key | Default | Meaning |
 |---|---|---|
+| `day_planning` | off | `on` lays out the whole day from wake to bed to the minute (`sec day plan`, the morning brief, Today): calendar events, travel, routines and free time, and makes `sec ics free` and study planning leave routines and sleep alone. `off` changes nothing anywhere |
+| `day_wake` / `day_bed` | 07:00 / 23:00 | Wake-up and bedtime on working days (`work_days`) |
+| `day_wake_weekend` / `day_bed_weekend` | 08:30 / 23:30 | The same on the other days |
+| `day_routines` | Get going 20 after wake, Shower 15 after wake, Breakfast 20 06:30-10:00, Lunch 30-45 11:30-13:30, Dinner 45 17:30-19:30, Wind down 30 before bed | One routine per item: `<name> <minutes>[-<max minutes>] [after wake \| before bed \| HH:MM-HH:MM]`. After wake ones run back to back from wake-up in order, before bed ones end at bedtime, windowed ones take the earliest free time in the window, the rest anywhere between wake and bed. Lengths grow from the time log up to the max. A routine that can't fit is reported as a conflict, never squeezed |
+| `day_travel_min` | 15 | 0–240. Kept free before and after events that have a location |
 | `time_tracking` | true | Log start/finish times of calendar blocks (dashboard Start/Finish buttons, `sec time start` / `finish`) to a Time log note per day. `false` hides the buttons, refuses new records and leaves estimates at the planned length |
 | `time_group_by` | summary | Which blocks count as the same kind of task for estimates. `summary`: the title without numbers, dates and punctuation ("Homework 4" = "Homework 5"). `prefix`: the part before the first `:`, ` - `, `\|` or `(` ("Lecture 12: Entropy" → "lecture"). `code`: the first course-style code (`PHY2048`, `EEL 3701`). `tag`: the first `#tag` or leading `[tag]`. Titles a mode can't read fall back to `summary` |
 | `time_min_samples` | 3 | 1–20. Finished blocks of a kind needed before `sec time estimate` / `ics free --for` change a length; with fewer, the plan (or `default_meeting_min`) is used |

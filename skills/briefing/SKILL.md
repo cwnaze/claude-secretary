@@ -87,6 +87,18 @@ below; the older `duet` means the same).
      `unavailable_line` under Heads-up and carry on. End the section with the
      two `attribution` lines, shortened to "News: GDELT Project. Bias ratings:
      AllSides Media Bias Ratings™ (CC BY-NC 4.0)."
+   - **Day plan** (only when `briefing-data` has `day_plan`, i.e. `day_planning: on`):
+     today minute by minute from wake to bed (`items`: calendar events, travel,
+     routines, free time). Use it for the Schedule section below instead of the
+     event list, and put each of its `conflicts` (a meeting over lunch, no time
+     to travel) under Heads-up with a suggested fix. Without `day_plan`, don't
+     mention routines at all.
+     If `day_plan.incomplete` is true (the calendar is a connector), the plan has
+     none of the user's meetings. After reading today's events from the
+     connector, write them as JSON (`[{"start":"YYYY-MM-DDTHH:MM","end":"…","summary":"…","location":"…"}]`)
+     to a temporary file and run `sec day plan --busy-json <file>`; use that plan
+     instead. If you can't, keep the connector's event list for Schedule and
+     don't use the plan.
 2. **Analyse** — don't just list:
    - Conflicts and double-bookings; back-to-backs with no buffer; events past
      `hard_stop`; meetings that need prep (see the meetings skill).

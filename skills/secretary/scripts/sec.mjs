@@ -28,6 +28,7 @@ import { installSchedule, removeSchedule, installedJobs, scheduledJobs, schedule
 import { studyOn } from './lib/config.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
 import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
+import { planDay, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
@@ -80,6 +81,9 @@ Savings goals (a goals: list in the budget note)
                                  tagged left/center/right by AllSides ratings; cached 60 min, last good result if
                                  GDELT is slow or down. --topic: one preset key or your own phrase
   news topics                     The preset topics and the ones you picked
+Day planning (day_planning: on, off by default; day_wake / day_bed / day_routines / day_travel_min)
+  day plan [date] [--busy-json F] The whole day from wake to bed, to the minute: events, travel, routines, free
+                                 time, and conflicts it can't solve (a meeting over lunch). Reads only
 Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
                                  Log a start; --event fills the task and planned length from today's calendar
@@ -633,6 +637,7 @@ async function main() {
         email_inboxes: inboxes(s).map((i) => describeInbox(cfg, i)),
         email_note: emailNote(s),
         recap: flags.recap ? dayRecap(cfg, date) : undefined,
+        day_plan: dayPlanningOn(s) ? await planDay(cfg, date, { events: cal.events }) : undefined,
         study: studyOn(s) ? briefingBlock(await studyData(cfg)) : undefined,
         news: newsOn(s) ? { topics: newsTopics(s).map((t) => t.label), run: 'sec news' } : undefined,
         bank_sync: (() => { const p = plaidSummary(); return p ? { linked: p.linked, last_sync: p.last_sync, sync_on_briefing: s.plaid_sync_on_briefing !== false } : undefined; })(),
@@ -689,6 +694,14 @@ async function main() {
     case 'plaid': return plaidCommand(cfg, sub, rest, flags);
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
+    case 'day': {
+      if (sub !== 'plan') throw new Error('Usage: day plan [date] [--busy-json FILE]');
+      const d = rest[0] ? formatLocal(parseWhen(rest[0], tz), tz).slice(0, 10) : todayIn(tz);
+      const extra = flags['busy-json'] ? extraEvents(JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8')), tz) : null;
+      const p = await planDay(cfg, d, { extra });
+      out(p);
+      return;
+    }
 
     default: throw new Error(`Unknown command "${cmd}". Run \`sec help\`.`);
   }
@@ -1029,10 +1042,15 @@ async function icsCommand(cfg, sub, rest, flags) {
       const from = parseWhen(flags.from || 'now', tz); const to = parseWhen(flags.to || '+7d', tz);
       const r = await collectEvents(s, from, to, flags.refresh ? { feedTtlMs: 0 } : {});
       let busy = r.events.filter((e) => !(e.transparent || e.status === 'CANCELLED') && (!e.allDay || s.all_day_is_busy));
+      let extra = [];
       if (flags['busy-json']) {
-        const extra = JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8'));
+        extra = JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8'));
         busy = busy.concat(extra.map((b) => ({ start: parseWhen(b.start, tz), end: parseWhen(b.end, tz) })));
       }
+      // With day planning on, routines (meals, wake-up, wind down), travel and sleep are taken too (#70),
+      // planned around whole days and the --busy-json events.
+      const routines = await routineBusy(cfg, from, to, { extra: dayPlanningOn(s) && extra.length ? extraEvents(extra, tz) : [] });
+      busy = busy.concat(routines);
       // --for "<task>": size the slot from how long that kind of task really takes (sec time estimate).
       const estimate = flags.for && flags.for !== true ? timeEstimate(cfg, String(flags.for), { duration: flags.duration ? Number(flags.duration) : null }) : undefined;
       const durationMin = estimate ? estimate.suggested_min : Number(flags.duration || s.default_meeting_min);
@@ -1043,7 +1061,7 @@ async function icsCommand(cfg, sub, rest, flags) {
         durationMin,
         bufferMin: Number(flags.buffer ?? s.meeting_buffer_min), limit: Number(flags.limit || 20),
       });
-      out({ timezone: tz, duration_min: durationMin, estimate, slots: slots.map((x) => ({ start: formatLocal(x.start, tz), end: formatLocal(x.end, tz) })), warnings: r.warnings });
+      out({ timezone: tz, duration_min: durationMin, estimate, ...(dayPlanningOn(s) ? { routines_counted: routines.filter((x) => x.kind === 'routine').length } : {}), slots: slots.map((x) => ({ start: formatLocal(x.start, tz), end: formatLocal(x.end, tz) })), warnings: r.warnings });
       return;
     }
     case 'show': {

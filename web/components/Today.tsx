@@ -97,6 +97,38 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
   );
 }
 
+/* ---------- Day plan (#70) ---------- */
+
+const PLAN_TAG: Record<string, string> = { routine: 'routine', travel: 'travel', free: 'free', event: 'calendar' };
+
+// Wake to bed to the minute, with day_planning on: routines in a quieter style than calendar
+// events, free time as slack, conflicts the planner couldn't solve on top.
+export function DayPlanPanel({ data, nowMin }: { data: HomeData; nowMin: number }) {
+  const plan = data.day_plan;
+  if (!plan?.enabled) return null;
+  const items = plan.items.filter((x) => x.kind !== 'sleep');
+  const mins = (t: string) => minutesOf(t);
+  return (
+    <section className="panel" aria-labelledby="plan-h">
+      <h2 id="plan-h" className="plabel"><span>the day, to the minute</span><b>{plan.wake?.slice(11)}–{plan.bed?.slice(11)}{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
+      {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
+      {plan.incomplete && <p className={s.notice}>Your calendar comes from a connector, so its meetings aren&apos;t in this plan. Time shown as free may not be.</p>}
+      {plan.conflicts.map((c) => <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}</p>)}
+      <ul className={`rows ${s.gapTop}`} data-rows>
+        {items.map((x) => {
+          const now = data.date === data.now.slice(0, 10) && mins(x.start) <= nowMin && nowMin < (x.end.slice(0, 10) > x.start.slice(0, 10) ? 1440 : mins(x.end));
+          return (
+            <li key={`${x.kind}-${x.start}-${x.title}`} className={s.planRow} data-kind={x.kind} data-now={now || undefined}>
+              <span><b>{x.kind === 'free' ? 'Free' : x.title}</b><span className="sub">{x.start.slice(11)}–{x.end.slice(11)} · {duration(x.minutes)}{x.location ? ` · ${x.location}` : ''}</span></span>
+              <span className="tag" data-tone={x.kind === 'event' ? 'accent' : 'muted'}>{now ? 'now' : PLAN_TAG[x.kind] ?? x.kind}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 /* ---------- Finished early (#73) ---------- */
 
 export interface Early { done: Placed; next: Placed; at: number }

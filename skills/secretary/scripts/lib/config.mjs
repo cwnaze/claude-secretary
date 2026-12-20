@@ -73,6 +73,15 @@ export function defaultSettings() {
     briefing_allowed_tools: ['Bash(sec *)'],
     // Scheduled inbox triage (#66): every N hours in work hours on work_days (0: only with the briefs).
     triage_every_hours: 3,
+    // Minute-by-minute day plan (#70), off by default: routines (wake, meals, wind down) around
+    // calendar events. A routine is "<name> <min>[-<max>] [after wake|before bed|HH:MM-HH:MM]".
+    day_planning: 'off',
+    day_wake: '07:00',
+    day_bed: '23:00',
+    day_wake_weekend: '08:30',
+    day_bed_weekend: '23:30',
+    day_routines: ['Get going 20 after wake', 'Shower 15 after wake', 'Breakfast 20 06:30-10:00', 'Lunch 30-45 11:30-13:30', 'Dinner 45 17:30-19:30', 'Wind down 30 before bed'],
+    day_travel_min: 15,
     time_tracking: true,
     time_group_by: 'summary',
     time_min_samples: 3,
@@ -334,6 +343,16 @@ bank is linked, and the study scan. Scheduled runs never ask questions and never
 message anyone: anything outbound is left as a draft. \`briefing_allowed_tools\` lists the tools
 they may use; left at its default, your email and calendar connectors' read and draft tools are
 used. Every job also works when you ask in Claude Code.
+
+## Day planning (optional, off by default)
+With **day_planning: on**, \`sec day plan\`, the briefing and the dashboard lay out the whole day
+from waking up to bed, minute by minute: your calendar, travel around events with a place, your
+routines, and free time. New blocks are never booked over a routine.
+- **day_wake / day_bed** — on working days; **day_wake_weekend / day_bed_weekend** on the others.
+- **day_routines** — one per line, like "Lunch 30-45 11:30-13:30", "Shower 15 after wake" or
+  "Wind down 30 before bed" (minutes, an optional longest length, and when). Lengths grow from
+  the time log when a routine keeps running long.
+- **day_travel_min** — kept free before and after events that have a location.
 
 ## Time tracking
 With **time_tracking: true**, the dashboard shows Start and Finish on the block you're in, and

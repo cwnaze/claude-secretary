@@ -15,6 +15,7 @@ interface Features {
   study: { status: string; school: string; term_name: string };
   engram: { status: string; url?: string };
   time: { status: string; finished: number };
+  day_plan?: { status: string; routines: number };
   schedule: Schedule;
 }
 
@@ -52,6 +53,11 @@ function rows(f: Features): { name: string; state: string; tone: Tone; what: str
       name: 'engram', href: '/study#engram', go: 'Study',
       state: f.engram.status === 'detected' ? 'detected' : f.engram.status === 'off' ? 'off' : 'not detected', tone: f.engram.status === 'detected' ? 'ok' : 'muted',
       what: f.engram.status === 'detected' ? 'Reviews, practice scores and session links on the Study tab' : 'An optional study app; found through ~/.engram.json or engram_home',
+    },
+    {
+      name: 'Day planning', href: '#dayplan', go: 'Day planning',
+      state: f.day_plan?.status ?? 'off', tone: f.day_plan?.status === 'on' ? 'ok' : 'muted',
+      what: f.day_plan?.status === 'on' ? `${plural(f.day_plan.routines, 'routine')} around your calendar · on Today and in the morning brief` : 'Optional: wake to bed to the minute, with meals and routines, so blocks never land on them',
     },
     {
       name: 'Time tracking', href: '/time', go: 'How long things take',
