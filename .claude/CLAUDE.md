@@ -235,17 +235,12 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      The page sends `confirmed: true` only from its explicit confirm step, never on its own.
   4. Chat and voice (`POST /api/chat/message`, `POST /api/chat/reset`, `lib/chat.mjs`, 8 KB cap;
      read view `GET /api/chat`): runs the user's own `claude -p` (stream-json in/out, one process
-     per tab, resumed by session id) with `Bash(sec *)` + connector read/draft tools + vault file tools
-     (`vaultRules()`: scoped to the vault, Settings.md/Log.md/.obsidian/.git/.claude/.mcp.json/CLAUDE.md
-     write-denied, Settings.md and key files read-denied; the cwd is the vault and never falls back)
-     allowed and `DENIED_SEC` denied, and streams NDJSON back. Calendar and study changes come
+     per tab, resumed by session id) with only `Bash(sec *)` + connector read/draft tools allowed and
+     the gated `sec` commands denied (`DENIED_SEC`), and streams NDJSON back. Calendar changes come
      back as a `<proposal>` that `checkProposal()` validates strictly; the server applies
      `permission_manage_calendar` (off refuses, ask holds it until the page sends
      `confirm: {id, answer: "yes"}` from its Confirm button or a spoken yes, auto runs it) and runs
-     `sec ics|study … --confirmed --publish` itself, never `--force`. With a connector calendar,
-     auto allows the connector's write tools; ask gives one resumed turn that one tool plus a
-     one-time pass (`lib/chat-confirm.mjs`, `SECRETARY_CHAT_CONFIRM`) the guard spends on the
-     matching call. Caps: reply time, messages, session
+     `sec ics … --confirmed --publish` itself, never `--force`. Caps: reply time, messages, session
      age, sessions at once; the child dies on disconnect, timeout and reset. Tests in
      `test/chat.test.mjs` (fake stream-json `claude`).
   Never add an endpoint that sends email, sends invites or messages anyone, or edits the calendar
