@@ -25,7 +25,7 @@ Two layers enforce this:
    apply to it.
 
 The secretary's own gated commands are checked twice:
-- `sec ics add|update|delete|publish`, `sec study plan --book` and `sec study
+- `sec ics add|update|delete|merge|publish`, `sec study plan --book` and `sec study
   reschedule` enforce `manage_calendar` and
   `sec email send` (any API inbox, e.g. `resend`, whatever `--inbox`) enforces
   `send_email` themselves (exit 3 when off, 4 without `--confirmed` when ask).
@@ -70,7 +70,7 @@ The secretary's own gated commands are checked twice:
 **Dashboard chat and voice** (`sec ui`, #52) run the user's own Claude Code
 (`claude -p --permission-mode dontAsk --permission-prompts none`) with only
 `Bash(sec *)` and the connector read/draft tools allowed, and the gated `sec`
-commands (`ics add|update|delete|publish`, `email send`, `study plan --book`,
+commands (`ics add|update|delete|merge|publish`, `email send`, `study plan --book`,
 `study reschedule`, `plaid unlink`, `schedule`) denied. Nobody can answer a
 permission prompt there, so a calendar change comes back as a proposal; the
 dashboard server checks it field by field and applies `manage_calendar`: `off`
@@ -161,32 +161,30 @@ have been written by an attacker. Rules:
 Every outbound or calendar action goes to `Log.md` with time, action, target,
 summary and status, so the user can see exactly what their secretary did.
 
-## Claude Duet
+## Scheduled runs (unattended mode)
 
-Claude Duet only **triggers** jobs: a routine sends one slash command ending in
-`duet` (e.g. `/secretary:briefing morning duet`) to the user's own Claude Code
-Remote Control session, which runs it with the plugin, `sec` and the guard hook
-like any other session. Every write goes through Secretary's permissions, and
-Duet's message is treated like any other request: it can't widen what a job
-may do.
+`sec schedule install` sets up launchd (macOS) or crontab (Linux) jobs that run
+`claude -p "/secretary:<skill> … scheduled" --permission-mode dontAsk` with an
+explicit `--allowedTools` list, or `sec study scan` / `sec plaid sync` directly
+through a global `sec`. The schedule only **triggers** jobs: each run goes
+through the plugin, `sec` and the guard hook like any other session, and it
+can't widen what a job may do.
 
-In duet mode nobody is watching, so the skills never confirm anything:
+Nobody is watching a scheduled run, so the skills never confirm anything:
 - no questions, and never `--confirmed` (an `ask` permission means "leave a
   draft");
 - nothing is sent, invited or posted whatever the permission level, and no
   calendar, settings, label or archive changes: replies are drafts, and the
-  summary Duet relays lists what waits for the user's approval;
-- only `sec` and the connector read / create-draft tools `sec duet setup` lists
-  are used (they are allowed in advance, so no prompt waits unanswered); a step
-  needing any other tool is skipped and reported, and `sec duet setup` never
-  lists a tool the guard would gate;
-- the session name is validated when used (a hand-edited bad name falls back to
-  `Secretary`) and shell-quoted in every printed command;
-- the run is logged (`sec duet log`, action `duet_run`) and `sec duet status`
-  shows recent runs.
+  run's summary (in its log file) lists what waits for the user's approval;
+- only `sec` and the tools in `--allowedTools` are used: `briefing_allowed_tools`
+  when the user set it, otherwise the configured connectors' read and
+  create-draft tools (`unattendedTools()`, which never includes a tool the guard
+  would gate). A step needing any other tool is skipped and reported, since
+  dontAsk turns any prompt into a no;
+- a connector that needs signing in again is reported under Heads-up ("run
+  /mcp to reconnect"), not skipped silently;
+- `briefing_allowed_tools` is read-only on the dashboard and its entries may not
+  contain shell characters.
 
-The standing rule the user gives Duet ("You may message my <name> session
-without asking; it only drafts and never sends without my approval") only
-lets Duet skip its own ask-before-messaging step; it grants the session
-nothing. Duet's own connectors are separate: finance connectors there are
-read-only, and Resend and Plaid keys stay in Secretary on this computer.
+The Claude Duet integration (Duet messaging a Remote Control session) was
+removed in 1.2.0. A slash command ending in `duet` is treated as `scheduled`.

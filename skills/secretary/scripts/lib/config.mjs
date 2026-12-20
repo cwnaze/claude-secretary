@@ -67,10 +67,8 @@ export function defaultSettings() {
     briefing_evening: '18:00',
     briefing_days: ['mon', 'tue', 'wed', 'thu', 'fri'],
     briefing_allowed_tools: ['Bash(sec *)'],
-    // Claude Duet as the always-on scheduler (#48): `sec duet setup` prints the routines.
-    duet: 'off',
-    duet_session_name: 'Secretary',
-    duet_triage_every_hours: 3,
+    // Scheduled inbox triage (#66): every N hours in work hours on work_days (0: only with the briefs).
+    triage_every_hours: 3,
     time_tracking: true,
     time_group_by: 'summary',
     time_min_samples: 3,
@@ -302,21 +300,13 @@ ones the bank drops \`status: removed\`. Your Plaid keys and bank tokens stay on
 ## Automatic briefings
 \`briefing_morning\` (what to do today) and \`briefing_evening\` (recap and what's left)
 are HH:MM times on \`briefing_days\`; leave one blank to skip it. They take effect when
-you run \`sec schedule install\` (again after changing them). \`briefing_allowed_tools\`
-lists the tools an unattended brief may use; add your email/calendar connector's
-read tools here to include them. Prefer Claude Duet (below) for always-on briefs;
-\`sec schedule\` is the legacy local scheduler.
-
-## Claude Duet (always-on)
-With **duet: on**, Claude Duet runs your briefs, inbox triage, bank sync and study scan on a
-schedule by messaging a Claude Code session on this computer (Remote Control) named
-\`duet_session_name\`. Run \`sec duet setup\` for the exact steps, the standing rule and the
-routines to paste into Duet, made from these settings. Runs started by Duet never ask
-questions and never send, invite or message anyone: anything outbound is left as a draft.
-- **duet_triage_every_hours** — triage the inbox every N hours during work hours (0: only
-  with the morning and evening briefs).
-Without Duet, nothing runs on its own (unless you use the legacy \`sec schedule install\`);
-every job still works when you ask in Claude Code.
+you run \`sec schedule install\` (again after changing them), which sets up this computer's
+scheduler (launchd on macOS, crontab on Linux). The same install adds inbox triage every
+**triage_every_hours** in work hours (0: only with the briefs), a bank sync every 4 hours while a
+bank is linked, and the study scan. Scheduled runs never ask questions and never send, invite or
+message anyone: anything outbound is left as a draft. \`briefing_allowed_tools\` lists the tools
+they may use; left at its default, your email and calendar connectors' read and draft tools are
+used. Every job also works when you ask in Claude Code.
 
 ## Time tracking
 With **time_tracking: true**, the dashboard shows Start and Finish on the block you're in, and
