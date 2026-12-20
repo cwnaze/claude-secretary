@@ -107,7 +107,7 @@ const TIME: Field[] = [
 
 // Minute-by-minute day plan (#70): off by default; the rest only matters when it's on.
 const DAY_PLAN: Field[] = [
-  { key: 'day_planning', label: 'Plan my whole day', hint: 'Lays out wake to bed to the minute on Today and in the morning brief, with your routines around the calendar. New blocks never land on them.', kind: 'choice', options: [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }] },
+  { key: 'day_planning', label: 'Plan my whole day', hint: 'Lays out wake to bed to the minute in the morning brief, with your routines around the calendar. New blocks never land on them.', kind: 'choice', options: [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }] },
   { key: 'day_wake', label: 'Wake up', hint: 'On working days.', kind: 'time' },
   { key: 'day_bed', label: 'Bedtime', hint: 'On working days.', kind: 'time' },
   { key: 'day_wake_weekend', label: 'Wake up, other days', kind: 'time' },

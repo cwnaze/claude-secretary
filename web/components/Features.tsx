@@ -57,7 +57,7 @@ function rows(f: Features): { name: string; state: string; tone: Tone; what: str
     {
       name: 'Day planning', href: '#dayplan', go: 'Day planning',
       state: f.day_plan?.status ?? 'off', tone: f.day_plan?.status === 'on' ? 'ok' : 'muted',
-      what: f.day_plan?.status === 'on' ? `${plural(f.day_plan.routines, 'routine')} around your calendar · on Today and in the morning brief` : 'Optional: wake to bed to the minute, with meals and routines, so blocks never land on them',
+      what: f.day_plan?.status === 'on' ? `${plural(f.day_plan.routines, 'routine')} around your calendar · in the morning brief` : 'Optional: wake to bed to the minute, with meals and routines, so blocks never land on them',
     },
     {
       name: 'Time tracking', href: '/time', go: 'How long things take',

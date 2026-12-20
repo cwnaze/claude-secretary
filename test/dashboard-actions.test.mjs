@@ -356,3 +356,28 @@ test('dashboard actions: calendar/connector-sync refuses a remote-ics calendar',
   const { post } = await setup(t, [], { connectorClaude: '/nonexistent/claude' });
   assert.equal((await post('calendar/connector-sync', {})).status, 409);
 });
+
+test('dashboard actions: Held for you closes a follow-up and clears a draft, nothing else', async (t) => {
+  const { post, run } = await setup(t);
+  const fu = run('note', 'new', '--type', 'followup', '--title', 'Call the landlord', '--field', 'status=open', '--field', 'due=2026-12-20').json;
+  const dr = run('email', 'draft', '--to', 'a@example.com', '--subject', 'Re: rent', '--text', 'Paid.').json;
+  const fuPath = run('find', '--type', 'followup').json[0].path;
+  const drPath = run('find', '--type', 'draft').json[0].path;
+  assert.ok(fu && dr && fuPath && drPath);
+  // Strict body, known statuses, the right type for each status, only listed notes.
+  assert.equal((await post('held/done', { path: fuPath, status: 'done', extra: 1 })).status, 400);
+  assert.equal((await post('held/done', { path: fuPath, status: 'deleted' })).status, 400);
+  assert.equal((await post('held/done', { path: fuPath, status: 'sent' })).status, 404, 'a follow-up is not a draft');
+  assert.equal((await post('held/done', { path: 'Secretary/Settings.md', status: 'done' })).status, 404);
+  assert.equal((await post('held/done', { path: '../../etc/passwd', status: 'done' })).status, 404);
+  const done = await post('held/done', { path: fuPath, status: 'done' });
+  assert.equal(done.status, 200, done.text);
+  const after = run('find', '--type', 'followup').json[0];
+  assert.equal(after.status, 'done');
+  assert.match(String(after.completed), /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal((await post('held/done', { path: fuPath, status: 'done' })).status, 409, 'already done');
+  const sent = await post('held/done', { path: drPath, status: 'sent' });
+  assert.equal(sent.status, 200, sent.text);
+  assert.equal(run('find', '--type', 'draft').json[0].status, 'sent');
+  assert.equal((await post('held/done', { path: drPath, status: 'discarded' })).status, 409);
+});

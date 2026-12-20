@@ -24,7 +24,7 @@ import {
   storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS, plaidSummary,
 } from './plaid.mjs';
 import { createLinkServer } from './plaid-link.mjs';
-import { logAction } from './vault.mjs';
+import { logAction, findNotes, setFields } from './vault.mjs';
 import { formatLocal } from './tz.mjs';
 import fs from 'node:fs';
 
@@ -296,6 +296,23 @@ export function scheduleView(cfg) {
 // How many banks are linked (the bank sync job runs only while one is).
 function linkedBanks() { try { return plaidSummary()?.linked || 0; } catch { return 0; } }
 
+// Held for you (Today): close a follow-up the user finished, or clear a draft they sent or don't
+// want. Only notes the panel lists: an open or waiting follow-up, or a draft still in `draft`.
+const HELD = { done: { type: 'followup', from: /^(open|waiting|)$/ }, sent: { type: 'draft', from: /^(draft|)$/ }, discarded: { type: 'draft', from: /^(draft|)$/ } };
+function heldDone(cfg, body) {
+  fields(body, ['path', 'status']);
+  const rel = text(body, 'path', { required: true, max: 500 });
+  const status = text(body, 'status', { required: true, re: /^(done|sent|discarded)$/ });
+  const want = HELD[status];
+  const note = findNotes(cfg, { type: want.type }).find((n) => n.path === rel);
+  if (!note) throw new ActionError(404, 'not_found', `No ${want.type === 'followup' ? 'follow-up' : 'draft'} at ${rel}.`);
+  if (!want.from.test(String(note.status ?? ''))) throw new ActionError(409, 'not_open', `It is already ${note.status}.`);
+  const today = formatLocal(Date.now(), cfg.settings.timezone).slice(0, 10);
+  setFields(cfg, rel, { status, ...(want.type === 'followup' ? { completed: today } : {}) });
+  logAction(cfg, { action: want.type === 'followup' ? 'followup_done' : `draft_${status}`, target: note.title || rel, summary: 'from the dashboard' });
+  return { path: rel, status };
+}
+
 function scheduleAction(cfg, body) {
   fields(body, ['action', 'confirmed']);
   const action = text(body, 'action', { required: true, re: /^(install|remove)$/ });
@@ -370,7 +387,7 @@ async function timeReflow(cfg, body, { now }) {
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'schedule', 'time/reflow', 'calendar/connector-sync',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'held/done', 'schedule', 'time/reflow', 'calendar/connector-sync',
 ];
 
 export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
@@ -390,6 +407,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
       case 'email/key': return emailKey(cfg, body);
       case 'email/test': return await emailTest(cfg, body);
       case 'voice/key': return voiceKey(cfg, body);
+      case 'held/done': return heldDone(cfg, body);
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
       // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing

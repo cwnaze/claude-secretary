@@ -258,7 +258,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      only appends one row to that day's `timelog` note. Body `action`, `uid`, `summary`, `start`;
      must name a timed block on today's calendar; the time is the server's clock.
   3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
-     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
+     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `held/done` (Today's Held panel: a listed follow-up → `status: done` + `completed`, a draft → `sent|discarded`; nothing else), `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
      `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault).
      Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
      e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same

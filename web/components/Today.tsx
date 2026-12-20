@@ -98,38 +98,6 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
   );
 }
 
-/* ---------- Day plan (#70) ---------- */
-
-const PLAN_TAG: Record<string, string> = { routine: 'routine', travel: 'travel', free: 'free', event: 'calendar' };
-
-// Wake to bed to the minute, with day_planning on: routines in a quieter style than calendar
-// events, free time as slack, conflicts the planner couldn't solve on top.
-export function DayPlanPanel({ data, nowMin }: { data: HomeData; nowMin: number }) {
-  const plan = data.day_plan;
-  if (!plan?.enabled) return null;
-  const items = plan.items.filter((x) => x.kind !== 'sleep');
-  const mins = (t: string) => minutesOf(t);
-  return (
-    <section className="panel" aria-labelledby="plan-h">
-      <h2 id="plan-h" className="plabel"><span>the day, to the minute</span><b>{plan.wake?.slice(11)}–{plan.bed?.slice(11)}{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
-      {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
-      {plan.incomplete && <p className={s.notice}>Your calendar comes from a connector, so its meetings aren&apos;t in this plan. Time shown as free may not be.</p>}
-      {plan.conflicts.map((c) => <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}</p>)}
-      <ul className={`rows ${s.gapTop}`} data-rows>
-        {items.map((x) => {
-          const now = data.date === data.now.slice(0, 10) && mins(x.start) <= nowMin && nowMin < (x.end.slice(0, 10) > x.start.slice(0, 10) ? 1440 : mins(x.end));
-          return (
-            <li key={`${x.kind}-${x.start}-${x.title}`} className={s.planRow} data-kind={x.kind} data-now={now || undefined}>
-              <span><b>{x.kind === 'free' ? 'Free' : x.title}</b><span className="sub">{x.start.slice(11)}–{x.end.slice(11)} · {duration(x.minutes)}{x.location ? ` · ${x.location}` : ''}</span></span>
-              <span className="tag" data-tone={x.kind === 'event' ? 'accent' : 'muted'}>{now ? 'now' : PLAN_TAG[x.kind] ?? x.kind}</span>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
-}
-
 /* ---------- Finished early (#73) ---------- */
 
 export interface Early { done: Placed; next: Placed; at: number }
@@ -245,24 +213,55 @@ function followupLine(f: Followup): string {
   return who ? `for ${who}` : 'to do';
 }
 
-export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
+// What a row can do: close a follow-up, clear a draft (POST /api/held/done), or hide a blocked
+// action (Log.md keeps it; the browser remembers it was seen).
+type HeldAct = { path: string; choices: { status: 'done' | 'sent' | 'discarded'; label: string }[] } | { dismiss: string };
+const SEEN_KEY = 'secretary.held.seen';
+const seenBlocked = (): string[] => { try { return JSON.parse(localStorage.getItem(SEEN_KEY) || '[]'); } catch { return []; } };
+
+export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: string; onChanged?: () => void }) {
   const send = SEND[data.permissions.send_email] ?? SEND.off;
-  const rows: { key: string; title: string; sub: string; tag: string; tone: string; href?: string }[] = [
+  const [seen, setSeen] = useState<string[]>(() => (typeof window === 'undefined' ? [] : seenBlocked()));
+  const [busy, setBusy] = useState<string | null>(null);
+  const [gone, setGone] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const rows: { key: string; title: string; sub: string; tag: string; tone: string; href?: string; act: HeldAct }[] = [
     ...data.blocked.map((r) => ({
       key: `b-${r.when}-${r.target}`, title: `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`,
       sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`, tag: 'blocked', tone: 'alert',
+      act: { dismiss: `b-${r.when}-${r.target}` },
     })),
     ...data.followups.due.map((f) => ({
       key: f.path, title: f.title, href: obsidian(data.vault, f.path),
       sub: `${followupLine(f)}${f.overdue_days ? ` · ${plural(f.overdue_days, 'day')} late` : ''}`,
       tag: f.overdue_days ? 'overdue' : 'due today', tone: f.overdue_days ? 'alert' : 'due',
+      act: { path: f.path, choices: [{ status: 'done' as const, label: 'Done' }] },
     })),
     ...data.drafts.map((d) => ({
       key: d.path, title: d.subject || d.title, href: obsidian(data.vault, d.path),
       sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
       tag: send.tag, tone: send.tone,
+      act: { path: d.path, choices: [{ status: 'sent' as const, label: 'Sent' }, { status: 'discarded' as const, label: 'Discard' }] },
     })),
-  ];
+  ].filter((r) => !gone.includes(r.key) && !('dismiss' in r.act && seen.includes(r.act.dismiss)));
+  const close = async (key: string, path: string, status: string) => {
+    setBusy(key); setError(null);
+    try {
+      const res = await fetch('/api/held/done', { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', body: JSON.stringify({ path, status }) });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.message || 'Nothing was changed.');
+      burst(pressed(), 'ok');
+      setGone((g) => [...g, key]);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Nothing was changed.');
+    } finally { setBusy(null); }
+  };
+  const dismiss = (key: string) => {
+    const next = [...seen, key].slice(-200);
+    setSeen(next);
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(next)); } catch { /* storage blocked: hidden until reload */ }
+  };
   const waiting = data.followups.waiting_on_others;
   const shown = rows.slice(0, waiting > 0 ? 4 : 5);
   return (
@@ -278,7 +277,16 @@ export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
                 {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
                 <span className="sub">{r.sub}</span>
               </span>
-              <span className="tag" data-tone={r.tone}>{r.tag}</span>
+              <span className={s.heldActs}>
+                <span className="tag" data-tone={r.tone}>{r.tag}</span>
+                {'dismiss' in r.act
+                  ? <button type="button" className="btn" data-small onClick={() => dismiss((r.act as { dismiss: string }).dismiss)}>Dismiss</button>
+                  : r.act.choices.map((c) => (
+                    <button key={c.status} type="button" className="btn" data-small data-primary={c.status !== 'discarded' || undefined}
+                      disabled={!!busy} aria-busy={busy === r.key || undefined}
+                      onClick={() => close(r.key, (r.act as { path: string }).path, c.status)}>{c.label}</button>
+                  ))}
+              </span>
             </li>
           ))}
           {waiting > 0 && (
@@ -289,6 +297,7 @@ export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
           )}
         </ul>
       )}
+      {error && <p className={s.notice} role="alert">{error}</p>}
       <p className={s.more}>{rows.length > shown.length && `${rows.length - shown.length} more · `}<Link href="/inbox">Open the inbox</Link></p>
     </section>
   );
