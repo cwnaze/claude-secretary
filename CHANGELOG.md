@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Resend inboxes: triage and briefings stop flagging threads the user already answered (#75). New `sec email sent [--inbox N] [--since -3d]` reads sent mail from Resend (`GET /emails`, paged, filtered to the inbox's own sender; needs a full-access key), and `sec email threads` gives each received thread a `state` (`replied` or `needs_reply`), `reopened` when the other person wrote again after the reply, and `reply_asks` (whether the user's reply asked something: ⏳ Waiting instead of done). A reply matches by In-Reply-To/References when the provider gives them, otherwise by recipient and subject without Re:/Fwd:, and must be newer than the latest inbound message. The secretary's own sends from Log.md count, and mail from the user's own addresses that arrives in the inbox (a BCC-to-self or forwarded copy) counts as sent and is marked `from_self` in `sec email list`. `briefing-data` gains `email_threads` (threads still needing a reply, two days back) and `email_warnings`. A sending-only key is a warning, not an error. The inbox and briefing skills use the replied state.
 
 ## 1.1.1 — 2026-12-19
 - The pointer file (`~/.claude-secretary.json`, where API keys and feeds live) is changed under a lock file beside it, so a `sec` command and the dashboard saving at the same moment no longer drop each other's change (1.1.0 review, high). The Settings page's feed save and `sec init` now re-read it under that lock instead of writing back the copy they read earlier. A lock left by a crash is taken over.

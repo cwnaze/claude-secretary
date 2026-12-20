@@ -1,0 +1,132 @@
+// #75: read sent mail from Resend so triage and briefings stop flagging threads already replied to.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { threadStates, normSubject, asksSomething, loggedSends } from '../skills/secretary/scripts/lib/replied.mjs';
+import { createResend } from '../skills/secretary/scripts/lib/resend.mjs';
+import { listen } from '../skills/secretary/scripts/lib/server.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
+const KEY = 're_SentTest_1234567890';
+
+test('replied: subjects, quoted text and logged sends', () => {
+  assert.equal(normSubject('RE: Fwd:  Re: Budget  plan'), 'budget plan');
+  assert.equal(normSubject('AW: Budget'), 'budget');
+  assert.equal(asksSomething('Sounds good, see you then.\n\nOn Tue, Ana wrote:\n> Can you come at 3?'), false);
+  assert.equal(asksSomething('Works for me. Should I bring the slides?\n> quoted?'), true);
+  assert.equal(asksSomething(''), null);
+  const rows = [
+    { when: '2026-12-09T11:00', action: 'send_email', target: 'ana@x.co', summary: 'Re: Budget (resend, inbox work re_1)', status: 'done' },
+    { when: '2026-12-09T11:05', action: 'send_email', target: 'bo@y.co', summary: 'Hi (resend 2)', status: 'failed (500)' },
+  ];
+  assert.deepEqual(loggedSends(rows, 'UTC').map((x) => [x.subject, x.to]), [['Re: Budget', ['ana@x.co']]]);
+});
+
+test('replied: thread states from sent mail, headers, copies and newer inbound (#75)', () => {
+  const inbound = [
+    { id: 'a1', inbox: 'work', from: 'Ana <ana@x.co>', to: ['me@work.co'], subject: 'Budget', created_at: '2026-12-09T10:00:00Z', message_id: '<m-a1@x.co>' },
+    { id: 'b1', inbox: 'work', from: 'bo@y.co', to: ['me@work.co'], subject: 'Trip', created_at: '2026-12-09T09:00:00Z' },
+    { id: 'b2', inbox: 'work', from: 'bo@y.co', to: ['me@work.co'], subject: 'Re: Trip', created_at: '2026-12-09T15:00:00Z' },
+    { id: 'c1', inbox: 'work', from: 'cy@z.co', to: ['me@work.co'], subject: 'Lunch', created_at: '2026-12-09T08:00:00Z' },
+    { id: 'self', inbox: 'work', from: 'Me <me@work.co>', to: ['cy@z.co'], subject: 'Re: Lunch', created_at: '2026-12-09T08:30:00Z' }, // BCC-to-self copy
+    { id: 'd1', inbox: 'work', from: 'dee@q.co', to: ['me@work.co'], subject: 'Contract', created_at: '2026-12-09T08:00:00Z', message_id: '<d1@q.co>' },
+    { id: 'e1', inbox: 'work', from: 'eve@q.co', to: ['me@work.co'], subject: 'Hello', created_at: '2026-12-09T08:00:00Z' },
+  ];
+  const sent = [
+    { id: 's-a', from: 'me@work.co', to: ['ana@x.co'], subject: 'RE: budget', created_at: '2026-12-09 11:00:00.000000+00', via: 'resend' },
+    { id: 's-b', from: 'me@work.co', to: ['bo@y.co'], subject: 'Re: Trip', created_at: '2026-12-09T12:00:00Z', via: 'resend' }, // before bo wrote again
+    { id: 's-d', from: 'me@work.co', to: ['legal@q.co'], subject: 'Fwd: Contract', created_at: '2026-12-09T09:00:00Z', headers: { 'In-Reply-To': '<d1@q.co>' }, via: 'resend' },
+    { id: 's-e', from: 'me@work.co', to: ['eve@q.co'], subject: 'Re: Hello', created_at: '2026-12-09T09:00:00Z', in_reply_to: '<other@q.co>', via: 'resend' },
+  ];
+  const st = Object.fromEntries(threadStates(inbound, sent, { own: ['me@work.co'] }).map((t) => [t.last_inbound_id, t]));
+  assert.equal(st.a1.state, 'replied'); assert.equal(st.a1.replied_via, 'resend'); assert.equal(st.a1.reply_id, 's-a');
+  assert.equal(st.b2.state, 'needs_reply', 'a newer message brings it back'); assert.equal(st.b2.reopened, true);
+  assert.deepEqual(st.b2.ids, ['b2', 'b1']);
+  assert.equal(st.c1.state, 'replied'); assert.equal(st.c1.replied_via, 'copy');
+  assert.equal(st.d1.state, 'replied', 'matched by In-Reply-To even with another recipient');
+  assert.equal(st.e1.state, 'needs_reply', 'headers pointing at another message decide');
+  assert.ok(!('self' in st), 'a copy from the user is not a thread to triage');
+});
+
+test('replied: Resend client reads sent mail from GET /emails', async () => {
+  const calls = [];
+  const fetch = async (url) => { calls.push(url); return new Response(JSON.stringify({ object: 'list', has_more: false, data: [] }), { status: 200 }); };
+  const c = createResend({ key: KEY, fetch, base: 'https://api.test' });
+  await c.listSent({ limit: 100, after: 'x1' });
+  await c.getSent('s1');
+  assert.deepEqual(calls, ['https://api.test/emails?limit=100&after=x1', 'https://api.test/emails/s1']);
+  assert.throws(() => c.getSent('../x'));
+});
+
+test('CLI email sent/threads and briefing-data use the replied state (#75)', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-replied-'));
+  const now = Date.now(); const iso = (minAgo) => new Date(now - minAgo * 60000).toISOString();
+  let fullAccess = true;
+  const srv = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    const u = new URL(req.url, 'http://x');
+    if (req.method !== 'GET') { res.statusCode = 405; return res.end('{}'); } // never sends
+    if (u.pathname === '/emails/receiving') {
+      return res.end(JSON.stringify({ object: 'list', has_more: false, data: [
+        { id: 'r1', from: 'Ana <ana@x.co>', to: ['me@work.co'], subject: 'Budget', created_at: iso(120) },
+        { id: 'r2', from: 'bo@y.co', to: ['me@work.co'], subject: 'Trip', created_at: iso(90) },
+        { id: 'r3', from: 'me@work.co', to: ['cy@z.co'], cc: ['me@work.co'], subject: 'Re: Lunch', created_at: iso(30) },
+        { id: 'r4', from: 'cy@z.co', to: ['me@work.co'], subject: 'Lunch', created_at: iso(60) },
+      ] }));
+    }
+    if (u.pathname === '/emails') {
+      if (!fullAccess) { res.statusCode = 401; return res.end(JSON.stringify({ name: 'restricted_api_key', message: `This API key ${KEY} is restricted to only send emails` })); }
+      return res.end(JSON.stringify({ object: 'list', has_more: false, data: [
+        { id: 's1', from: 'Me <me@work.co>', to: ['ana@x.co'], subject: 'Re: Budget', created_at: iso(100), message_id: '<s1@work.co>' },
+        { id: 's9', from: 'other@work.co', to: ['bo@y.co'], subject: 'Re: Trip', created_at: iso(80) }, // another sender on the same key
+      ] }));
+    }
+    if (u.pathname === '/emails/s1') return res.end(JSON.stringify({ id: 's1', text: 'Sure, does Friday work?\n\nOn Mon Ana wrote:\n> ok' }));
+    res.statusCode = 404; res.end('{}');
+  });
+  const port = await listen(srv, 0);
+  t.after(() => srv.close());
+  const run = (args) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [SEC, ...args], { env: { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', RESEND_API_KEY: KEY, SECRETARY_RESEND_API_URL: `http://127.0.0.1:${port}` } });
+    let o = ''; let e = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { e += d; });
+    p.on('close', (code) => { let json = null; try { json = JSON.parse(o); } catch { /* not json */ } resolve({ code, out: o, err: e, json }); });
+    p.stdin.end();
+  });
+  const init = await run(['init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'email_backend=resend', '--set', 'resend_from=Me <me@work.co>', '--set', 'timezone=UTC']);
+  assert.equal(init.code, 0, init.err);
+
+  const sent = await run(['email', 'sent']);
+  assert.equal(sent.code, 0, sent.err);
+  assert.deepEqual(sent.json.emails.map((e) => e.id), ['s1'], 'only mail from this inbox\'s own sender');
+
+  const th = await run(['email', 'threads']);
+  assert.equal(th.code, 0, th.err);
+  const by = Object.fromEntries(th.json.threads.map((x) => [x.subject, x]));
+  assert.equal(by.Budget.state, 'replied'); assert.equal(by.Budget.reply_asks, true);
+  assert.equal(by.Trip.state, 'needs_reply');
+  assert.equal(by.Lunch.state, 'replied'); assert.equal(by.Lunch.replied_via, 'copy');
+  assert.equal(th.json.needs_reply, 1);
+
+  const ls = await run(['email', 'list']);
+  assert.equal(ls.json.emails.find((e) => e.id === 'r3').from_self, true);
+
+  const bd = await run(['briefing-data']);
+  assert.equal(bd.code, 0, bd.err);
+  assert.deepEqual(bd.json.email_threads.needs_reply.map((x) => x.subject), ['Trip']);
+  assert.equal(bd.json.email_threads.replied, 2);
+
+  // A sending-only key: sent mail can't be read, which is a warning (key redacted); copies still count.
+  fullAccess = false;
+  const lim = await run(['email', 'threads']);
+  assert.equal(lim.code, 0, lim.err);
+  assert.match(lim.json.warnings[0], /sending-only/);
+  assert.ok(!lim.out.includes(KEY));
+  assert.equal(Object.fromEntries(lim.json.threads.map((x) => [x.subject, x.state])).Budget, 'needs_reply');
+  assert.equal((await run(['email', 'sent'])).code, 1);
+});

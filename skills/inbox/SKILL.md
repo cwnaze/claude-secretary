@@ -39,7 +39,11 @@ inbox each thread came from:
   `--inbox <name>` limits it to one (needed for paging with `--after <last id>`).
   `sec email read <id> [--inbox <name>]` gives one email as text (`--html` adds
   the raw HTML). Needs inbound turned on in Resend; an empty list may mean it
-  isn't. Sent mail isn't listed: check the Log for what the secretary sent.
+  isn't. `sec email sent [--inbox <name>] [--since -3d]` lists what the user
+  sent from the inbox's addresses by any client (needs a full-access key), and
+  `sec email threads` says for each received thread whether the user already
+  replied (see *Already answered* below). An item with `from_self: true` is the
+  user's own message (a BCC or forwarded copy), not new mail.
 - No inbox, or no tool available for one: say so and offer to triage emails
   the user pastes in.
 
@@ -63,6 +67,22 @@ reported, never silently skipped.
 | ⚠️ Suspicious | Phishing signs, odd payment/credential requests | Warn, never act |
 
    VIPs (`vips` setting) always go to Urgent or Reply unless clearly FYI.
+   **Already answered.** For API inboxes run `sec email threads [--since <same
+   window>]` first. A thread with `state: replied` (the user answered it from
+   their mail client, through `sec email send`, or a copy from their own
+   address arrived) never goes in Urgent or Reply: put it in ⏳ Waiting if
+   `reply_asks` is true (their reply asked something; create or refresh a
+   `waiting_on` follow-up), otherwise treat it as done. If it already has a
+   follow-up for the user to answer, set it `status=done` or switch it to
+   `kind=waiting_on`. `reopened: true` means the other person wrote again after
+   the reply: it is back in the queue. `warnings` saying sent mail couldn't be
+   read means replies from their mail client may be missing; say so in the
+   report. For connector inboxes, check the thread in the email tool: if the
+   user's message is the latest, it is answered.
+   **When replies aren't in Resend** (the user answers from another provider,
+   e.g. their Gmail): suggest they BCC the inbox address on replies, or forward
+   their sent mail to it. Those copies arrive from their own address and count
+   as sent, never as new mail to triage.
 3. **Capture commitments**: when the user promised something in a thread ("I'll
    send it Friday") or someone owes them something, create a follow-up:
    `sec note new --type followup --title "<verb> <thing> to/from <person>" --field kind=promise|waiting_on --field due=<date> --field 'counterpart=[[Name]]' --field "source=email: <subject>"`

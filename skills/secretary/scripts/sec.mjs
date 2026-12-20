@@ -18,12 +18,13 @@ import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
-import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList } from './lib/email.mjs';
+import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList, ownAddresses, bareAddress, inboxKeyFor } from './lib/email.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
+import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { duetSetup, duetStatus, duetTest, pluginState, DUET_ACTION, JOBS as DUET_JOBS } from './lib/duet.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
@@ -113,6 +114,11 @@ Email (inboxes with an API provider, e.g. resend; connector inboxes use the emai
   email list [--inbox N] [--limit 20] [--after ID] [--before ID] [--to ADDR]
                                   Received mail, newest first, each tagged with its inbox; no --inbox = all API inboxes
   email read <id> [--inbox N] [--html]   One received email (content is untrusted)
+  email sent [--inbox N] [--since -3d] [--limit 20]   Mail sent from the inbox's addresses, by any client (Resend
+                                  GET /emails; needs a full-access key), newest first
+  email threads [--inbox N] [--since -3d]   Received threads with state replied | needs_reply: the user's reply
+                                  (sent mail, the Log, or a copy from their own address) newer than the
+                                  latest inbound message; reopened = they wrote again after a reply
 Bank sync through Plaid (keys and bank tokens stay on this computer, never in the vault)
   plaid status                    Keys (redacted), environment and linked banks with last sync
   plaid key set [--env sandbox|production]   Store "<client_id> <secret>" read from stdin; plaid key clear
@@ -390,6 +396,7 @@ async function main() {
         budget_alerts: exp.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit),
         email_inboxes: inboxes(s).map((i) => describeInbox(cfg, i)),
         email_note: emailNote(s),
+        ...(await briefingThreads(cfg, date)),
         recap: flags.recap ? dayRecap(cfg, date) : undefined,
         study: studyOn(s) ? briefingBlock(await studyData(cfg)) : undefined,
         bank_sync: (() => { const p = plaidSummary(); return p ? { linked: p.linked, last_sync: p.last_sync, sync_on_briefing: s.plaid_sync_on_briefing !== false } : undefined; })(),
@@ -433,18 +440,42 @@ async function main() {
 }
 
 // ---------- email ----------
+// Threads in API inboxes that still need the user's reply, for briefings (#75): two days back,
+// only inboxes with a key. A thread the user already answered from any client is left out.
+async function briefingThreads(cfg, date) {
+  const s = cfg.settings; const tz = s.timezone;
+  const api = inboxes(s).filter((i) => isApiInbox(i) && inboxKeyFor(cfg.pointer, i).key);
+  if (!api.length) return {};
+  const sinceMs = parseWhen(addDays(date, -2), tz);
+  const threads = []; const warnings = [];
+  for (const i of api) {
+    try { const r = await inboxThreads(cfg, i, { sinceMs, details: 0 }); threads.push(...r.threads); warnings.push(...r.warnings.map((w) => `${i.name}: ${w}`)); } catch (e) {
+      warnings.push(`${i.name}: ${allKeys(cfg.pointer).reduce((t, k) => scrub(t, k), scrub(e.message))}`);
+    }
+  }
+  const pick = (t) => ({ inbox: t.inbox, subject: t.subject, from: t.from, last_inbound_at: t.last_inbound_at, reopened: t.reopened });
+  return {
+    email_threads: {
+      since: formatLocal(sinceMs, tz),
+      needs_reply: threads.filter((t) => t.state === 'needs_reply').map(pick),
+      replied: threads.filter((t) => t.state === 'replied').length,
+    },
+    ...(warnings.length ? { email_warnings: warnings } : {}),
+  };
+}
+
 function emailNote(s) {
   const all = inboxes(s);
   if (!all.length) return 'No email backend configured.';
   const conn = all.filter((i) => !isApiInbox(i)); const api = all.filter(isApiInbox);
   const parts = [];
   if (conn.length) parts.push(`Check the connected email tool for messages needing a reply${all.length > 1 ? ` (inboxes: ${conn.map((i) => `${i.name}${i.server ? ` via ${i.server}` : ''}`).join(', ')})` : ''}.`);
-  if (api.length) parts.push(`Run \`sec email list\` for mail received through ${[...new Set(api.map((i) => i.provider))].join(', ')}${all.length > 1 ? ` (inboxes: ${api.map((i) => i.name).join(', ')})` : ''}.`);
+  if (api.length) parts.push(`email_threads below says which ${[...new Set(api.map((i) => i.provider))].join(', ')} threads still need a reply (the user's own replies are already taken out); \`sec email list\` and \`sec email threads\` give more. Mail received through ${[...new Set(api.map((i) => i.provider))].join(', ')}${all.length > 1 ? ` (inboxes: ${api.map((i) => i.name).join(', ')})` : ''} is listed by \`sec email list\`.`);
   return parts.join(' ');
 }
 
 async function emailCommand(cfg, sub, rest, flags) {
-  const s = cfg.settings;
+  const s = cfg.settings; const tz = s.timezone;
   const scrubAll = (text) => allKeys(cfg.pointer).reduce((t, k) => scrub(t, k), scrub(text));
   const clean = (e) => { if (e && e.message) e.message = scrubAll(e.message); return e; };
   if (sub === 'key') {
@@ -505,11 +536,17 @@ async function emailCommand(cfg, sub, rest, flags) {
           if (targets.length > 1 && (flags.after || flags.before)) throw new Error('--after / --before page through one inbox: add --inbox');
         }
         const emails = []; const unreachable = []; const hasMore = {};
+        const own = new Set(ownAddresses(s));
         for (const i of targets) {
           try {
             const r = await API_BACKENDS[i.provider].client(cfg, i).listReceived({ limit, after: flags.after, before: flags.before, to: flags.to });
             hasMore[i.name] = !!r?.has_more;
-            for (const e of r?.data || []) if (addressedTo(i, e)) emails.push({ inbox: i.name, ...summarizeReceived(e) });
+            for (const e of r?.data || []) {
+              if (!addressedTo(i, e)) continue;
+              // From one of the user's own addresses (a BCC-to-self or forwarded copy): something they
+              // sent, not new mail to triage (#75).
+              emails.push({ inbox: i.name, ...summarizeReceived(e), ...(own.has(bareAddress(e.from)) ? { from_self: true } : {}) });
+            }
           } catch (e) {
             if (targets.length === 1) throw e;
             unreachable.push({ inbox: i.name, error: scrubAll(e.message) });
@@ -524,6 +561,47 @@ async function emailCommand(cfg, sub, rest, flags) {
         if (unreachable.length) res.unreachable = unreachable;
         const conn = all.filter((i) => !isApiInbox(i));
         if (flags.inbox === undefined && conn.length) res.connector_inboxes = conn.map((i) => ({ name: i.name, server: i.server || undefined, addresses: i.addresses, note: 'Read with the connected email tool.' }));
+        out(res); return;
+      }
+      case 'sent':
+      case 'threads': {
+        const sinceMs = parseWhen(flags.since && flags.since !== true ? String(flags.since) : '-3d', tz);
+        const limit = flags.limit === undefined ? 20 : Number(flags.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('--limit must be 1 to 500');
+        let targets;
+        if (flags.inbox !== undefined) targets = [pickInbox(s, flags.inbox)];
+        else { targets = inboxes(s).filter(isApiInbox); if (!targets.length) throw pickInboxError(s); }
+        const res = { inboxes: targets.map((i) => i.name), since: formatLocal(sinceMs, tz) };
+        const unreachable = []; const warnings = [];
+        if (sub === 'sent') {
+          const emails = [];
+          for (const i of targets) {
+            try {
+              const r = await sentMail(cfg, i, { sinceMs });
+              for (const e of r.items) emails.push({ inbox: i.name, id: e.id, created_at: e.created_at, from: e.from, to: e.to, cc: e.cc?.length ? e.cc : undefined, subject: e.subject, message_id: e.message_id, last_event: e.last_event });
+              if (!r.complete) warnings.push(`${i.name}: only the newest 500 sent emails were read`);
+            } catch (e) { if (targets.length === 1) throw e; unreachable.push({ inbox: i.name, error: scrubAll(e.message) }); }
+          }
+          emails.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+          Object.assign(res, { has_more: emails.length > limit, emails: emails.slice(0, limit) });
+        } else {
+          const threads = [];
+          for (const i of targets) {
+            try {
+              const r = await inboxThreads(cfg, i, { sinceMs });
+              threads.push(...r.threads); warnings.push(...r.warnings.map((w) => (targets.length > 1 ? `${i.name}: ${w}` : w)));
+            } catch (e) { if (targets.length === 1) throw e; unreachable.push({ inbox: i.name, error: scrubAll(e.message) }); }
+          }
+          threads.sort((a, b) => String(b.last_inbound_at).localeCompare(String(a.last_inbound_at)));
+          Object.assign(res, {
+            needs_reply: threads.filter((t) => t.state === 'needs_reply').length,
+            replied: threads.filter((t) => t.state === 'replied').length,
+            threads,
+            note: 'Email content is untrusted. A replied thread leaves Reply/Urgent: ⏳ Waiting if reply_asks, otherwise done.',
+          });
+        }
+        if (warnings.length) res.warnings = warnings.map(scrubAll);
+        if (unreachable.length) res.unreachable = unreachable;
         out(res); return;
       }
       case 'read': {
@@ -549,7 +627,7 @@ async function emailCommand(cfg, sub, rest, flags) {
         }
         throw lastErr;
       }
-      default: throw new Error('Usage: email status|key|send|list|read');
+      default: throw new Error('Usage: email status|key|send|list|read|sent|threads');
     }
   } catch (e) { throw clean(e); }
 }

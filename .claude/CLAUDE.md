@@ -48,7 +48,9 @@ skills/secretary/scripts/lib/
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
   email.mjs     inboxes(): email_inboxes + inbox_<name>_<field> keys (or legacy email_backend → one "default" inbox),
                 pickInbox/defaultInbox/ownAddresses, per-inbox key lookup, API_BACKENDS registry (resend today)
-  resend.mjs    Resend client (global fetch): send / listReceived / getReceived, key lookup (env > pointer), redactKey/scrub
+  resend.mjs    Resend client (global fetch): send / listReceived / getReceived / listSent / getSent, key lookup (env > pointer), redactKey/scrub
+  replied.mjs   which inbound threads the user already answered (#75): threadStates (sent mail by headers or recipient+subject,
+                Log.md sends, copies from their own address), inboxThreads/sentMail for `sec email threads|sent` and briefing-data
   plaid.mjs     bank sync (#7): Plaid client (global fetch, host fixed per plaid_env), creds (env > pointer), machine-local
                 store of access tokens + cursors (<pointer>.plaid.json, 600), category mapping, transaction → expense note
                 (idempotent by plaid_id; pending→posted updates in place; removed → status: removed), syncAll, completeLink
