@@ -278,57 +278,27 @@ test('dashboard actions: schedule install needs the confirm step; features and t
   assert.equal((await get('/api/time?days=12')).status, 400);
 });
 
-test('GET /api/duet: setup, status and test in one read; routines only for features that are on; no secrets', async (t) => {
+test('Claude Duet is gone (#66): no /api/duet, no `sec duet`, old settings ignored', async (t) => {
   const { get, post, run, home } = await setup(t, ['email_backend=resend', 'resend_from=a@b.co']);
-  // Secrets on this computer must never reach the view.
-  assert.equal((await post('email/key', { key: RKEY })).status, 200);
-  let d = await get('/api/duet');
-  assert.equal(d.status, 200);
-  assert.equal(d.json.duet, 'off');
-  assert.equal(d.json.health, 'off');
-  assert.equal(d.json.test.message, '/secretary:secretary ping duet');
-  assert.equal(d.json.text, undefined, 'the CLI text is not sent');
-  assert.deepEqual(d.json.routines.map((r) => r.id), ['morning', 'evening', 'triage']);
-  assert.ok(!d.text.includes(RKEY) && !d.text.includes(RKEY.slice(-8)));
-
-  // Turn it on through the existing settings endpoint, with validation.
+  assert.equal((await get('/api/duet')).status, 404);
+  const r = run('duet', 'setup');
+  assert.equal(r.code, 1);
+  assert.match(r.err, /removed in 1\.2\.0.*sec schedule install/);
+  // An old Settings.md that still carries the Duet keys loads, saves and validates.
+  const sp = path.join(home, 'V', 'Secretary', 'Settings.md');
+  fs.writeFileSync(sp, fs.readFileSync(sp, 'utf8').replace(/^---\n/, '---\nduet: on\nduet_session_name: Desk Mac\nduet_triage_every_hours: 2\n'));
+  assert.equal(run('check').code, 0);
+  assert.equal(run('init', '--non-interactive', '--set', 'duet=on', '--set', 'duet_triage_every_hours=2').code, 0, 'accepted and ignored');
   const v = (await get('/api/settings')).json;
-  assert.equal(v.values.duet, 'off');
-  const bad = await post('settings', { version: v.version, changes: { duet: 'on', duet_session_name: 'bad;name', duet_triage_every_hours: 20 } });
-  assert.equal(bad.status, 422);
-  assert.ok(bad.json.errors.some((e) => /duet_session_name/.test(e)));
-  assert.ok(bad.json.errors.some((e) => /duet_triage_every_hours/.test(e)));
-  const ok = await post('settings', { version: v.version, changes: { duet: 'on', duet_session_name: 'Desk Mac', duet_triage_every_hours: 0 } });
+  assert.equal(v.values.duet, undefined, 'not on the Settings page');
+  assert.equal(v.values.triage_every_hours, 3);
+  const ok = await post('settings', { version: v.version, changes: { triage_every_hours: 2 } });
   assert.equal(ok.status, 200, ok.text);
-  const v2 = (await get('/api/settings')).json;
-  assert.equal(v2.values.duet, 'on');
-  assert.equal(v2.values.duet_session_name, 'Desk Mac');
-  assert.equal(v2.values.duet_triage_every_hours, 0);
-
-  d = await get('/api/duet');
-  assert.equal(d.json.duet, 'on');
-  assert.equal(d.json.health, 'set_up');
-  assert.equal(d.json.session_name, 'Desk Mac');
-  assert.deepEqual(d.json.routines.map((r) => r.id), ['morning', 'evening'], 'triage every 0 h: only with the briefs');
-  assert.match(d.json.remote_control.start, /claude remote-control --name 'Desk Mac'/);
-  assert.match(d.json.standing_rule, /"Desk Mac"/);
-  assert.ok(d.json.session_tools.includes('Bash(sec *)'));
-  for (const r of d.json.routines) {
-    for (const k of ['id', 'name', 'message', 'times', 'days', 'does', 'duet_text', 'state', 'last_run', 'expected']) assert.ok(k in r, `${r.id}.${k}`);
-    assert.equal(r.state, 'never');
-  }
-  assert.equal(d.json.test.received, false);
-
-  // A logged run and a ping show up.
-  assert.equal(run('duet', 'log', 'ping', '--summary', 'Secretary is connected').code, 0);
-  assert.equal(run('duet', 'log', 'morning', '--summary', 'Brief written').code, 0);
-  d = await get('/api/duet');
-  assert.equal(d.json.test.received, true);
-  assert.equal(d.json.routines.find((r) => r.id === 'morning').last_run, d.json.recent_runs[0].when);
-  assert.deepEqual(d.json.recent_runs.map((r) => r.job), ['morning', 'ping']);
+  assert.equal(ok.json.schedule_changed, true);
+  assert.equal((await post('settings', { version: ok.json.settings.version, changes: { triage_every_hours: 20 } })).status, 422);
   const home2 = await get('/api/home');
-  assert.equal(home2.json.duet.on, true);
-  assert.equal(home2.json.duet.last_brief.job, 'morning');
-  assert.ok(!fs.readFileSync(path.join(home, 'V', 'Secretary', 'Log.md'), 'utf8').includes(RKEY));
-  assert.equal((await post('duet', {})).status, 405, 'read-only');
+  assert.equal(home2.json.duet, undefined);
+  // The schedule now carries inbox triage (an inbox is set up).
+  const f = (await get('/api/features')).json;
+  assert.ok(f.schedule.wanted.some((j) => j.kind === 'triage'), JSON.stringify(f.schedule.wanted));
 });

@@ -8,7 +8,6 @@ import { addDays, fromCreated, isoWeek, minutesOf, money, monthName, relativeDay
 import { obsidian } from '@/lib/obsidian';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
-import { when } from './Duet';
 import s from './Today.module.css';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -401,21 +400,10 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
           {b && <> The latest is from {shortDate(b.date)}: <a href={obsidian(data.vault, b.path)}>open it in Obsidian</a>.</>}
         </p>
       )}
-      {data.duet?.on && <DuetLine duet={data.duet} now={data.now} />}
     </section>
   );
 }
 
-// Read-only: Duet is on, and when it last ran a brief. Quiet unless a routine needs a look.
-function DuetLine({ duet, now }: { duet: NonNullable<HomeData['duet']>; now: string }) {
-  const last = duet.last_brief ? `last ${duet.last_brief.job === 'evening' ? 'wrap' : 'brief'} ${when(duet.last_brief.when, now)}` : 'no brief run yet';
-  return (
-    <p className={s.duet}>
-      <a href="/settings#duet"><span className="spark" aria-hidden="true" />Duet</a> · {last}
-      {duet.health === 'stale' && <> · <span className="tag" data-tone="alert">needs a look</span></>}
-    </p>
-  );
-}
 
 export function PeoplePanel({ data }: { data: HomeData }) {
   const people = [
