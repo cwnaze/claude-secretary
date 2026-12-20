@@ -34,7 +34,8 @@ import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login a
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
-import { synthesize, ttsView, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
+import { localKokoro } from './lib/kokoro-local.mjs';
+import { synthesize, ttsStatus, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
 import { playAudio, findPlayer } from './lib/audio.mjs';
 import { latestBriefing } from './lib/dashboard.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
@@ -138,7 +139,10 @@ Reading aloud (tts_provider: browser | kokoro | elevenlabs, in Settings)
   speak [TEXT] [--text T | --stdin | --note PATH | --briefing [DATE]] [--out FILE] [--no-play] [--provider P]
                                  Read text, a note or a briefing (default: the latest) aloud with kokoro or elevenlabs.
                                  Markdown is read as plain words. --out keeps the MP3; --no-play only writes it
-  speak status                   Provider, whether it is ready, and the audio player found
+  speak status                   Provider, whether it is ready, which Kokoro reads (engram, server <url>, built-in)
+                                 and the built-in Kokoro's download size before its set-up
+  speak setup [--confirmed]      One-time set-up of the built-in Kokoro (installs its runtime into the plugin's
+                                 data folder and downloads the model). Without --confirmed it shows the size, exit 4
   speak key set|clear            Store the ElevenLabs API key on this computer (read from stdin), or remove it
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--host 127.0.0.1] [--open]   Serve the web dashboard (actions follow your permissions).
@@ -758,7 +762,21 @@ async function speakCommand(cfg, sub, rest, flags) {
   }
   if (sub === 'status') {
     const p = findPlayer();
-    out({ ...ttsView(cfg), player: p ? path.basename(p[0]) : null }); return;
+    out({ ...(await ttsStatus(cfg)), player: p ? path.basename(p[0]) : null }); return;
+  }
+  if (sub === 'setup') {
+    const local = localKokoro();
+    const st = local.status(cfg);
+    if (st.state === 'ready') { out({ ...st, note: 'The built-in Kokoro is already set up.' }); return; }
+    if (!flags.confirmed) {
+      throw new Exit(4, `This installs the built-in Kokoro into ${st.folder} and downloads about ${st.download_mb.total} MB (runtime ${st.download_mb.runtime} MB, model ${st.download_mb.model} MB${st.engram_model ? ', engram\'s model files are reused when they load' : ''}${st.download_mb.encoder ? `, MP3 encoder ${st.download_mb.encoder} MB` : ''}). Tell the user the size, get an explicit yes, then re-run with --confirmed. Never in scheduled runs.`);
+    }
+    let last = '';
+    const done = await local.setup(cfg, { onProgress: (e) => {
+      const line = `${e.label}${e.total ? ` ${Math.round((e.loaded / e.total) * 100)}%` : ''}`;
+      if (line !== last) { last = line; process.stderr.write(`${line}\n`); }
+    } });
+    out(done); return;
   }
   // What to read: positional words, --text, --stdin, --note or --briefing.
   let text = ''; let source = 'text';

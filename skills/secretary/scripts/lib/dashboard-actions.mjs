@@ -19,6 +19,7 @@ import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedul
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
 import { scrub as scrubResend } from './resend.mjs';
 import { storeElevenKey, scrubElevenKey, elevenKey, elevenKeyState } from './tts.mjs';
+import { localKokoro } from './kokoro-local.mjs';
 import {
   plaidCreds, plaidStatus, readStore, writeStore, userId, publicItem, clientFor, syncAll, completeLink,
   storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS, plaidSummary,
@@ -278,6 +279,19 @@ function voiceKey(cfg, body) {
   return { key: 'set' };
 }
 
+// The built-in Kokoro's one-time set-up (#108): installs its runtime into the plugin's data folder
+// and downloads the model. Only from the page's own Set up button (confirmed: true), and it runs in
+// the background: GET /api/tts shows its progress. Never from a scheduled run.
+function voiceSetup(cfg, body, kokoro) {
+  fields(body, ['confirmed']);
+  const local = kokoro || localKokoro();
+  const st = local.status(cfg);
+  if (st.state === 'ready') return { started: false, built_in: st };
+  if (!flag(body, 'confirmed')) throw new ConfirmError(`This downloads about ${st.download_mb.total} MB into ${st.folder} and runs Kokoro on this computer.`);
+  local.setup(cfg).catch(() => { /* shown through status() */ });
+  return { started: true, built_in: local.status(cfg) };
+}
+
 // ---------- scheduled jobs ----------
 
 export function scheduleView(cfg) {
@@ -370,10 +384,10 @@ async function timeReflow(cfg, body, { now }) {
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'schedule', 'time/reflow', 'calendar/connector-sync',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'voice/setup', 'schedule', 'time/reflow', 'calendar/connector-sync',
 ];
 
-export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
+export async function runAction(cfg, name, body, { links, now, connectorClaude, kokoro } = {}) {
   try {
     switch (name) {
       case 'study/preview': fields(body, ['pattern']); return await coursePreview(cfg, text(body, 'pattern', { max: 160 }));
@@ -390,6 +404,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
       case 'email/key': return emailKey(cfg, body);
       case 'email/test': return await emailTest(cfg, body);
       case 'voice/key': return voiceKey(cfg, body);
+      case 'voice/setup': return voiceSetup(cfg, body, kokoro);
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
       // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing

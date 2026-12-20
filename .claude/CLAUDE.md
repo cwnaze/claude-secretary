@@ -77,10 +77,18 @@ skills/secretary/scripts/lib/
                 ($SECRETARY_GDELT_API_URL, loopback only; SECRETARY_NEWS_FAST=1 drops the waits) in test/news.test.mjs
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
-  tts.mjs       reading aloud (1.2.0): providers kokoro (local Kokoro-FastAPI, POST /v1/audio/speech) and elevenlabs
+  tts.mjs       reading aloud (1.2.0): providers kokoro (sources in order #108: engram on :8765 when its GET /v1/audio/voices
+                has an `engram` key, the tts_kokoro_url server (blank: :8880 if it answers), the built-in Kokoro; probes cached
+                ~1 min; POST /v1/audio/speech) and elevenlabs
                 (POST /v1/text-to-speech/{voice}, xi-api-key), browser = the page's own speech; speakable() Markdown → words,
                 chunks(), synthesize() with the fallback chain (elevenlabs → kokoro → browser, tts_fallback), ElevenLabs key
-                (env ELEVENLABS_API_KEY > pointer elevenlabs_api_key), logFallback() → Log.md tts_fallback rows
+                (env ELEVENLABS_API_KEY > pointer elevenlabs_api_key), logFallback() → Log.md tts_fallback rows,
+                ttsStatus() (source + built-in state for `sec speak status`/GET /api/tts), listVoices() for GET /api/tts/voices
+  kokoro-local.mjs  the built-in Kokoro (#108): kokoro-js + transformers installed lazily (pinned, `npm install --prefix
+                <plugin data>/kokoro/runtime --no-save --ignore-scripts`), model downloaded or engram's reused, only by
+                `setup()` (Settings' Set up = POST /api/voice/setup, or `sec speak setup --confirmed`); reads load it with
+                downloads off; voice mixes as extra .bin files; MP3 via ffmpeg or lazily installed lamejs. Every outside
+                step is in `deps` (tests fake them: never a real install or download)
   audio.mjs     plays an MP3 for `sec speak` (afplay / mpg123 / ffplay / mpv / cvlc, argv only; $SECRETARY_AUDIO_PLAYER in tests)
   chat-files.mjs  dashboard chat only (SECRETARY_CHAT_SESSION): the guard's real-path, case-folded checks on file tools and the shell (protected files, sec-only shell)
   server.mjs    `sec ui`: http server (127.0.0.1 unless hosting auth is on), Host check, GET/HEAD except POST /api/settings and POST /api/timelog (allowed Origin + JSON + size cap), serves ui/ + /api/*
@@ -165,7 +173,10 @@ test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; das
 2. **Versions** in `package.json` and `.claude-plugin/plugin.json` must match (a test checks).
    Claude Code pins users to `plugin.json`'s `version`, so bump it or users won't get updates.
 3. **Zero runtime dependencies**, Node ≥ 18.17, ESM (`.mjs`). Don't add npm deps. `bin/` and the
-   hook run straight from the plugin cache with no `npm install`.
+   hook run straight from the plugin cache with no `npm install`. The one exception is optional and
+   outside the plugin: the built-in Kokoro (`lib/kokoro-local.mjs`) installs its pinned packages into
+   the plugin's data folder (`~/.claude/plugins/data/secretary-*`), only when the user starts its
+   set-up, and nothing else may import them. The plugin itself still ships and runs with none.
 4. **ICS edits are surgical**: `addEvent`/`rewriteEvent` only replace the targeted VEVENT lines.
    Every other byte (other events, VTIMEZONE, X- props, CRLF line endings) is preserved. Other
    tools (e.g. a study-scheduler) write to the same file. New events are written in UTC with
@@ -246,7 +257,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
   tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
   never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
-- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|chat`, all
+- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|chat|tts|tts/voices`, all
   read-only); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
   (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
   capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must
@@ -258,7 +269,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      only appends one row to that day's `timelog` note. Body `action`, `uid`, `summary`, `start`;
      must name a timed block on today's calendar; the time is the server's clock.
   3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
-     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
+     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `voice/setup` (#108: starts the built-in Kokoro's one-time
+     install + model download in the background, only with `confirmed: true` from its Set up button), `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
      `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault).
      Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
      e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same
@@ -289,7 +301,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   5. Reading aloud (`POST /api/tts`, `lib/tts.mjs` via server.mjs, 16 KB body, `{text}` only, 4000 characters,
      3 at once): returns an MP3 from Kokoro or ElevenLabs, 409 `browser` when only the page's own voice is left
      (the page then speaks it), and writes nothing but a `tts_fallback` Log.md row. `voice/key` (dashboard-actions)
-     stores the ElevenLabs key like `email/key`. Read view `GET /api/tts` (key state only). The page side is
+     stores the ElevenLabs key like `email/key`. Read views `GET /api/tts` (key state, Kokoro source, built-in set-up
+     progress) and `GET /api/tts/voices?provider=` (voice lists, read here; the ElevenLabs key never goes to the page). The page side is
      `web/lib/speech.ts` (`Reader`: fetches pieces ahead, plays with Web Audio, switches to `speechSynthesis` on 409);
      the chat's `Speaker` (`web/lib/voice.ts`) speaks replies through it, and `ReadAloud` buttons sit on the brief and triage. Tests: `test/tts.test.mjs`
      (Kokoro and ElevenLabs mocked on 127.0.0.1; never a real key).

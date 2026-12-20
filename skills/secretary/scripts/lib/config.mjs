@@ -99,8 +99,8 @@ export function defaultSettings() {
     voice_handsfree: false,
     // Reading aloud (1.2.0): browser speech, a local Kokoro server, or ElevenLabs. See lib/tts.mjs.
     tts_provider: 'browser',
-    tts_kokoro_url: 'http://127.0.0.1:8880',
-    tts_kokoro_voice: 'af_heart',
+    tts_kokoro_url: '',
+    tts_kokoro_voice: '',
     tts_elevenlabs_voice_id: '',
     tts_elevenlabs_model: 'eleven_multilingual_v2',
     tts_read_briefings: false,
@@ -391,16 +391,19 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
 ## Reading aloud
 Briefings (and, in the dashboard, anything with a Read aloud button) can be read to you.
 - **tts_provider** — **browser** (the dashboard uses your browser's voices; free, nothing leaves
-  the page), **kokoro** (the open-weight Kokoro model on your own computer, through a Kokoro
-  server such as Kokoro-FastAPI at \`tts_kokoro_url\`; free) or **elevenlabs** (ElevenLabs' cloud
-  voices: the text goes to ElevenLabs and uses your account's credits).
-- **tts_kokoro_url** (default \`http://127.0.0.1:8880\`) and **tts_kokoro_voice** (e.g. \`af_heart\`).
+  the page), **kokoro** (the open-weight Kokoro model on your own computer; free) or
+  **elevenlabs** (ElevenLabs' cloud voices: the text goes to ElevenLabs and uses your account's credits).
+- **kokoro** reads with engram's voices when engram is running, else a Kokoro server
+  (\`tts_kokoro_url\`; blank: one on port 8880 if it answers), else the secretary's own built-in
+  Kokoro after a one-time download you start in the dashboard (Settings → Voice) or with
+  \`sec speak setup\`. **tts_kokoro_voice**: blank or \`engram\` is engram's voice (af_heart
+  elsewhere), or a voice such as \`af_bella\`, or a mix like \`af_bella(2)+af_sky\`.
 - **tts_elevenlabs_voice_id** and **tts_elevenlabs_model** (default \`eleven_multilingual_v2\`).
   The API key is never stored in this note: set \`ELEVENLABS_API_KEY\` or run
   \`sec speak key set\` on each computer (it is kept in \`~/.claude-secretary.json\`).
 - **voice_rate** above is the speaking speed for every provider (ElevenLabs allows 0.7 to 1.2).
 - **tts_fallback** (default true) — if ElevenLabs fails (no key, out of quota, rate limited, down),
-  Kokoro reads instead when its server answers, and otherwise the browser's voice in the dashboard;
+  Kokoro reads instead when one of its sources answers, and otherwise the browser's voice in the dashboard;
   a failed Kokoro falls back to the browser too. The fallback is written to [[Log]].
 - **tts_read_briefings** — when you ask for a brief in Claude Code, also play it aloud
   (\`sec speak\`). Never in scheduled runs.

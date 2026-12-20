@@ -133,7 +133,9 @@ answer), read it with `sec speak`, the voice set by `tts_provider`:
 
 Exit 1 with `tts_provider is "browser"` means only the dashboard can read aloud
 (the Read aloud buttons, and replies in its chat): say so, and that Kokoro or
-ElevenLabs in Settings lets Claude Code read too. If the output has `fallback_from`,
+ElevenLabs in Settings lets Claude Code read too. With Kokoro and no engram or server,
+the built-in Kokoro needs a one-time download: run `sec speak setup` (it shows the size
+and exits 4), tell the user the size, and add `--confirmed` only after their yes. If the output has `fallback_from`,
 say in one line which voice read instead and why. With ElevenLabs the text goes to
 ElevenLabs, so read only what the user asked to hear. Never in scheduled runs.
 

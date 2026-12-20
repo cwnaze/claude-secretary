@@ -79,11 +79,14 @@ reads a note or the latest briefing from the terminal. Pick the voice with `tts_
 | Provider | Cost | Where the text goes |
 |---|---|---|
 | `browser` (default) | free | Nowhere: the browser's own voices, in the dashboard only |
-| `kokoro` | free | A Kokoro server on this computer, such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI): `docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest` |
+| `kokoro` | free | Nowhere: engram's voices when engram runs, else a Kokoro server (such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI)), else the built-in Kokoro after its one-time download (Settings → Voice → **Set up**, about 240 MB) |
 | `elevenlabs` | your ElevenLabs credits | ElevenLabs' cloud API, with your own key (`sec speak key set`, or the Settings page) |
 
-When ElevenLabs fails (no key, out of credits, rate limited, down), Kokoro reads instead if its
-server answers, then the browser voice (`tts_fallback`), and each fallback is noted in `Log.md`.
+Settings → Voice lists the voices of the chosen provider (Kokoro's from the source that reads,
+ElevenLabs' from your account, read on this computer so the key never reaches the page), with a
+field to type a voice ID or a mix, and **Hear it** plays a sample with the saved settings.
+When ElevenLabs fails (no key, out of credits, rate limited, down), Kokoro reads instead if one of
+its sources answers, then the browser voice (`tts_fallback`), and each fallback is noted in `Log.md`.
 `tts_read_briefings: true` also plays a brief you asked for in Claude Code. Scheduled runs never
 play audio. All the voice settings are in
 [settings.md](../skills/secretary/references/settings.md#reading-aloud).
