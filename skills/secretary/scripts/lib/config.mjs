@@ -97,6 +97,7 @@ export function defaultSettings() {
     voice_name: '',
     voice_rate: 1,
     voice_handsfree: false,
+    chat_max_turns: 25,
     // 24-hour news recap in the briefs (1.2.0): GDELT stories, balanced with AllSides ratings. See news.mjs.
     news: 'on',
     news_topics: ['us', 'world'],
@@ -375,6 +376,9 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
   speech recognition and speech; Chrome sends audio to Google, Safari to Apple). Typing works
   either way. **voice_name** (blank: the system voice), **voice_rate** (0.8 to 1.4) and
   **voice_handsfree** (keep listening after each reply) tune it.
+- **chat_max_turns** — steps the dashboard chat may take for one message (5 to 60). The chat
+  can read and edit your notes and run most \`sec\` commands; calendar and study changes follow
+  **permission_manage_calendar**.
 
 ## Study (students only)
 Off unless \`study_support: on\`. Then the secretary reads exams and assignments from your

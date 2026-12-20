@@ -120,6 +120,8 @@ export function validateSettings(s) {
   if (!/^[A-Za-z0-9_\-/]+$/.test(String(s.tag_prefix))) errs.push('tag_prefix may only contain letters, numbers, _ - /');
   if (!['remote-ics', 'connector'].includes(s.calendar_backend)) errs.push('calendar_backend must be remote-ics or connector');
   if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(s.calendar_connector ?? 'claude_ai_Google_Calendar'))) errs.push('calendar_connector must be an MCP server name (letters, numbers, _ . -), e.g. claude_ai_Google_Calendar');
+  const mt = Number(s.chat_max_turns ?? 25);
+  if (!Number.isInteger(mt) || mt < 5 || mt > 60) errs.push('chat_max_turns must be a whole number from 5 to 60');
   const cm = Number(s.connector_cache_minutes ?? 15);
   if (!Number.isInteger(cm) || cm < 0 || cm > 1440) errs.push('connector_cache_minutes must be a whole number from 0 to 1440');
   if (!['off', 'suggest', 'auto'].includes(String(s.contacts_from_email))) errs.push('contacts_from_email must be off, suggest or auto');

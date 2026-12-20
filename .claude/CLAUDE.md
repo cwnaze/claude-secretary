@@ -31,7 +31,7 @@ the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 .claude-plugin/plugin.json       plugin manifest (name MUST stay "secretary", see Invariants)
 .claude-plugin/marketplace.json  marketplace "cwnaze", one plugin, source "./" (repo root)
 bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs; on Claude's PATH while the plugin is enabled
-hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
+hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*", "Read|Edit|Write|MultiEdit|NotebookEdit|Grep" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
 cli/claude-secretary.mjs         npm bin: init | install | update | config | check | uninstall (shells out to `claude plugin ...`)
 skills/<name>/SKILL.md           10 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses, study
@@ -77,6 +77,7 @@ skills/secretary/scripts/lib/
                 ($SECRETARY_GDELT_API_URL, loopback only; SECRETARY_NEWS_FAST=1 drops the waits) in test/news.test.mjs
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
+  chat-files.mjs  dashboard chat only (SECRETARY_CHAT_SESSION): the guard's real-path, case-folded checks on file tools and the shell (protected files, sec-only shell)
   server.mjs    `sec ui`: http server (127.0.0.1 unless hosting auth is on), Host check, GET/HEAD except POST /api/settings and POST /api/timelog (allowed Origin + JSON + size cap), serves ui/ + /api/*
   hosting.mjs   cloud hosting: hostingConfig() (pointer/env: dashboard_auth, dashboard_public_url, access_team/aud, dashboard_hosts, password hash),
                 checkServe() (refuses a public URL or non-loopback bind with auth off), Cloudflare Access JWT verifier, scrypt passphrase + sessions,
@@ -261,12 +262,20 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      The page sends `confirmed: true` only from its explicit confirm step, never on its own.
   4. Chat and voice (`POST /api/chat/message`, `POST /api/chat/reset`, `lib/chat.mjs`, 8 KB cap;
      read view `GET /api/chat`): runs the user's own `claude -p` (stream-json in/out, one process
-     per tab, resumed by session id) with only `Bash(sec *)` + connector read/draft tools allowed and
-     the gated `sec` commands denied (`DENIED_SEC`), and streams NDJSON back. Calendar changes come
+     per tab, resumed by session id) with `Bash(sec *)` + connector read/draft tools + vault file tools
+     (`vaultRules()`: scoped to the vault, Settings.md/Log.md/.obsidian/.git/.claude/.mcp.json/CLAUDE.md
+     write-denied, Settings.md and key files read-denied; the cwd is the vault and never falls back;
+     the rules match by spelling, so the guard also checks those files by real, case-folded path in
+     chat sessions and lets the shell run only `sec`, with its file options kept to plain vault paths:
+     `lib/chat-files.mjs`; a new sec option that reads a file goes in `SEC_PATH_FLAGS`)
+     allowed and `DENIED_SEC` denied, and streams NDJSON back. Calendar and study changes come
      back as a `<proposal>` that `checkProposal()` validates strictly; the server applies
      `permission_manage_calendar` (off refuses, ask holds it until the page sends
      `confirm: {id, answer: "yes"}` from its Confirm button or a spoken yes, auto runs it) and runs
-     `sec ics … --confirmed --publish` itself, never `--force`. Caps: reply time, messages, session
+     `sec ics|study … --confirmed --publish` itself, never `--force`. With a connector calendar,
+     auto allows the connector's write tools; ask gives one resumed turn that one tool plus a
+     one-time pass (`lib/chat-confirm.mjs`, `SECRETARY_CHAT_CONFIRM`) the guard spends on the
+     matching call. Caps: reply time, messages, session
      age, sessions at once; the child dies on disconnect, timeout and reset. Tests in
      `test/chat.test.mjs` (fake stream-json `claude`).
      Email drafts: on request the session saves one with a connector create-draft tool or `sec email

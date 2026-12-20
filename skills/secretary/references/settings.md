@@ -198,6 +198,7 @@ Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 | `voice_name` | (blank) | Browser voice name for spoken replies; blank = the system voice. Up to 100 characters |
 | `voice_rate` | 1 | Speaking speed, 0.8 to 1.4 |
 | `voice_handsfree` | false | Keep listening after each reply (continuous conversation) |
+| `chat_max_turns` | 25 | Steps the dashboard chat may take for one message before it stops (5–60) |
 
 ## News recap
 A *Last 24 hours* section in the morning brief (and `sec news`): stories from the

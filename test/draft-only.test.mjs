@@ -255,7 +255,8 @@ test('draft-only: settings change only through the settings paths, never the cha
     assert.equal(run(args).code, 1, args.join(' '));
   }
   assert.equal(fs.readFileSync(settings, 'utf8'), before);
-  for (const rule of ['Bash(sec init *)', 'Bash(sec config *)', 'Bash(sec email send *)', 'Bash(claude-secretary *)']) assert.ok(DENIED_SEC.includes(rule), rule);
+  // `sec config` only prints settings (allowed in the chat since #68); `sec init` is what writes them.
+  for (const rule of ['Bash(sec init *)', 'Bash(sec email send *)', 'Bash(claude-secretary *)']) assert.ok(DENIED_SEC.includes(rule), rule);
   const { allowed } = chatTools({ ...LOCKED, ...GMAIL });
   assert.ok(!allowed.some((t) => /Edit|Write|Settings/.test(t)), allowed.join(' '));
   // The dashboard's Settings page is a settings path: it shows the mode and can change it.

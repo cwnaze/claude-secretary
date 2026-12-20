@@ -4,10 +4,14 @@
 // and asks before `sec update --confirmed`.
 // Silent (no decision) for anything it doesn't classify, or when the user has
 // no secretary config, so it never gets in the way of unrelated work.
+// Inside a dashboard chat session it also checks the file tools and the shell by real path
+// (lib/chat-files.mjs): the chat's permission rules match by spelling only.
 
 import { classify, classifyBash, decide, decideSettings, SETTINGS_CHANGE } from '../skills/secretary/scripts/lib/guard.mjs';
 import { loadConfig, permission, emailDraftOnly } from '../skills/secretary/scripts/lib/config.mjs';
 import { logAction } from '../skills/secretary/scripts/lib/vault.mjs';
+import { consumePass } from '../skills/secretary/scripts/lib/chat-confirm.mjs';
+import { chatFileRefusal, inChatSession } from '../skills/secretary/scripts/lib/chat-files.mjs';
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -27,9 +31,28 @@ function hitsFor(input) {
   return action ? [{ action, confirmed: true }] : [];
 }
 
+const out = (decision) => process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...decision } }));
+
+// Dashboard chat only: refuse protected files by real path, and any shell command but `sec`.
+// Fails closed: an error here denies the call.
+function chatCheck(input) {
+  let cfg = null;
+  try { cfg = loadConfig({ required: false }); } catch { cfg = null; }
+  let reason;
+  try { reason = chatFileRefusal(input.tool_name, input.tool_input || {}, { cfg, cwd: input.cwd || process.cwd() }); } catch { reason = 'The secretary could not check that call.'; }
+  if (!reason) return false;
+  if (cfg) {
+    const target = input.tool_name === 'Bash' ? 'shell (Bash)' : input.tool_name;
+    try { logAction(cfg, { action: 'chat_files', target, summary: 'blocked by guard', status: 'blocked' }); } catch { /* best effort */ }
+  }
+  out({ permissionDecision: 'deny', permissionDecisionReason: reason });
+  return true;
+}
+
 async function main() {
   let input;
   try { input = JSON.parse(await readStdin()); } catch { return; }
+  if (inChatSession() && chatCheck(input)) return;
   let hits = [];
   try { hits = hitsFor(input); } catch { return; } // unclassifiable: stay out of the way
   if (!hits.length) return;
@@ -51,8 +74,11 @@ async function main() {
       continue;
     }
     const level = h.level ?? (readable ? permission(cfg.settings, h.action) : null); // h.level: `sec update` always asks
+    // A calendar change the user just confirmed on the dashboard (chat-confirm.mjs): one pass, one call.
+    const passed = level === 'ask' && h.action === 'manage_calendar' && input.tool_name !== 'Bash' && process.env.SECRETARY_CHAT_CONFIRM
+      && consumePass(process.env.SECRETARY_CHAT_CONFIRM, input.tool_name, input.tool_input);
     const draftOnly = readable && h.action === 'send_email' && emailDraftOnly(cfg.settings);
-    const d = level === 'ask' && !h.confirmed ? null : decide(h.action, level, { draftOnly });
+    const d = passed || (level === 'ask' && !h.confirmed) ? null : decide(h.action, level, { draftOnly });
     if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = h.action; }
     if (decision?.permissionDecision === 'deny') break;
   }
@@ -61,7 +87,7 @@ async function main() {
     const target = input.tool_name === 'Bash' ? 'sec (Bash)' : input.tool_name;
     try { logAction(cfg, { action, target, summary: 'blocked by guard', status: 'blocked' }); } catch { /* best effort */ }
   }
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...decision } }));
+  out(decision);
 }
 
 main().catch(() => { /* never crash the session */ });
