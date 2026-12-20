@@ -238,6 +238,7 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     name: st.name || '',
     work_start: st.work_start,
     work_end: st.work_end,
+    break_words: Array.isArray(st.dial_break_words) ? st.dial_break_words.map(String) : [],
     vault: path.basename(cfg.vault),
     root: cfg.root,
     settings_found: cfg.settingsFound,

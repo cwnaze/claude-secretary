@@ -48,6 +48,7 @@ export interface HomeData {
   name: string;
   work_start: string; // "HH:MM"
   work_end: string;
+  break_words?: string[]; // dial_break_words: titles with these words are meals or breaks (#69)
   vault: string;
   root: string;
   settings_found: boolean;

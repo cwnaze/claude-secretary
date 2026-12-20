@@ -2,16 +2,26 @@
 // which block Start/Finish belongs to. Times are minutes since local midnight.
 import type { CalEvent, HomeData, TimeSession } from './types';
 import { minutesOf } from './time';
+import { assignTones, isBreak, toneKey } from './tone';
 
-export interface Placed { e: CalEvent; key: string; start: number; end: number; lane: number; lanes: number }
+// tone: the block's categorical hue (0-5, --tone-1 … --tone-6); meal: a meal or break, drawn on the
+// dial's outer ring and quietly in the agenda. Lanes are counted separately for meals and work.
+export interface Placed { e: CalEvent; key: string; start: number; end: number; lane: number; lanes: number; tone: number; meal: boolean }
 
 export const eventKey = (e: CalEvent, i: number) => (e.uid ? `${e.uid}-${e.start}` : `${i}-${e.start}-${e.summary ?? ''}`);
 
 // Side-by-side lanes for overlapping events: each cluster of overlaps splits evenly.
-export function place(events: CalEvent[]): Placed[] {
-  const items = events
-    .map((e, i) => ({ e, key: eventKey(e, i), start: minutesOf(e.start), end: Math.max(minutesOf(e.start) + 15, e.end.slice(0, 10) > e.start.slice(0, 10) ? 1440 : minutesOf(e.end)) }))
+export function place(events: CalEvent[], breakWords?: readonly string[]): Placed[] {
+  const all = events
+    .map((e, i) => ({ e, key: eventKey(e, i), start: minutesOf(e.start), end: Math.max(minutesOf(e.start) + 15, e.end.slice(0, 10) > e.start.slice(0, 10) ? 1440 : minutesOf(e.end)), tone: 0, meal: isBreak(e.summary, breakWords) }))
     .sort((a, b) => a.start - b.start || b.end - a.end);
+  const work = all.filter((x) => !x.meal);
+  const tones = assignTones(work.map((x) => ({ key: toneKey(x.e), start: x.start, end: x.end })));
+  work.forEach((x, i) => (x.tone = tones[i]));
+  return [...lanes(work), ...lanes(all.filter((x) => x.meal))].sort((a, b) => a.start - b.start || b.end - a.end);
+}
+
+function lanes(items: Omit<Placed, 'lane' | 'lanes'>[]): Placed[] {
   const out: Placed[] = [];
   let cluster: Placed[] = []; let clusterEnd = -1;
   const flush = () => { const n = Math.max(...cluster.map((p) => p.lane)) + 1; cluster.forEach((p) => (p.lanes = n)); out.push(...cluster); cluster = []; };
@@ -45,13 +55,12 @@ export const hhmm = (min: number) => `${String(Math.floor(min / 60) % 24).padSta
 export type TrackAction = 'start' | 'finish';
 
 // Meals and breaks aren't "the next task" (#73); same words as lib/reflow.mjs isBreak().
-const BREAKS = ['lunch', 'breakfast', 'brunch', 'dinner', 'supper', 'meal', 'snack', 'coffee', 'break'];
-export const isBreak = (summary?: string) => BREAKS.some((w) => new RegExp(`(^|[^\\p{L}\\p{N}])${w}($|[^\\p{L}\\p{N}])`, 'u').test(String(summary || '').toLowerCase()));
+const REFLOW_BREAKS = ['lunch', 'breakfast', 'brunch', 'dinner', 'supper', 'meal', 'snack', 'coffee', 'break'];
 
 // After an early Finish: the next work block today that starts later than now, if any.
 export function nextWork(day: Day, done: Placed, nowMin: number): Placed | null {
   return day.placed
-    .filter((x) => x !== done && x.e.uid !== done.e.uid && x.start > nowMin && x.e.busy && x.e.status !== 'CANCELLED' && !isBreak(x.e.summary))
+    .filter((x) => x !== done && x.e.uid !== done.e.uid && x.start > nowMin && x.e.busy && x.e.status !== 'CANCELLED' && !isBreak(x.e.summary, REFLOW_BREAKS))
     .sort((a, b) => a.start - b.start)[0] ?? null;
 }
 export type Track = { action?: TrackAction; open?: HomeData['timelog']['open'][number]; done?: HomeData['timelog']['done'][number] } | null;
@@ -88,7 +97,7 @@ export function readDay(data: HomeData, today: string): Day {
   const isPast = data.date < today;
   const deadlines = data.events.filter((e) => e.deadline && e.due).sort((a, b) => a.due!.localeCompare(b.due!) || (a.summary || '').localeCompare(b.summary || ''));
   const allDay = data.events.filter((e) => e.allDay && !e.deadline);
-  const placed = place(data.events.filter((e) => !e.allDay && !e.deadline));
+  const placed = place(data.events.filter((e) => !e.allDay && !e.deadline), data.break_words);
   const workStart = minutesOf(`0000-00-00T${data.work_start || '09:00'}`);
   const workEnd = minutesOf(`0000-00-00T${data.work_end || '17:00'}`);
   const free = isPast ? null : longestFree(placed, isToday ? Math.max(workStart, Math.ceil(nowMin / 15) * 15) : workStart, workEnd);

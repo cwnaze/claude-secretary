@@ -185,6 +185,7 @@ Estimates only suggest lengths for new blocks; nothing rewrites existing events.
 |---|---|---|
 | `ui_theme` | bronze | The `sec ui` dashboard's palette: `bronze`, `midnight`, `aubergine` or `deepsea`. Also set from the palette dots in the dashboard's top bar or its Settings page |
 | `ui_mode` | system | `system` follows the computer's light/dark setting; `dark` or `light` forces one |
+| `dial_break_words` | [breakfast, brunch, lunch, dinner, supper, break, meal, snack] | Whole words (or phrases) in a block's title that mark it as a meal or break, in any language. Those blocks sit on the day dial's outer ring and read quietly in the agenda, so the work blocks read as one band. `[]`: none |
 | `voice` | off | `on` lets you talk to the secretary from the dashboard chat (browser speech recognition and speech; Chrome sends audio to Google, Safari to Apple). Typing works either way |
 | `voice_name` | (blank) | Browser voice name for spoken replies; blank = the system voice. Up to 100 characters |
 | `voice_rate` | 1 | Speaking speed, 0.8 to 1.4 |

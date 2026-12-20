@@ -583,6 +583,7 @@ test('dashboard server: read-only API, localhost only, no path escapes', async (
     assert.deepEqual(d.drafts.map((x) => x.subject), ['Re: lease']);
     assert.equal(d.briefing.summary, 'Your afternoon is open.');
     assert.equal(d.permissions.send_email, 'off');
+    assert.ok(d.break_words.includes('lunch'), 'dial_break_words default reaches the dial');
     assert.ok(Array.isArray(d.events));
     const hw = d.events.find((e) => e.uid === 'event-assignment-9');
     assert.equal(hw.deadline, true); assert.equal(hw.due, '2026-11-10T23:59'); assert.equal(hw.busy, false);

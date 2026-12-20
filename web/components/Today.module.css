@@ -63,6 +63,16 @@ span.evBtn { cursor: default; }
 .ev[data-state='due'] .time { color: var(--alert); }
 .ev[data-state='free'] .time, .ev[data-state='free'] .what b { color: var(--ok); }
 .ev[data-hover] .what b { text-decoration: underline; text-decoration-color: var(--accent); }
+/* Each block's hue as a bar on its left edge, matching its dots on the dial (#69). Meals and
+   breaks get a quiet dotted mark and lighter text, like their place on the dial's outer ring. */
+.ev[style]::after { content: ''; position: absolute; left: 1px; top: 12px; bottom: 12px; width: 3px; border-radius: 2px; background: var(--tone); }
+.ev[style][data-state='past']::after { opacity: 0.45; }
+.ev[style][data-state='cancelled']::after { opacity: 0.25; }
+.ev[data-break]::after { content: ''; position: absolute; left: 1px; top: 12px; bottom: 12px; width: 0; border-left: 2px dotted var(--line); }
+/* Only the weight for every state; the color only for upcoming meals, so the past, cancelled and
+   now colors above still apply to meal rows. */
+.ev[data-break] .what b { font-weight: 500; }
+.ev[data-break][data-state='later'] .what b { color: var(--headline); }
 .notice { margin-top: 12px; color: var(--alert); font-size: 13.5px; }
 ul.notice li + li { margin-top: 4px; }
 .asOf { margin-top: 12px; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
