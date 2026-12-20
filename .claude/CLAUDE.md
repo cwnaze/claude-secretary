@@ -58,9 +58,9 @@ skills/secretary/scripts/lib/
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
   timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
-  duet.mjs      Claude Duet (#48): duetRoutines() from settings, duetSetup() (`sec duet setup`: checks, Remote Control command,
-                standing rule, routine texts), duetStatus() + duet_run rows from Log.md (`sec duet status`), validateDuetSettings()
-  schedule.mjs  LEGACY local scheduler: launchd plists / crontab lines running `claude -p "/secretary:briefing <kind> scheduled"`
+  unattended.mjs  scheduled runs (#66): sessionTools()/unattendedTools() (sec + connector read/draft tools, never gated ones),
+                triageTimes(), bankTimes(), pluginState(), RETIRED_SETTINGS (old Duet keys: read and ignored)
+  schedule.mjs  the local scheduler: launchd plists / crontab lines for morning, evening, triage, bank, study jobs
   study.mjs     study support (study_support: on): exam detection, scan, courses, plan placement, sync, reschedule, studyData() for `sec study status`, briefing-data and GET /api/study
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
@@ -194,19 +194,20 @@ false negatives over blocking read-only tools.
 **Change a permission default**: don't loosen `off` defaults for send_email / send_invites /
 contact_people. That is the product's core promise. Update README, safety.md, settings.md and tests together.
 
-## Claude Duet (always-on scheduler)
+## Scheduled runs (unattended mode)
 
-- Secretary hosts nothing. Claude Duet routines message the user's own Claude Code Remote Control
-  session (`claude remote-control --name "<duet_session_name>"` in the vault folder) with one slash
-  command ending in `duet` (`/secretary:briefing morning duet`, `/secretary:inbox triage duet`,
-  `/secretary:expenses sync duet`, `/secretary:study scan duet`).
-- Duet mode (core skill, "Duet mode"): no questions, drafts only at every permission level, never
-  `--confirmed`, no calendar/settings changes; finishes with `sec duet log <job>` (Log.md action
-  `duet_run`) and a ≤5-line plain summary. Keep this when editing those skills.
-- Routines are generated, never hard-coded: only for enabled features, from the user's settings
-  (`briefing_*`, `work_*`, `hard_stop`, `duet_*`, `study_scan_time`, Plaid linked). `sec duet setup`
-  and `sec duet status` are read-only.
-- `sec schedule` (launchd/cron) is the legacy fallback: keep it working, but point users to Duet.
+- `sec schedule install` writes launchd agents (macOS) or crontab lines (Linux) for the jobs
+  Settings.md asks for: `morning`/`evening` (`briefing_*` on `briefing_days`), `triage` (every
+  `triage_every_hours` in work hours on `work_days`, while an inbox is set up), `bank` (every 4 h
+  while a bank is linked), `study` (`study_scan_time`). Jobs are generated, never hard-coded.
+  Each runs `claude -p "/secretary:<skill> … scheduled" --permission-mode dontAsk --allowedTools …`
+  (`unattendedTools()`), or a global `sec` for `bank`/`study`.
+- Unattended mode (core skill): no questions, drafts only at every permission level, never
+  `--confirmed`, no calendar/settings changes, connectors needing a new sign-in go under Heads-up,
+  ≤5-line plain summary. A trailing `duet` is accepted as `scheduled`. Keep this when editing skills.
+- The Claude Duet integration was removed in 1.2.0 (#66). `duet`, `duet_session_name`,
+  `duet_triage_every_hours` in an old Settings.md are ignored (`RETIRED_SETTINGS`), `sec duet`
+  says it's gone.
 
 ## Dashboard
 
@@ -215,8 +216,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
   tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
   never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
-- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|duet|chat`, all
-  read-only; `/api/duet` is `duetView()` in `lib/duet.mjs` and carries no secrets); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
+- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|chat`, all
+  read-only); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
   (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
   capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must
   be no others:

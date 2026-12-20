@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed the Claude Duet integration (`sec duet`, the Duet settings and dashboard section). `sec schedule` is now the scheduler, no longer described as a legacy fallback: `sec schedule install` is the supported way to run jobs on their own and adds inbox triage (`triage_every_hours`) and bank sync jobs; scheduled runs use the connectors' read and draft tools by default and report connectors that need signing in again (#66).
+
 ## 1.1.1 — 2026-12-19
 - The pointer file (`~/.claude-secretary.json`, where API keys and feeds live) is changed under a lock file beside it, so a `sec` command and the dashboard saving at the same moment no longer drop each other's change (1.1.0 review, high). The Settings page's feed save and `sec init` now re-read it under that lock instead of writing back the copy they read earlier. A lock left by a crash is taken over.
 - `ui/` rebuilt.

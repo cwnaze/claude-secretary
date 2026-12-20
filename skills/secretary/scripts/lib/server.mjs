@@ -19,7 +19,6 @@ import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 import { dashboardTime, TimeError } from './timelog.mjs';
 import { studyData } from './study.mjs';
-import { duetView } from './duet.mjs';
 import { plaidSummary } from './plaid.mjs';
 import { createChatManager, chatView, ChatError, LIMITS as CHAT_LIMITS } from './chat.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
@@ -215,13 +214,6 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           const month = url.searchParams.get('month');
           if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json(res, 400, { error: 'bad_month', message: 'month must be YYYY-MM' });
           return json(res, 200, expensesData(cfg, { month }));
-        }
-        if (url.pathname === '/api/duet') {
-          let cfg;
-          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
-          let plaid = null;
-          try { plaid = plaidSummary(); } catch { /* reported by the bank panel */ }
-          return json(res, 200, duetView(cfg, { plaid, timeTracking: cfg.settings.time_tracking !== false, now: clock() }));
         }
         if (url.pathname === '/api/inbox') {
           let cfg;

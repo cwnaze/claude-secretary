@@ -16,7 +16,8 @@ import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { createResend, apiBase, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
-import { briefingJobs, claudeArgs, cronLine, plist, studyJob, scheduledJobs, KINDS } from '../skills/secretary/scripts/lib/schedule.mjs';
+import { briefingJobs, claudeArgs, cronLine, cronLines, plist, studyJob, triageJob, bankJob, scheduledJobs, KINDS } from '../skills/secretary/scripts/lib/schedule.mjs';
+import { unattendedTools } from '../skills/secretary/scripts/lib/unattended.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SEC = path.join(here, '..', 'skills', 'secretary', 'scripts', 'sec.mjs');
@@ -872,9 +873,13 @@ test('dashboard settings: patch Settings.md through validation, same-site JSON o
 test('schedule: jobs, claude args and job files come from settings', () => {
   const st = { ...defaultSettings(), briefing_evening: '', briefing_days: ['Mon', 'sun', 'mon'] };
   const jobs = briefingJobs(st);
-  assert.deepEqual(jobs, [{ kind: 'morning', time: '07:30', hour: 7, minute: 30, weekdays: [0, 1] }]);
+  assert.deepEqual(jobs, [{ kind: 'morning', time: '07:30', hour: 7, minute: 30, times: [{ time: '07:30', hour: 7, minute: 30 }], weekdays: [0, 1] }]);
   assert.equal(briefingJobs({ ...st, briefing_days: [] }).length, 0);
-  assert.deepEqual(claudeArgs('evening', st), ['-p', '/secretary:briefing evening scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)']);
+  // Default settings (connector inbox, no server named): Claude's Gmail connector's read/draft tools.
+  const GMAIL = ['search_threads', 'get_thread', 'get_message', 'list_labels', 'list_drafts', 'get_draft', 'create_draft', 'update_draft'].map((t) => `mcp__claude_ai_Gmail__${t}`);
+  assert.deepEqual(claudeArgs('evening', st), ['-p', '/secretary:briefing evening scheduled', '--permission-mode', 'dontAsk', '--allowedTools', 'Bash(sec *)', ...GMAIL]);
+  assert.deepEqual(claudeArgs('triage', defaultSettings()).slice(-GMAIL.length - 1), ['Bash(sec *)', ...GMAIL], 'scheduled triage can read mail out of the box');
+  assert.deepEqual(claudeArgs('evening', { ...st, email_backend: 'none' }).slice(-2), ['--allowedTools', 'Bash(sec *)'], 'no inbox: sec only');
   assert.throws(() => claudeArgs('morning', { ...st, briefing_allowed_tools: ["x'; rm -rf ~; '"] }), /aren't allowed/);
   const ctx = { claude: '/usr/local/bin/claude', cwd: '/v/Secretary', settings: st };
   // cron lines embed the log path under the home folder, which on Windows has \ and : and is
@@ -888,10 +893,10 @@ test('schedule: jobs, claude args and job files come from settings', () => {
   }
   // The daily study scan: only with study_support on and a study_scan_time; claude -p, or a global sec.
   assert.equal(studyJob(st), null, 'study off: no study job');
-  assert.deepEqual(scheduledJobs(st).map((j) => j.kind), ['morning']);
+  assert.deepEqual(scheduledJobs(st).map((j) => j.kind), ['morning', 'triage'], 'the default connector inbox gets triage');
   const stu = { ...st, study_support: 'on' };
-  assert.deepEqual(studyJob(stu), { kind: 'study', time: '06:30', hour: 6, minute: 30, weekdays: [0, 1, 2, 3, 4, 5, 6] });
-  assert.deepEqual(scheduledJobs(stu).map((j) => j.kind), ['morning', 'study']);
+  assert.deepEqual(studyJob(stu), { kind: 'study', time: '06:30', hour: 6, minute: 30, times: [{ time: '06:30', hour: 6, minute: 30 }], weekdays: [0, 1, 2, 3, 4, 5, 6] });
+  assert.deepEqual(scheduledJobs(stu).map((j) => j.kind), ['morning', 'triage', 'study']);
   assert.equal(studyJob({ ...stu, study_scan_time: '' }), null, 'blank time: off');
   assert.equal(studyJob({ ...stu, study_scan_time: 'off' }), null);
   assert.ok(KINDS.includes('study'), 'installed/remove cover the study job');
@@ -915,6 +920,38 @@ test('schedule: jobs, claude args and job files come from settings', () => {
   assert.equal((xmlText.match(/<key>Weekday<\/key>/g) || []).length, 2);
 });
 
+test('schedule (#66): inbox triage and bank sync jobs, unattended tools, hand-made jobs left alone', () => {
+  const st = { ...defaultSettings(), briefing_morning: '08:30', briefing_evening: '17:00', work_start: '09:00', work_end: '17:00', hard_stop: '18:00', triage_every_hours: 2, work_days: ['mon', 'tue', 'wed', 'thu', 'fri'] };
+  // Every 2 h from 09:00 to 17:00, minus slots within an hour of a brief (08:30, 17:00).
+  assert.deepEqual(triageJob(st).times.map((t) => t.time), ['11:00', '13:00', '15:00']);
+  assert.deepEqual(triageJob(st).weekdays, [1, 2, 3, 4, 5]);
+  assert.equal(triageJob({ ...st, triage_every_hours: 0 }), null, '0: only with the briefs');
+  assert.equal(triageJob({ ...st, email_backend: 'none', email_inboxes: [] }), null, 'no inbox: no triage');
+  // Bank sync only while a bank is linked; every 4 hours from work_start to hard_stop.
+  assert.equal(bankJob(st), null);
+  assert.deepEqual(bankJob(st, { plaidLinked: 1 }).times.map((t) => t.time), ['09:00', '13:00', '17:00']);
+  assert.deepEqual(scheduledJobs(st, { plaidLinked: 2 }).map((j) => j.kind), ['morning', 'evening', 'triage', 'bank']);
+  // Brief and triage runs get the connector read/draft tools when briefing_allowed_tools is left at
+  // its default; never a send or calendar write.
+  const gm = { ...st, email_inboxes: ['g'], inbox_g_provider: 'connector', inbox_g_server: 'claude_ai_Gmail', calendar_backend: 'connector' };
+  const args = claudeArgs('triage', gm);
+  assert.equal(args[1], '/secretary:inbox triage scheduled');
+  const tools = args.slice(args.indexOf('--allowedTools') + 1);
+  assert.ok(tools.includes('Bash(sec *)') && tools.includes('mcp__claude_ai_Gmail__search_threads') && tools.includes('mcp__claude_ai_Gmail__create_draft'));
+  assert.ok(tools.includes('mcp__claude_ai_Google_Calendar__list_events'));
+  assert.ok(!tools.some((x) => /send|reply|forward|create_event|update_event|delete_event/.test(x)), tools.join());
+  assert.deepEqual(unattendedTools({ ...gm, briefing_allowed_tools: ['Bash(sec *)', 'mcp__x__read_thing'] }), ['Bash(sec *)', 'mcp__x__read_thing'], 'a hand-set list wins');
+  assert.deepEqual(claudeArgs('bank', gm).slice(-2), ['--allowedTools', 'Bash(sec *)']);
+  const ctx = { claude: '/usr/local/bin/claude', cwd: '/v/Secretary', settings: gm };
+  const bj = bankJob(gm, { plaidLinked: 1 });
+  assert.match(plist(bj, { ...ctx, sec: '/opt/node/bin/sec' }), /<string>\/opt\/node\/bin\/sec<\/string>\n    <string>plaid<\/string>\n    <string>sync<\/string>/, 'a global sec syncs without a model call');
+  const tx = plist(triageJob(gm), ctx);
+  assert.equal((tx.match(/<key>Weekday<\/key>/g) || []).length, 5 * 3, 'one interval per day and time');
+  assert.match(tx, /inbox-triage\.log/);
+  if (process.platform !== 'win32') assert.equal(cronLines(triageJob(gm), ctx).length, 3);
+  for (const k of ['triage', 'bank']) assert.ok(KINDS.includes(k), `install/remove cover ${k}`);
+});
+
 test('CLI: briefing settings, schedule dry run and evening recap', () => {
   const { home, run } = sandbox();
   assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', 'briefing_evening=off').code, 0);
@@ -926,11 +963,12 @@ test('CLI: briefing settings, schedule dry run and evening recap', () => {
   assert.equal(run('init', '--non-interactive', '--set', "briefing_allowed_tools=Bash(sec *),mcp__x'y").code, 1);
 
   const show = run('schedule').json;
-  assert.deepEqual(show.wanted.map((j) => j.kind), ['morning']);
+  assert.deepEqual(show.wanted.map((j) => j.kind), ['morning', 'triage']);
   const env = (sched) => spawnSync(process.execPath, [SEC, 'schedule', 'install', '--dry-run', '--claude', '/usr/local/bin/claude'], { env: { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', SECRETARY_SCHEDULER: sched }, encoding: 'utf8' });
   if (process.platform !== 'win32') { // see the cron note in the schedule test
     const cron = JSON.parse(env('cron').stdout);
-    assert.equal(cron.dry_run, true); assert.equal(cron.lines.length, 1);
+    assert.equal(cron.dry_run, true); assert.equal(cron.lines.length, 4, 'morning, and triage at 09:00, 12:00 and 15:00');
+    assert.equal(cron.lines.filter((l) => l.includes("'/secretary:inbox triage scheduled'") && l.endsWith('# claude-secretary briefing triage')).length, 3);
   }
   const ld = JSON.parse(env('launchd').stdout);
   assert.ok(ld.files[0].file.startsWith(path.join(home, 'Library', 'LaunchAgents')));
