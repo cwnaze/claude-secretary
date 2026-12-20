@@ -5,7 +5,6 @@ import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
 import { FeaturesPanel, InboxKey, ScheduleRow } from './Features';
 import { BankPanel } from './Bank';
-import { DuetNote, DuetSetup } from './Duet';
 import { VoicePicker } from './VoicePicker';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
@@ -15,7 +14,8 @@ type Option = { value: string; label: string; hint?: string; swatch?: readonly [
 type Field =
   | { key: string; label: string; hint?: string; kind: 'text' | 'time' | 'tz' | 'list' | 'days' | 'bool' | 'voice' | 'rate'; placeholder?: string; clearable?: boolean }
   | { key: string; label: string; hint?: string; kind: 'number'; unit: string }
-  | { key: string; label: string; hint?: string; kind: 'choice'; options: Option[] };
+  | { key: string; label: string; hint?: string; kind: 'choice'; options: Option[] }
+  | { key: string; label: string; hint?: string; kind: 'multi'; options: Option[] };
 
 const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DAY_LABEL: Record<string, string> = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
@@ -28,7 +28,13 @@ const LEVELS: Option[] = [
 const OUTBOUND = ['permission_send_email', 'permission_send_invites', 'permission_contact_people'];
 
 const PERMISSIONS: Field[] = [
-  { key: 'permission_send_email', label: 'Send email', hint: 'Replies, recaps and nudges.', kind: 'choice', options: LEVELS },
+  {
+    key: 'email_mode', label: 'Email mode', kind: 'choice', options: [
+      { value: 'normal', label: 'Normal', hint: 'Sending follows the Send email setting below.' },
+      { value: 'draft_only', label: 'Draft only', hint: 'Locked to drafts: nothing can send email, whatever Send email says. Drafts still work, from the inbox and the chat.' },
+    ],
+  },
+  { key: 'permission_send_email', label: 'Send email', hint: 'Replies, recaps and nudges. Locked to Off while Email mode is Draft only.', kind: 'choice', options: LEVELS },
   { key: 'permission_send_invites', label: 'Send calendar invites', hint: 'Invitations that reach other people.', kind: 'choice', options: LEVELS },
   { key: 'permission_contact_people', label: 'Message people', hint: 'Slack, SMS and other channels.', kind: 'choice', options: LEVELS },
   { key: 'permission_manage_calendar', label: 'Change your calendar', hint: 'Create, move or delete your own events.', kind: 'choice', options: LEVELS },
@@ -76,17 +82,7 @@ const BRIEFINGS: Field[] = [
   { key: 'briefing_morning', label: 'Morning brief', hint: 'What to do today. Clear it to skip.', kind: 'time', clearable: true },
   { key: 'briefing_evening', label: 'Evening recap', hint: 'What got done, what is left, tomorrow. Clear it to skip.', kind: 'time', clearable: true },
   { key: 'briefing_days', label: 'On these days', kind: 'days' },
-];
-
-const DUET: Field = {
-  key: 'duet', label: 'Claude Duet', kind: 'choice', options: [
-    { value: 'off', label: 'Off', hint: 'Nothing runs on a schedule. Run briefings and triage yourself in Claude Code.' },
-    { value: 'on', label: 'On', hint: 'Duet messages your Claude Code session to run the routines below. Runs only draft; nothing is sent.' },
-  ],
-};
-const DUET_MORE: Field[] = [
-  { key: 'duet_session_name', label: 'Session name', hint: 'The Claude Code session Duet messages. Letters, numbers, spaces and . _ - only.', kind: 'text', placeholder: 'Secretary' },
-  { key: 'duet_triage_every_hours', label: 'Triage the inbox every', hint: 'During work hours. 0 triages only with the morning and evening briefs.', kind: 'number', unit: 'hours' },
+  { key: 'triage_every_hours', label: 'Triage the inbox every', hint: 'During work hours on work days, when an inbox is set up. 0 triages only with the morning and evening briefs.', kind: 'number', unit: 'hours' },
 ];
 
 const TIME: Field[] = [
@@ -100,6 +96,12 @@ const TIME: Field[] = [
     ],
   },
   { key: 'time_min_samples', label: 'Estimate after', hint: 'Finished blocks of a kind needed before Claude sizes new ones from them.', kind: 'number', unit: 'blocks' },
+  {
+    key: 'time_pull_next', label: 'Starting the next task early', kind: 'choice', options: [
+      { value: 'keep_end', label: 'Keep its end', hint: 'The next block starts now and still ends when it was going to.' },
+      { value: 'keep_length', label: 'Keep its length', hint: 'The next block keeps its length, and the blocks right after it move up too.' },
+    ],
+  },
 ];
 
 const CONNECTOR: Option[] = [{ value: 'connector', label: 'Connected' }, { value: 'none', label: 'None' }];
@@ -145,7 +147,27 @@ const VOICE_MORE: Field[] = [
   { key: 'voice_handsfree', label: 'Hands-free', hint: 'Keeps listening after each reply, so you can just keep talking.', kind: 'bool' },
 ];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, DUET, ...DUET_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const NEWS: Field = {
+  key: 'news', label: 'News in the morning brief', kind: 'choice', options: [
+    { value: 'off', label: 'Off' },
+    { value: 'on', label: 'On', hint: 'The last 24 hours per topic from the GDELT Project, with each outlet marked left, center or right by AllSides ratings, so stories covered across the spectrum come first.' },
+  ],
+};
+// Same keys as PRESETS in lib/news.mjs.
+const NEWS_MORE: Field[] = [
+  {
+    key: 'news_topics', label: 'Topics', hint: 'Up to 8 topics in all, with your own below.', kind: 'multi', options: [
+      { value: 'us', label: 'US news' }, { value: 'world', label: 'Breaking world news' }, { value: 'politics', label: 'US politics' },
+      { value: 'ai', label: 'AI' }, { value: 'tech', label: 'Technology' }, { value: 'security', label: 'Cybersecurity' },
+      { value: 'trade', label: 'Global trade' }, { value: 'business', label: 'Business and markets' }, { value: 'science', label: 'Science' },
+      { value: 'health', label: 'Health' }, { value: 'climate', label: 'Climate' },
+    ],
+  },
+  { key: 'news_custom_topics', label: 'Your own topics', hint: 'Each is searched as one phrase, such as global supply chain. Separate with commas.', kind: 'list' },
+  { key: 'news_stories_per_topic', label: 'Stories per topic', kind: 'number', unit: 'stories' },
+];
+
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, NEWS, ...NEWS_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 // Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
 const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
@@ -371,21 +393,15 @@ export function SettingsForm() {
 
           <Section id="briefings" title="Automatic briefings" aside="Times for the morning and evening briefs">
             {rows(BRIEFINGS)}
-            <div className={s.row}>
-              <div className={s.label}><span>On a schedule</span><small>Claude Duet is the recommended way to run them. The local scheduler below still works without it.</small></div>
-              <div className={s.control}><DuetNote job="morning">Or install the local scheduler below.</DuetNote></div>
-            </div>
             <ScheduleRow dirty={dirty.length > 0} />
             <ReadOnly label="Tools a scheduled run may use" hint="Edit in Settings.md. Kept off this page because it decides what an unattended run can do.">
               <ul className={s.tools}>{view.read_only.briefing_allowed_tools.map((t) => <li key={t}><code className={s.code}>{t}</code></li>)}</ul>
             </ReadOnly>
           </Section>
 
-          <Section id="duet" title="Claude Duet" aside="Runs briefs, triage, bank sync and the study scan on a schedule">
-            {rows([DUET])}
-            {String(draft.duet) === 'on' && rows(DUET_MORE)}
-            {String(draft.duet) !== String(view.values.duet) && <p className={s.sub}>Save to {String(draft.duet) === 'on' ? 'see the setup steps' : 'turn Duet off'}.</p>}
-            <DuetSetup on={String(view.values.duet) === 'on'} version={view.version} />
+          <Section id="news" title="News" aside="A balanced look at the last 24 hours">
+            {rows([NEWS])}
+            {String(draft.news) === 'on' && rows(NEWS_MORE)}
           </Section>
 
           <Section id="voice" title="Voice" aside="Talk with the secretary from the chat button">
@@ -588,6 +604,21 @@ function Row({ f, value, text, errors, changed, onValue, onText }: {
       );
       break;
     }
+    case 'multi': {
+      const picked = (value as string[]) ?? [];
+      control = (
+        <div className={s.days} role="group" aria-labelledby={`${id}-l`} aria-describedby={hintId}>
+          {f.options.map((o) => (
+            <label key={o.value} className={s.day}>
+              <input type="checkbox" checked={picked.includes(o.value)}
+                onChange={(e) => onValue(f.key, e.target.checked ? [...picked, o.value] : picked.filter((x) => x !== o.value))} />
+              <span>{o.label}</span>
+            </label>
+          ))}
+        </div>
+      );
+      break;
+    }
     case 'bool':
       control = (
         <label className={s.check}>
@@ -644,7 +675,7 @@ function Row({ f, value, text, errors, changed, onValue, onText }: {
         value={String(value ?? '')} onChange={(e) => onValue(f.key, e.target.value)} />;
   }
 
-  const groupLike = f.kind === 'choice' || f.kind === 'days';
+  const groupLike = f.kind === 'choice' || f.kind === 'days' || f.kind === 'multi';
   return (
     <div className={s.row} data-changed={changed || undefined}>
       <div className={s.label}>
