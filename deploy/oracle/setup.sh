@@ -4,7 +4,7 @@
 #                                                 bash setup.sh --public   (no Cloudflare: Caddy + passphrase)
 # It installs packages and opens ports on this machine only. It never signs in to anything: the
 # Claude login, the Cloudflare tunnel token and your vault's git access are steps you do yourself
-# (see the hosting setup guide). Safe to run again.
+# (see docs/hosting.md). Safe to run again.
 set -euo pipefail
 
 PUBLIC=0
@@ -53,7 +53,7 @@ fi
 
 cat <<NEXT
 
-Done. Next steps:
+Done. Next steps (docs/hosting.md has the details):
   1. claude auth login              sign in with your claude.ai account (paste the code back here)
   2. git clone <your vault repo> ~/vault, then: sec init --vault ~/vault
 NEXT

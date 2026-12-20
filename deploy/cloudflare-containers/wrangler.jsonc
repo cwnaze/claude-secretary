@@ -1,5 +1,5 @@
 // All-Cloudflare setup: the secretary in a Cloudflare Container, behind Cloudflare Access.
-// Needs the Workers Paid plan ($5/month) plus usage; Cloudflare's Containers pricing page has the rates
+// Needs the Workers Paid plan ($5/month) plus usage; see docs/hosting.md for the cost and the limits
 // (the container's disk is wiped whenever it sleeps, so the vault lives in git).
 // Deploy from this folder with Docker running:  npx wrangler deploy
 {
