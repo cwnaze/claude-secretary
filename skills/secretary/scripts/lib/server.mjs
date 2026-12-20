@@ -166,7 +166,7 @@ async function passwordRoute(req, res, url, hosting, auth) {
   return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(hosting, r.token, Math.floor(auth.pw.ttlMs / 1000)) });
 }
 
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl } = {}) {
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined } = {}) {
   const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
   const chats = chat || createChatManager({ getConfig });
   const auth = createAuth(hosting, { fetchImpl, clock });
@@ -202,7 +202,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         try {
           const body = await readJson(req, MAX_ACTION_BODY);
-          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock() }));
+          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock(), connectorClaude }));
         } catch (e) {
           if (e.status === 413) res.setHeader('Connection', 'close');
           if (e instanceof ActionError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });

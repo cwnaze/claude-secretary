@@ -350,6 +350,21 @@ export function InboxLine({ data, today }: { data: HomeData; today: string }) {
 
 /* ---------- Agenda: the dial's accessible twin ---------- */
 
+// "Google Calendar · updated 3 min ago", or why it can't be read (#64).
+function ConnectorLine({ c, now, onRefresh, refreshing }: { c: NonNullable<HomeData['connector']>; now: string; onRefresh?: () => void; refreshing?: boolean }) {
+  const ago = c.as_of ? Math.max(0, Math.round((Date.parse(`${now}:00Z`) - Date.parse(`${c.as_of}:00Z`)) / 60000)) : null;
+  const when = ago === null ? 'not read yet' : ago < 1 ? 'updated just now' : ago < 60 ? `updated ${ago} min ago` : ago < 1440 ? `updated ${Math.round(ago / 60)} h ago` : `updated ${shortDate(c.as_of!.slice(0, 10))}`;
+  return (
+    <>
+      {c.error_text && <p className={s.notice} role="alert">{c.error_text}</p>}
+      <p className={s.asOf}>
+        <span>{c.label} · {refreshing ? 'reading…' : when}</span>
+        {onRefresh && <button type="button" className="btn" data-small disabled={refreshing} aria-busy={refreshing || undefined} onClick={onRefresh}>Refresh</button>}
+      </p>
+    </>
+  );
+}
+
 export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, trackError, onRefresh, refreshing }: {
   data: HomeData; day: Day; hover: string | null; onHover: (k: string | null) => void;
   onOpen: (e: CalEvent) => void; onTrack: (p: Placed, a: TrackAction) => void; pending: string | null; trackError: string | null;
@@ -367,7 +382,7 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
     const sub = [
       t?.open ? `started ${t.open.start.slice(11, 16)} · ${duration(Math.max(0, t.open.elapsed_min))} so far` : t?.done ? `done in ${duration(t.done.actual_min)}` : null,
       usually && `usually ${duration(usually)}`,
-      e.location, e.source && e.source !== 'main' && 'feed', !e.busy && 'free', e.status === 'CANCELLED' && 'cancelled',
+      e.location, e.source && e.source !== 'main' && !e.source.startsWith('connector:') && 'feed', !e.busy && 'free', e.status === 'CANCELLED' && 'cancelled',
     ].filter(Boolean).join(' · ');
     items.push({
       at: p.start,
@@ -425,12 +440,12 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
         <span>agenda</span>
         <b>week {isoWeek(data.date)} · {count === 0 ? 'nothing scheduled' : plural(count, 'event')}{day.free ? ` · ${duration(day.free.end - day.free.start)} open` : ''}</b>
       </h2>
-      {data.calendar_backend === 'connector' && <p className={s.notice}>Your main calendar is a connector, so only your read-only feeds show here. Ask Claude for the full day.</p>}
+      {data.connector && <ConnectorLine c={data.connector} now={data.now} onRefresh={onRefresh} refreshing={refreshing} />}
       {trackError && <p className={s.notice} role="alert">{trackError}</p>}
       {data.calendar_as_of && (
         <p className={s.asOf}>
           <span>Calendar feeds as of {data.calendar_as_of.slice(0, 10) === data.now.slice(0, 10) ? '' : `${shortDate(data.calendar_as_of.slice(0, 10))}, `}{hhmm(minutesOf(data.calendar_as_of))}</span>
-          {onRefresh && <button type="button" className="btn" data-small disabled={refreshing} aria-busy={refreshing || undefined} onClick={onRefresh}>Refresh</button>}
+          {onRefresh && !data.connector && <button type="button" className="btn" data-small disabled={refreshing} aria-busy={refreshing || undefined} onClick={onRefresh}>Refresh</button>}
         </p>
       )}
       {data.calendar_warnings.length > 0 && <ul className={s.notice}>{data.calendar_warnings.map((w) => <li key={w}>{w}</li>)}</ul>}

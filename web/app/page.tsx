@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { TopBar, homeCounts } from '@/components/TopBar';
 import { Dial } from '@/components/Dial';
 import { Agenda, BriefingPanel, EarlyPanel, type Early, HeldPanel, InboxLine, LedgerPanel, NowPanel, PeoplePanel, Stepper, dayName, useStepper } from '@/components/Today';
@@ -86,11 +86,31 @@ export default function Home() {
 
   // Refresh: the server downloads the calendar feeds again now (skipping its cache), then the page reloads (#74, #77).
   const [refreshing, setRefreshing] = useState(false);
+  // With a connector calendar (#64) it also reads the connector again (a short read-only Claude run).
+  const connectorOn = state.status === 'ready' && !!state.data.connector;
+  const syncConnector = useCallback(async () => {
+    try {
+      await fetch('/api/calendar/connector-sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', body: '{}' });
+    } catch { /* the reload below shows offline */ }
+  }, []);
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    try { await fetch(`/api/home?refresh=1${date ? `&date=${date}` : ''}`, { cache: 'no-store' }); } catch { /* the reload below shows offline */ }
-    setRefresh((n) => n + 1); setRefreshing(false);
-  }, [date]);
+    try {
+      await Promise.all([
+        fetch(`/api/home?refresh=1${date ? `&date=${date}` : ''}`, { cache: 'no-store' }).catch(() => null),
+        connectorOn ? syncConnector() : null,
+      ]);
+    } finally { setRefresh((n) => n + 1); setRefreshing(false); }
+  }, [date, connectorOn, syncConnector]);
+  // A stale connector copy is read again once when the page opens (connector_cache_minutes).
+  const autoSynced = useRef(false);
+  const stale = state.status === 'ready' && !!state.data.connector?.stale;
+  useEffect(() => {
+    if (!stale || autoSynced.current) return;
+    autoSynced.current = true;
+    setRefreshing(true);
+    syncConnector().finally(() => { setRefresh((n) => n + 1); setRefreshing(false); });
+  }, [stale, syncConnector]);
 
   const go = useCallback((d: string | null) => {
     setDate(d); setHover(null);

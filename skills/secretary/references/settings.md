@@ -40,6 +40,8 @@ backends", "Several inboxes" and "Bank sync" below.
 | Key | Default | Meaning |
 |---|---|---|
 | `calendar_backend` | remote-ics | `remote-ics` or `connector` |
+| `calendar_connector` | claude_ai_Google_Calendar | The MCP server name of the calendar connector (`mcp__<name>__list_events`), used with `calendar_backend: connector` |
+| `connector_cache_minutes` | 15 | With `calendar_backend: connector`, the dashboard reads the connector's events again (a short `claude -p` on your plan) when its copy is older than this. `0`: only on Refresh or `sec ics connector sync` |
 | `calendar_file` | `<root>/calendar.ics` | Local master ICS (remote-ics) |
 | `calendar_public_url` | — | URL clients subscribe to; used by `sec ics pull` |
 | `calendar_bucket` / `calendar_key` | — | Filled into `{bucket}` / `{key}` |

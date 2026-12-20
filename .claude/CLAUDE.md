@@ -45,6 +45,8 @@ skills/secretary/scripts/lib/
   tz.mjs        Intl-based zone math: zonedToUtc, partsInTz, parseWhen ("today", "+3d", "2026-11-10T14:00")
   ics.mjs       RFC 5545 parse, RRULE expansion, freeSlots, byte-preserving add/rewrite/patch of VEVENTs
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
+  connector-cal.mjs  connector calendar (#64): read-only `claude -p` fetch of the connector's events into
+                ~/.cache/claude-secretary/connector-events.json (600), `sec ics connector status|sync|store`, merged in collectEvents
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
   email.mjs     inboxes(): email_inboxes + inbox_<name>_<field> keys (or legacy email_backend → one "default" inbox),
                 pickInbox/defaultInbox/ownAddresses, per-inbox key lookup, API_BACKENDS registry (resend today)
@@ -236,7 +238,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      only appends one row to that day's `timelog` note. Body `action`, `uid`, `summary`, `start`;
      must name a timed block on today's calendar; the time is the server's clock.
   3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
-     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`).
+     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
+     `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault).
      Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
      e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same
      gate: `checkGate()` for calendar writes (`off` → 403, `ask` → 428 until `confirmed: true`),

@@ -34,6 +34,8 @@ export function defaultSettings() {
     organize_by: 'folders',
     tag_prefix: 'secretary',
     calendar_backend: 'remote-ics',
+    calendar_connector: 'claude_ai_Google_Calendar',
+    connector_cache_minutes: 15,
     calendar_file: '',
     calendar_bucket: '',
     calendar_key: '',
@@ -267,6 +269,9 @@ Each outbound action is one of:
   \`calendar_publish_command\` to upload it (default: Cloudflare R2 via wrangler).
   Placeholders: \`{file}\`, \`{bucket}\`, \`{key}\`.
 - **calendar_backend: connector** — Claude uses a connected calendar tool (Google, Outlook).
+  **calendar_connector** names it (default \`claude_ai_Google_Calendar\`). The dashboard and
+  \`sec ics list\` show its events from a local copy, read again when it's older than
+  **connector_cache_minutes** (default 15; 0 = only on Refresh) by a short read-only Claude run.
 - **calendar_feeds** — extra read-only ICS URLs (e.g. Canvas, iCloud public calendar
   links) counted as busy time. Works on any computer. Not stored in this note: feed
   links often contain private keys, so they're kept in \`~/.claude-secretary.json\` on

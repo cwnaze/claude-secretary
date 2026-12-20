@@ -117,6 +117,9 @@ export function validateSettings(s) {
   if (!['folders', 'tags'].includes(s.organize_by)) errs.push('organize_by must be folders or tags');
   if (!/^[A-Za-z0-9_\-/]+$/.test(String(s.tag_prefix))) errs.push('tag_prefix may only contain letters, numbers, _ - /');
   if (!['remote-ics', 'connector'].includes(s.calendar_backend)) errs.push('calendar_backend must be remote-ics or connector');
+  if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(s.calendar_connector ?? 'claude_ai_Google_Calendar'))) errs.push('calendar_connector must be an MCP server name (letters, numbers, _ . -), e.g. claude_ai_Google_Calendar');
+  const cm = Number(s.connector_cache_minutes ?? 15);
+  if (!Number.isInteger(cm) || cm < 0 || cm > 1440) errs.push('connector_cache_minutes must be a whole number from 0 to 1440');
   if (!['off', 'suggest', 'auto'].includes(String(s.contacts_from_email))) errs.push('contacts_from_email must be off, suggest or auto');
   // not tied to this machine's OS: Settings.md may sync to a Mac and a PC; non-Macs warn at read time
   if (!['off', 'macos'].includes(s.calendar_apple)) errs.push('calendar_apple must be off or macos');
