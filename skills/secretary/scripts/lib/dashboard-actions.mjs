@@ -12,6 +12,7 @@ import { planPreview, bookPlan, markSession } from './study-book.mjs';
 import { recordGrade, standingFor, whatIf, parseScore } from './grades.mjs';
 import { detectEngram } from './engram.mjs';
 import { collectEvents, calendarFile } from './calendar.mjs';
+import { syncOnce } from './connector-cal.mjs';
 import { timeStats, timeRecords } from './timelog.mjs';
 import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
@@ -329,10 +330,10 @@ export function timeView(cfg, { days = 0, now = Date.now() } = {}) {
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'schedule',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'schedule', 'calendar/connector-sync',
 ];
 
-export async function runAction(cfg, name, body, { links, now } = {}) {
+export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
   try {
     switch (name) {
       case 'study/preview': fields(body, ['pattern']); return await coursePreview(cfg, text(body, 'pattern', { max: 160 }));
@@ -349,6 +350,13 @@ export async function runAction(cfg, name, body, { links, now } = {}) {
       case 'email/key': return emailKey(cfg, body);
       case 'email/test': return await emailTest(cfg, body);
       case 'schedule': return scheduleAction(cfg, body);
+      // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing
+      // written to the calendar or the vault. One at a time, at most every 30 seconds.
+      case 'calendar/connector-sync': {
+        fields(body, []);
+        if (cfg.settings.calendar_backend !== 'connector') throw new ActionError(409, 'not_connector', 'Your calendar is not a connector.');
+        return await syncOnce(cfg, { ...(connectorClaude !== undefined ? { claude: connectorClaude } : {}), ...(now ? { now } : {}) });
+      }
       default: throw new ActionError(404, 'not_found', 'No such action');
     }
   } catch (e) {

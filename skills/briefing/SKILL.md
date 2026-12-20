@@ -32,7 +32,14 @@ neither, pick by local time: before 15:00 morning, otherwise evening.
      too). Mention new bank expenses in one line; on an error, say the bank needs
      attention (expenses skill) and carry on.
    - If `calendar_backend` is `connector`: fetch the same day's events from the
-     calendar tool and merge with the feed events from `briefing-data`.
+     calendar tool and merge with the feed events from `briefing-data` (which may
+     already hold a cached copy of them: match by title and start). Then save what
+     you read for the dashboard with
+     `sec ics connector store --json '{"events":[{"uid":…,"summary":…,"start":…,"end":…,"all_day":false,"location":…,"calendar":…,"status":…,"busy":true}]}'`
+     (times as given by the tool; a single quote inside a title as `'\''`). If the
+     calendar tool says it needs to be connected or signed in again, run
+     `sec ics connector store --json '{"error":"reauth"}'` and put "Run /mcp to
+     reconnect your calendar" under Heads-up.
    - **Email, every inbox** in `briefing-data`'s `email_inboxes` (one `default`
      inbox when only `email_backend` is set):
      - `connector` inboxes: search the email tool (its `server`, if set) for

@@ -204,7 +204,12 @@ Two backends:
   Subscribed calendars are read-only in your calendar app, and changes appear
   on its next refresh.
 - **connector** — Google Calendar, Outlook and similar, through Claude's
-  connectors or MCP servers.
+  connectors or MCP servers. The dashboard, `sec ics list` and briefs show its
+  events from a local copy (in `~/.cache/claude-secretary`, not the vault), read
+  again by a short read-only Claude run when it's older than
+  `connector_cache_minutes` (default 15) or when you press Refresh, and saved
+  by briefs as they go. If the connector needs signing in again, the dashboard
+  says so (run `/mcp` in Claude Code).
 
 With either backend you can add extra read-only feeds (Canvas, iCloud public
 calendar links…) that count as busy time.

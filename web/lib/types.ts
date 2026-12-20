@@ -55,6 +55,8 @@ export interface HomeData {
   events: CalEvent[];
   calendar_warnings: string[];
   calendar_as_of: string | null; // when the oldest calendar feed copy shown was downloaded, local "YYYY-MM-DDTHH:MM"
+  // calendar_backend: connector (#64): the local copy of the connector's events. null otherwise.
+  connector?: { label: string; server: string; as_of: string | null; events: number; error: string | null; error_text: string | null; stale: boolean; cache_minutes: number } | null;
   timelog: Timelog;
   briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null } | null;
   duet?: { on: boolean; health?: 'set_up' | 'running' | 'stale'; last_brief?: { job: string; when: string } | null; last_run?: { job: string; when: string } | null };

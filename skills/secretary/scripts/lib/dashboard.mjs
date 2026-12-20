@@ -7,6 +7,7 @@ import { readNoteText } from './yaml.mjs';
 import { ACTIONS, permission } from './config.mjs';
 import { inboxes } from './email.mjs';
 import { collectEvents } from './calendar.mjs';
+import { connectorStatus } from './connector-cal.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
@@ -246,6 +247,7 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     timelog: dashboardTimelog(cfg, now),
     calendar_warnings: cal.warnings,
     calendar_as_of: cal.feeds_as_of ? formatLocal(cal.feeds_as_of, tz) : null,
+    connector: connectorStatus(st, now), // calendar_backend: connector (#64): cache age, error, stale
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
     duet: (() => { let plaid = null; try { plaid = plaidSummary(); } catch { /* none */ } try { return duetIndicator(cfg, { now, plaid }); } catch { return { on: false }; } })(),

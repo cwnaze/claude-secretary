@@ -12,6 +12,7 @@ const fold = (x) => (process.platform === 'darwin' || process.platform === 'win3
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
 import { readMain, writeMain, backup, collectEvents, refreshFeeds, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
+import { connectorStatus, storeEvents, storeError, syncOnce } from './lib/connector-cal.mjs';
 import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
 import { parseInlineList } from './lib/yaml.mjs';
 import { upsertPeople } from './lib/people.mjs';
@@ -126,6 +127,12 @@ Calendar (remote-ics backend; feeds and Apple Calendar are read with both backen
   ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N] [--refresh]
   ics refresh                     Download every calendar feed again now (feeds are cached 15 minutes;
                                   run it after changing a calendar through a connector). --refresh does the same first
+  ics connector [status]          calendar_backend connector (#64): the cached connector events (when, how many,
+                                  last error). The dashboard, ics list/free and briefing-data use this cache
+  ics connector sync              Read the connector's events (yesterday to +14 days) now through a short
+                                  claude -p run with only its read tools (uses your Claude plan)
+  ics connector store [--json J]  Save {"events":[{uid,summary,start,end,all_day,location,calendar,status,busy}]}
+                                  (--json or stdin), after a brief or triage has read the calendar anyway
   ics show <uid>
   ics add --summary S (--start T --end T | --start T --duration MIN | --all-day --date D [--end-date D])
           [--location L] [--description D] [--confirmed] [--publish]
@@ -773,7 +780,26 @@ async function icsCommand(cfg, sub, rest, flags) {
       if (feeds.some((f) => !f.ok)) process.exitCode = 1;
       return;
     }
-    default: throw new Error('Usage: ics list|free|refresh|show|add|update|delete|publish|pull');
+    case 'connector': {
+      if (s.calendar_backend !== 'connector') throw new Exit(1, 'ics connector needs calendar_backend: connector');
+      const action = rest[0] || 'status';
+      if (action === 'status') { out(connectorStatus(s)); return; }
+      if (action === 'sync') {
+        const r = await syncOnce(cfg, { minGapMs: 0 });
+        out(r);
+        if (!r.ok) process.exitCode = 1;
+        return;
+      }
+      if (action === 'store') {
+        let raw;
+        try { raw = JSON.parse(flags.json !== undefined && flags.json !== true ? String(flags.json) : readStdin()); } catch { throw new Exit(1, 'ics connector store: --json (or stdin) must be JSON like {"events":[...]}'); }
+        if (raw && typeof raw.error === 'string') { storeError(s, raw.error === 'reauth' ? 'reauth' : 'connector_error'); out({ stored: 0, error: raw.error }); return; }
+        out({ ...storeEvents(s, raw), status: connectorStatus(s) });
+        return;
+      }
+      throw new Error('Usage: ics connector [status|sync|store]');
+    }
+    default: throw new Error('Usage: ics list|free|refresh|connector|show|add|update|delete|publish|pull');
   }
 }
 
