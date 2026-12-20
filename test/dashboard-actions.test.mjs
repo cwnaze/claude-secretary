@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
 import { loadConfig } from '../skills/secretary/scripts/lib/config.mjs';
+import { resetSyncState } from '../skills/secretary/scripts/lib/connector-cal.mjs';
 
 process.env.ENGRAM_CONFIG = path.join(os.tmpdir(), `no-engram-${process.pid}.json`);
 
@@ -61,7 +62,7 @@ function mocks() {
   return { plaid, resend, got };
 }
 
-async function setup(t, extra = []) {
+async function setup(t, extra = [], { connectorClaude } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-actions-'));
   const m = mocks();
   const pp = await listen(m.plaid, 0); const rp = await listen(m.resend, 0);
@@ -81,7 +82,7 @@ async function setup(t, extra = []) {
   const r = run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${ics}`,
     '--set', `term_end=${day(60)}`, '--set', 'study_preferred_times=08:00-22:00', '--set', 'study_days=sun,mon,tue,wed,thu,fri,sat', ...extra.flatMap((x) => ['--set', x]));
   assert.equal(r.code, 0, r.err);
-  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig() });
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig(), ...(connectorClaude ? { connectorClaude } : {}) });
   const port = await listen(server, 0);
   const origin = `http://localhost:${port}`;
   const post = async (name, body, headers = {}) => {
@@ -278,57 +279,80 @@ test('dashboard actions: schedule install needs the confirm step; features and t
   assert.equal((await get('/api/time?days=12')).status, 400);
 });
 
-test('GET /api/duet: setup, status and test in one read; routines only for features that are on; no secrets', async (t) => {
+test('Claude Duet is gone (#66): no /api/duet, no `sec duet`, old settings ignored', async (t) => {
   const { get, post, run, home } = await setup(t, ['email_backend=resend', 'resend_from=a@b.co']);
-  // Secrets on this computer must never reach the view.
-  assert.equal((await post('email/key', { key: RKEY })).status, 200);
-  let d = await get('/api/duet');
-  assert.equal(d.status, 200);
-  assert.equal(d.json.duet, 'off');
-  assert.equal(d.json.health, 'off');
-  assert.equal(d.json.test.message, '/secretary:secretary ping duet');
-  assert.equal(d.json.text, undefined, 'the CLI text is not sent');
-  assert.deepEqual(d.json.routines.map((r) => r.id), ['morning', 'evening', 'triage']);
-  assert.ok(!d.text.includes(RKEY) && !d.text.includes(RKEY.slice(-8)));
-
-  // Turn it on through the existing settings endpoint, with validation.
+  assert.equal((await get('/api/duet')).status, 404);
+  const r = run('duet', 'setup');
+  assert.equal(r.code, 1);
+  assert.match(r.err, /removed in 1\.2\.0.*sec schedule install/);
+  // An old Settings.md that still carries the Duet keys loads, saves and validates.
+  const sp = path.join(home, 'V', 'Secretary', 'Settings.md');
+  fs.writeFileSync(sp, fs.readFileSync(sp, 'utf8').replace(/^---\n/, '---\nduet: on\nduet_session_name: Desk Mac\nduet_triage_every_hours: 2\n'));
+  assert.equal(run('check').code, 0);
+  assert.equal(run('init', '--non-interactive', '--set', 'duet=on', '--set', 'duet_triage_every_hours=2').code, 0, 'accepted and ignored');
   const v = (await get('/api/settings')).json;
-  assert.equal(v.values.duet, 'off');
-  const bad = await post('settings', { version: v.version, changes: { duet: 'on', duet_session_name: 'bad;name', duet_triage_every_hours: 20 } });
-  assert.equal(bad.status, 422);
-  assert.ok(bad.json.errors.some((e) => /duet_session_name/.test(e)));
-  assert.ok(bad.json.errors.some((e) => /duet_triage_every_hours/.test(e)));
-  const ok = await post('settings', { version: v.version, changes: { duet: 'on', duet_session_name: 'Desk Mac', duet_triage_every_hours: 0 } });
+  assert.equal(v.values.duet, undefined, 'not on the Settings page');
+  assert.equal(v.values.triage_every_hours, 3);
+  const ok = await post('settings', { version: v.version, changes: { triage_every_hours: 2 } });
   assert.equal(ok.status, 200, ok.text);
-  const v2 = (await get('/api/settings')).json;
-  assert.equal(v2.values.duet, 'on');
-  assert.equal(v2.values.duet_session_name, 'Desk Mac');
-  assert.equal(v2.values.duet_triage_every_hours, 0);
-
-  d = await get('/api/duet');
-  assert.equal(d.json.duet, 'on');
-  assert.equal(d.json.health, 'set_up');
-  assert.equal(d.json.session_name, 'Desk Mac');
-  assert.deepEqual(d.json.routines.map((r) => r.id), ['morning', 'evening'], 'triage every 0 h: only with the briefs');
-  assert.match(d.json.remote_control.start, /claude remote-control --name 'Desk Mac'/);
-  assert.match(d.json.standing_rule, /"Desk Mac"/);
-  assert.ok(d.json.session_tools.includes('Bash(sec *)'));
-  for (const r of d.json.routines) {
-    for (const k of ['id', 'name', 'message', 'times', 'days', 'does', 'duet_text', 'state', 'last_run', 'expected']) assert.ok(k in r, `${r.id}.${k}`);
-    assert.equal(r.state, 'never');
-  }
-  assert.equal(d.json.test.received, false);
-
-  // A logged run and a ping show up.
-  assert.equal(run('duet', 'log', 'ping', '--summary', 'Secretary is connected').code, 0);
-  assert.equal(run('duet', 'log', 'morning', '--summary', 'Brief written').code, 0);
-  d = await get('/api/duet');
-  assert.equal(d.json.test.received, true);
-  assert.equal(d.json.routines.find((r) => r.id === 'morning').last_run, d.json.recent_runs[0].when);
-  assert.deepEqual(d.json.recent_runs.map((r) => r.job), ['morning', 'ping']);
+  assert.equal(ok.json.schedule_changed, true);
+  assert.equal((await post('settings', { version: ok.json.settings.version, changes: { triage_every_hours: 20 } })).status, 422);
   const home2 = await get('/api/home');
-  assert.equal(home2.json.duet.on, true);
-  assert.equal(home2.json.duet.last_brief.job, 'morning');
-  assert.ok(!fs.readFileSync(path.join(home, 'V', 'Secretary', 'Log.md'), 'utf8').includes(RKEY));
-  assert.equal((await post('duet', {})).status, 405, 'read-only');
+  assert.equal(home2.json.duet, undefined);
+  // The schedule now carries inbox triage (an inbox is set up).
+  const f = (await get('/api/features')).json;
+  assert.ok(f.schedule.wanted.some((j) => j.kind === 'triage'), JSON.stringify(f.schedule.wanted));
+});
+
+// A fake `claude -p --output-format json` for the connector calendar (#64): one event today.
+const FAKE_CONNECTOR = `#!/usr/bin/env node
+const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+require('fs').appendFileSync(process.env.FAKE_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');
+process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify({ events: [{ uid: 'g1', summary: 'Supabase sync', start: day + 'T09:00:00-05:00', end: day + 'T11:00:00-05:00' }] }) }));
+`;
+
+test('dashboard actions: calendar/connector-sync reads the connector calendar again, same-site only, nothing written', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-conn-fake-'));
+  const fake = path.join(dir, 'claude'); fs.writeFileSync(fake, FAKE_CONNECTOR, { mode: 0o755 });
+  const log = path.join(dir, 'fake.log'); fs.writeFileSync(log, '');
+  const prevLog = process.env.FAKE_LOG; process.env.FAKE_LOG = log;
+  resetSyncState();
+  t.after(() => { if (prevLog === undefined) delete process.env.FAKE_LOG; else process.env.FAKE_LOG = prevLog; resetSyncState(); });
+  const { post, get, port, vaultText, home } = await setup(t, ['calendar_backend=connector'], { connectorClaude: fake });
+  const runs = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length;
+  const url = `http://127.0.0.1:${port}/api/calendar/connector-sync`;
+  // CSRF and strict body: none of these start a claude run.
+  assert.equal((await post('calendar/connector-sync', {}, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post('calendar/connector-sync', {}, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await post('calendar/connector-sync', 'x=1', { 'content-type': 'application/x-www-form-urlencoded' })).status, 403);
+  assert.equal((await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 403, 'no Origin');
+  assert.equal((await post('calendar/connector-sync', { run: 'x' })).status, 400, 'unknown fields');
+  assert.equal((await post('calendar/connector-sync', '{nope')).status, 400);
+  assert.equal((await fetch(url)).status, 405);
+  assert.equal(runs(), 0);
+  let h = (await get('/api/home')).json;
+  assert.equal(h.connector.stale, true, 'never read: stale');
+  assert.equal(h.connector.as_of, null);
+  const before = vaultText();
+  const r = await post('calendar/connector-sync', {});
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.ok, true, r.text);
+  assert.equal(r.json.status.stale, false);
+  assert.equal(runs(), 1);
+  const argv = JSON.parse(fs.readFileSync(log, 'utf8').split('\n')[0]);
+  assert.ok(!argv.some((a) => /create_event|update_event|delete_event/.test(a)), 'read tools only');
+  h = (await get('/api/home')).json;
+  assert.ok(h.events.some((e) => e.summary === 'Supabase sync'));
+  assert.ok(h.connector.as_of);
+  assert.equal(vaultText(), before, 'nothing written to the vault');
+  assert.ok(fs.existsSync(path.join(home, '.cache', 'claude-secretary', 'connector-events.json')));
+  // A second press right away doesn't start another run.
+  assert.equal((await post('calendar/connector-sync', {})).json.error, 'too_soon');
+  assert.equal(runs(), 1);
+});
+
+test('dashboard actions: calendar/connector-sync refuses a remote-ics calendar', async (t) => {
+  resetSyncState();
+  const { post } = await setup(t, [], { connectorClaude: '/nonexistent/claude' });
+  assert.equal((await post('calendar/connector-sync', {})).status, 409);
 });

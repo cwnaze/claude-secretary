@@ -236,7 +236,9 @@ test('draft-only: unattended runs and the chat never get a send tool', () => {
   const locked = allowed({ ...LOCKED, briefing_allowed_tools: tools });
   assert.ok(locked.includes('mcp__claude_ai_Gmail__create_draft') && locked.includes('mcp__claude_ai_Gmail__search_threads'));
   assert.ok(!locked.some((t) => /send/.test(t)), locked.join(' '));
-  assert.ok(allowed({ ...LOCKED, email_mode: 'normal', briefing_allowed_tools: tools }).includes('mcp__claude_ai_Gmail__send_email'), 'normal mode leaves the user\'s list alone');
+  // Since #66 an unattended run never gets a send tool in normal mode either; it keeps read and draft tools.
+  const normal = allowed({ ...LOCKED, email_mode: 'normal', briefing_allowed_tools: tools });
+  assert.ok(normal.includes('mcp__claude_ai_Gmail__create_draft') && !normal.some((t) => /send/.test(t)), normal.join(' '));
   // The chat agent's allow list never holds a gated tool.
   const st = chatTools({ ...LOCKED, ...GMAIL, briefing_allowed_tools: tools }).allowed;
   assert.ok(st.includes('mcp__claude_ai_Gmail__create_draft'));
@@ -281,8 +283,8 @@ test('chat drafts: the prompt says how to save a draft, and the lock when it is 
   assert.match(p, /has not been sent/);
   assert.doesNotMatch(p, /draft_only/);
   assert.match(voicePrompt({ ...s, email_mode: 'draft_only' }), /locked to drafts \(email_mode: draft_only\)/);
-  // No email connector tool known: drafts go to the vault.
-  const vaultOnly = voicePrompt({ ...defaultSettings(), timezone: 'UTC' });
+  // No email connector (the default connector inbox gets Gmail's tools since #66): drafts go to the vault.
+  const vaultOnly = voicePrompt({ ...defaultSettings(), email_backend: 'none', timezone: 'UTC' });
   assert.match(vaultOnly, /Save it with `sec email draft`/);
   // The session still can't send.
   const args = chatArgs({ ...s, email_mode: 'draft_only' }, { sessionId: '550e8400-e29b-41d4-a716-446655440000' });

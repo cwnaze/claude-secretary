@@ -1,0 +1,4 @@
+.note { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 4px; font-size: 13px; color: var(--muted); max-width: 66ch; }
+.note :global(.spark)::before { margin-right: 4px; }
+.note a { color: var(--accent); text-underline-offset: 3px; }
+.note a:hover { color: var(--body); }

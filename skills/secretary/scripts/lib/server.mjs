@@ -3,9 +3,13 @@
 // POST /api/timelog appends one start/finish row for a block on today's calendar to that day's Time log note;
 // POST /api/<action> (lib/dashboard-actions.mjs) runs one `sec` action through the same lib function and
 // the same permission gate as the CLI. None of them sends email, invites or messages.
-// Binds to 127.0.0.1 only and rejects requests whose Host is not localhost,
-// so other machines (and DNS-rebinding pages) can't read the vault through it.
-// Every write also needs a localhost Origin and a JSON body, so other sites can't post to them.
+// Binds to 127.0.0.1 and rejects requests whose Host is not localhost, so other machines (and
+// DNS-rebinding pages) can't read the vault through it. Every write also needs a localhost Origin
+// and a JSON body, so other sites can't post to them.
+// Cloud hosting (lib/hosting.mjs): with dashboard_auth set, the configured public host and origin
+// are accepted too, and every request (static files included) must prove the owner's sign-in:
+// a valid Cloudflare Access token, or a session from the passphrase login. GET /healthz is the
+// one exception (it says "ok" and nothing else), for a container's readiness probe.
 // POST /api/chat/message talks to the user's own Claude Code (lib/chat.mjs) and streams the reply
 // back as NDJSON; POST /api/chat/reset ends that conversation. Calendar changes it proposes run
 // only through the same gate as `sec ics` (ask: after the user's yes on the page).
@@ -19,10 +23,10 @@ import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 import { dashboardTime, TimeError } from './timelog.mjs';
 import { studyData } from './study.mjs';
-import { duetView } from './duet.mjs';
 import { plaidSummary } from './plaid.mjs';
 import { createChatManager, chatView, ChatError, LIMITS as CHAT_LIMITS } from './chat.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
+import { LOCAL_ONLY, isAllowedHost, isAllowedOrigin, createAccessVerifier, accessToken, createPasswordAuth, parseCookies, SESSION_COOKIE, LOGIN_HTML } from './hosting.mjs';
 
 export const DEFAULT_PORT = 7410;
 export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../ui');
@@ -44,7 +48,7 @@ function send(res, status, body, type = 'text/plain; charset=utf-8', extra = {})
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', ...SECURITY_HEADERS, ...extra });
   res.end(body);
 }
-const json = (res, status, obj) => send(res, status, JSON.stringify(obj), TYPES['.json']);
+const json = (res, status, obj, extra = {}) => send(res, status, JSON.stringify(obj), TYPES['.json'], extra);
 
 export function isLocalHost(host) {
   return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(String(host || ''));
@@ -52,10 +56,9 @@ export function isLocalHost(host) {
 
 // A cross-site form or fetch can't pass all three: browsers always send Origin on POST,
 // and a JSON content type forces a CORS preflight this server never answers.
-export function isSameSiteWrite(headers) {
-  let origin;
-  try { origin = new URL(String(headers.origin || '')); } catch { return false; }
-  if (origin.protocol !== 'http:' || !isLocalHost(origin.host)) return false;
+// `hosting` adds the configured public origin (https://secretary.example.com) when auth is on.
+export function isSameSiteWrite(headers, hosting = LOCAL_ONLY) {
+  if (!isAllowedOrigin(headers.origin, hosting)) return false;
   const site = headers['sec-fetch-site'];
   if (site && site !== 'same-origin') return false;
   return /^application\/json\s*(;|$)/i.test(String(headers['content-type'] || ''));
@@ -130,16 +133,59 @@ async function chatMessage(req, res, chat) {
   if (!res.writableEnded) res.end();
 }
 
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null } = {}) {
+// The sign-in check for one request under `hosting`: { ok } or { ok: false, status, ... }.
+function createAuth(hosting, { fetchImpl, clock }) {
+  if (hosting.auth === 'cloudflare-access') {
+    const v = createAccessVerifier({ team: hosting.access.team, aud: hosting.access.aud, ...(fetchImpl ? { fetchImpl } : {}), now: clock });
+    return { mode: 'cloudflare-access', async check(req) { return v.verify(accessToken(req.headers)); } };
+  }
+  if (hosting.auth === 'password') {
+    const pw = createPasswordAuth({ hash: hosting.passwordHash, now: clock });
+    return { mode: 'password', pw, async check(req) { return { ok: pw.check(parseCookies(req.headers.cookie)[SESSION_COOKIE]) }; } };
+  }
+  return { mode: 'off', async check() { return { ok: true }; } };
+}
+
+function sessionCookie(hosting, token, maxAgeS) {
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeS}${hosting.publicOrigin.startsWith('https:') ? '; Secure' : ''}`;
+}
+
+// POST /auth/login and /auth/logout (password mode only).
+async function passwordRoute(req, res, url, hosting, auth) {
+  if (req.method !== 'POST') return send(res, 405, 'Method not allowed', undefined, { Allow: 'POST' });
+  if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Sign in from the dashboard page.' });
+  if (url.pathname === '/auth/logout') {
+    auth.pw.logout(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+    return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(hosting, '', 0) });
+  }
+  let body;
+  try { body = await readJson(req, 2 * 1024); } catch (e) { return json(res, e.status || 400, { error: e.code || 'bad_json', message: e.message }); }
+  const r = auth.pw.login(typeof body?.password === 'string' ? body.password : '');
+  if (r.status === 429) return json(res, 429, { error: 'too_many_attempts', message: `Too many wrong tries. Try again in ${Math.ceil(r.retryAfter / 60)} min.` }, { 'Retry-After': String(r.retryAfter) });
+  if (!r.ok) return json(res, 401, { error: 'wrong_password', message: 'Wrong passphrase.' });
+  return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(hosting, r.token, Math.floor(auth.pw.ttlMs / 1000)) });
+}
+
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined } = {}) {
   const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
   const chats = chat || createChatManager({ getConfig });
+  const auth = createAuth(hosting, { fetchImpl, clock });
   const server = http.createServer(async (req, res) => {
     try {
-      if (!isLocalHost(req.headers.host)) return send(res, 403, 'Forbidden');
+      if (req.url === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) return send(res, 200, req.method === 'HEAD' ? '' : 'ok');
+      if (!isAllowedHost(req.headers.host, hosting)) return send(res, 403, 'Forbidden');
       const url = new URL(req.url, 'http://localhost');
+      if (auth.mode === 'password' && (url.pathname === '/auth/login' || url.pathname === '/auth/logout')) return await passwordRoute(req, res, url, hosting, auth);
+      const who = await auth.check(req);
+      if (!who.ok) {
+        if (who.reason === 'certs_unavailable') return json(res, 503, { error: 'auth_unavailable', message: 'Could not check your Cloudflare Access sign-in right now. Try again shortly.' });
+        if (url.pathname.startsWith('/api/') || req.method !== 'GET') return json(res, 401, { error: 'unauthenticated', message: auth.mode === 'password' ? 'Sign in first.' : 'Open the dashboard through its Cloudflare Access address and sign in.' });
+        if (auth.mode === 'password') return send(res, 401, LOGIN_HTML, TYPES['.html']);
+        return send(res, 401, 'Sign-in required: open this dashboard through its Cloudflare Access address.');
+      }
       const writable = WRITES.includes(url.pathname);
       if (req.method === 'POST' && url.pathname === '/api/timelog') {
-        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Times can only be logged from the dashboard page.' });
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Times can only be logged from the dashboard page.' });
         let cfg;
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         try {
@@ -151,12 +197,12 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         }
       }
       if (req.method === 'POST' && ACTION_ROUTES.has(url.pathname)) {
-        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'This can only be done from the dashboard page.' });
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'This can only be done from the dashboard page.' });
         let cfg;
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         try {
           const body = await readJson(req, MAX_ACTION_BODY);
-          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock() }));
+          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock(), connectorClaude }));
         } catch (e) {
           if (e.status === 413) res.setHeader('Connection', 'close');
           if (e instanceof ActionError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
@@ -164,7 +210,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         }
       }
       if (req.method === 'POST' && CHAT_ROUTES.includes(url.pathname)) {
-        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'The chat only works from the dashboard page.' });
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'The chat only works from the dashboard page.' });
         if (url.pathname === '/api/chat/message') return await chatMessage(req, res, chats);
         try {
           return json(res, 200, chats.reset(await readJson(req, CHAT_LIMITS.maxBody)));
@@ -175,7 +221,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         }
       }
       if (req.method === 'POST' && url.pathname === '/api/settings') {
-        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });
         let cfg;
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         try {
@@ -215,13 +261,6 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           const month = url.searchParams.get('month');
           if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json(res, 400, { error: 'bad_month', message: 'month must be YYYY-MM' });
           return json(res, 200, expensesData(cfg, { month }));
-        }
-        if (url.pathname === '/api/duet') {
-          let cfg;
-          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
-          let plaid = null;
-          try { plaid = plaidSummary(); } catch { /* reported by the bank panel */ }
-          return json(res, 200, duetView(cfg, { plaid, timeTracking: cfg.settings.time_tracking !== false, now: clock() }));
         }
         if (url.pathname === '/api/inbox') {
           let cfg;
@@ -268,9 +307,10 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
   return server;
 }
 
-export function listen(server, port = DEFAULT_PORT) {
+// Callers that pass a host other than 127.0.0.1 must have run checkServe() (lib/hosting.mjs) first.
+export function listen(server, port = DEFAULT_PORT, host = '127.0.0.1') {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => resolve(server.address().port));
+    server.listen(port, host, () => resolve(server.address().port));
   });
 }

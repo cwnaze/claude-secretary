@@ -400,7 +400,7 @@ test('study scan job: study_scan_time is validated; schedule install adds a dail
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout);
   };
-  assert.deepEqual(run('schedule').json.wanted.map((j) => j.kind), ['morning', 'evening', 'study']);
+  assert.deepEqual(run('schedule').json.wanted.map((j) => j.kind), ['morning', 'evening', 'triage', 'study']);
   const ld = env('launchd', '--no-sec');
   const study = ld.files.find((f) => f.kind === 'study');
   assert.ok(study.file.endsWith('com.cwnaze.claude-secretary.briefing.study.plist'));

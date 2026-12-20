@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // PreToolUse hook: enforces the secretary's outbound permissions on MCP tools, and on
-// Bash commands that run the secretary's own gated `sec` commands (email send, ics writes).
+// Bash commands that run the secretary's own gated `sec` commands (email send, ics writes),
+// and asks before `sec update --confirmed`.
 // Silent (no decision) for anything it doesn't classify, or when the user has
 // no secretary config, so it never gets in the way of unrelated work.
 
@@ -49,7 +50,7 @@ async function main() {
       if (decision?.permissionDecision === 'deny') break;
       continue;
     }
-    const level = readable ? permission(cfg.settings, h.action) : null;
+    const level = h.level ?? (readable ? permission(cfg.settings, h.action) : null); // h.level: `sec update` always asks
     const draftOnly = readable && h.action === 'send_email' && emailDraftOnly(cfg.settings);
     const d = level === 'ask' && !h.confirmed ? null : decide(h.action, level, { draftOnly });
     if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = h.action; }
