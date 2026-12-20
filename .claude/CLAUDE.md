@@ -33,7 +33,7 @@ the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs; on Claude's PATH while the plugin is enabled
 hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
-cli/claude-secretary.mjs         npm bin: init | install | config | check | uninstall (shells out to `claude plugin ...`)
+cli/claude-secretary.mjs         npm bin: init | install | update | config | check | uninstall (shells out to `claude plugin ...`)
 skills/<name>/SKILL.md           10 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses, study
 skills/secretary/references/     settings.md (every setting), vault.md (note schemas), safety.md (permission model)
 skills/secretary/scripts/sec.mjs the helper CLI (arg parsing, commands, views, ics subcommands)
@@ -69,6 +69,10 @@ skills/secretary/scripts/lib/
   dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
   study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
   pointer.mjs   atomic read-modify-write of ~/.claude-secretary.json (mode 600)
+  update.mjs    `claude-secretary update` / `sec update`: npm `latest` vs the installed plugin (installed_plugins.json),
+                release notes from CHANGELOG.md at the tag, plan (claude plugin update, npm install -g when a global copy
+                exists), MIGRATIONS (idempotent, check/apply, dry run without --confirmed), then hands the migrations to
+                the newest copy on disk (`sec update --migrate-only`). Tests: test/update.test.mjs (fake registry + fake claude/npm)
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
 test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; dashboard-actions.test.mjs for the POST endpoints); test/study.test.mjs for study support;
@@ -263,8 +267,16 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 3. Open a PR and merge it to `main`. `.github/workflows/release.yml` runs the tests and, if
    that version isn't on npm yet, runs `npm publish --provenance` (trusted publishing, no
    token) and creates the `vX.Y.Z` tag and GitHub release. Merges without a bump only test.
-4. Plugin users update with `/plugin marketplace update cwnaze`, then
-   `/plugin update secretary@cwnaze` (or `claude plugin update ...`).
+4. Users update with `npx claude-secretary@latest update` (or `sec update` from Claude), which runs
+   `claude plugin marketplace update cwnaze` + `claude plugin update secretary@cwnaze`, updates a global
+   npm copy and runs the migrations. By hand: `/plugin marketplace update cwnaze`, then
+   `/plugin update secretary@cwnaze`.
+
+**Add a migration** (when a release changes how settings or notes are stored): add an entry to
+`MIGRATIONS` in `lib/update.mjs` with `check(cfg)` → `{ needed, items }` and `apply(cfg)`. It must
+detect for itself whether it's needed (no version bookkeeping), be safe to run twice, only add or
+move values (never change or drop what the user set, never touch keys or move/rename notes), and
+re-read files rather than trust `cfg`. Test the dry run, the apply and the second run.
 
 ## Testing locally end to end
 
