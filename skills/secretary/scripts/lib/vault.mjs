@@ -233,7 +233,10 @@ export function ensureLayout(cfg, { dryRun = false } = {}) {
       const file = createNote(cfg, {
         type: 'budget', title: 'Budget',
         fields: { currency: cfg.settings.currency || 'USD' },
-        body: '# Monthly budget\n\nAdd one property per category, e.g. `limit_food: 300`.\nClaude compares each month\'s expenses against these limits.\n',
+        body: '# Monthly budget\n\nAdd one property per category, e.g. `limit_food: 300`.\nClaude compares each month\'s expenses against these limits.\n\n'
+          + 'Savings goals go in a `goals:` property (or ask Claude: "save $1,000 for an emergency fund by June"):\n\n'
+          + '```yaml\ngoals:\n  - name: Emergency fund\n    target: 1000\n    saved: 0\n    due: 2027-06-30\n    priority: 1\n'
+          + '  - name: Summer trip\n    target: 900\n    payments: ["Deposit 2027-03-01 300", "Balance 2027-05-15 600"]\n```\n',
       });
       made.push(rel(file));
     }

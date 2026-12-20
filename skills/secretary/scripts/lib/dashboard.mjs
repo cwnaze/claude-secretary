@@ -335,7 +335,7 @@ export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
   });
   const byDateDesc = (a, b) => String(b.date || '').localeCompare(String(a.date || '')) || a.title.localeCompare(b.title);
 
-  const summary = expenseSummary(cfg, ym);
+  const summary = expenseSummary(cfg, ym, { today });
   const prev = expenseSummary(cfg, prevMonth(ym));
   const budgetNote = findNotes(cfg, { type: 'budget' })[0] || null;
   const limit = r2(summary.categories.reduce((t, c) => t + (c.limit || 0), 0));
@@ -372,6 +372,10 @@ export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
     unreadable: summary.unreadable_amounts,
     reimbursements: { items: reimburse, totals_by_currency: owed },
     invoices,
+    // Savings goals (#71), in priority order, with what each needs per month and its state.
+    goals: summary.goals.map((g) => ({ ...g, name: maskNumbers(g.name), note: maskNumbers(g.note), payments: g.payments?.map((p) => ({ ...p, label: maskNumbers(p.label) })), next_payment: g.next_payment ? { ...g.next_payment, label: maskNumbers(g.next_payment.label) } : null })),
+    goals_total_saved: summary.goals_total_saved,
+    goal_warnings: summary.goal_warnings || [],
     bank_sync: bankSync(),
   };
 }

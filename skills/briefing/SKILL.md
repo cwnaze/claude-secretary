@@ -25,7 +25,10 @@ below; the older `duet` means the same).
 1. **Gather** (in parallel where you can):
    - `sec briefing-data --date <YYYY-MM-DD>` (default today; after ~17:00 local
      also brief tomorrow with `--days 2`). Returns events (remote-ics + feeds),
-     follow-ups due/overdue, birthdays and reconnects, invoices due, budget alerts.
+     follow-ups due/overdue, birthdays and reconnects, invoices due, budget alerts,
+     and `goal_alerts`: savings goals that are behind, past due, or have a payment
+     due within 14 days. Mention each in one line next to the budget alerts
+     ("Emergency fund behind: needs $125/mo"); the weekly review lists every goal.
    - **Bank sync**: if `sec plaid status` lists linked `items` and
      `plaid_sync_on_briefing` is true (`sec config`), run `sec plaid sync` before
      `briefing-data` so budget alerts include today's card charges (scheduled runs

@@ -27,6 +27,7 @@ import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin 
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
+import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
@@ -62,7 +63,15 @@ Views
   people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--bio TEXT] [--dry-run] [--confirmed]
                 --stdin  reads a JSON array of {email, name, date, org, role, bio} instead
   invoices due [--days 7]
-  expenses summary [--month YYYY-MM]
+  expenses summary [--month YYYY-MM]   Spending by category against the budget, plus savings goals
+                                 (goals, goals_total_saved). category: savings expenses don't count as spending
+Savings goals (a goals: list in the budget note)
+  goals list                      Goals in priority order: saved of target, due, monthly_needed, next_payment, state
+  goals new "<name>" [target=1000] [due=YYYY-MM-DD] [start=…] [priority=1] [status=active|planned|paused|done] [note=…]
+            [payments="Deposit 2027-03-01 300; Balance 2027-05-15 600"]
+  goals set "<name>" field=value ...   Change fields (same names; name=… renames, due=none clears)
+  goals add "<name>" <amount> [--date YYYY-MM-DD]   Log money put aside: bumps saved, adds a dated history line
+  goals migrate --dry-run|--confirmed   Rewrite old goal_* keys into the goals: list (backup first)
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
                                  --recap adds what got done that day (log, completed follow-ups, new notes)
 Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
@@ -572,6 +581,7 @@ async function main() {
     }
     case 'invoices': out(invoicesDue(cfg, Number(flags.days ?? 7))); return;
     case 'expenses': out(expenseSummary(cfg, flags.month || todayIn(tz).slice(0, 7))); return;
+    case 'goals': return goalsCommand(cfg, sub, rest, flags, multi);
 
     case 'briefing-data': {
       const date = flags.date && /^\d{4}-\d{2}-\d{2}$/.test(String(flags.date)) ? String(flags.date)
@@ -581,7 +591,7 @@ async function main() {
       let cal = { events: [], warnings: [] };
       try { cal = await collectEvents(s, from, to); } catch (e) { cal.warnings.push(e.message); }
       const month = date.slice(0, 7);
-      const exp = expenseSummary(cfg, month);
+      const exp = expenseSummary(cfg, month, { today: date });
       out({
         date, days, timezone: tz, calendar_backend: s.calendar_backend,
         calendar_note: s.calendar_backend === 'connector' ? 'Fetch events from the connected calendar tool; only extra feeds are included below.' : undefined,
@@ -590,6 +600,9 @@ async function main() {
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
         budget_alerts: exp.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit),
+        // Savings goals that need attention (#71): behind, past due, or a payment due within 14 days.
+        goal_alerts: exp.goals.filter((g) => ['active', 'planned'].includes(g.status) && (['behind', 'past_due'].includes(g.state)
+          || (g.next_payment?.due && g.next_payment.due <= addDays(date, 14)))),
         email_inboxes: inboxes(s).map((i) => describeInbox(cfg, i)),
         email_note: emailNote(s),
         recap: flags.recap ? dayRecap(cfg, date) : undefined,
@@ -836,6 +849,45 @@ async function plaidCommand(cfg, sub, rest, flags) {
 function pickInboxError(s) {
   try { pickInbox(s); } catch (e) { return e; }
   return new Error('No inbox that `sec email` can use.');
+}
+
+// ---------- savings goals (#71) ----------
+function goalsCommand(cfg, sub, rest, flags) {
+  const tz = cfg.settings.timezone;
+  const pairs = (arr) => Object.fromEntries(arr.map((x) => {
+    const i = String(x).indexOf('=');
+    if (i < 1) throw new Error(`Expected field=value, got "${x}"`);
+    return [x.slice(0, i), x.slice(i + 1)];
+  }));
+  try {
+    switch (sub) {
+      case 'list': case undefined: {
+        const sm = expenseSummary(cfg, todayIn(tz).slice(0, 7));
+        out({ goals: sm.goals, goals_total_saved: sm.goals_total_saved, currency: sm.currency, ...(sm.goal_warnings ? { warnings: sm.goal_warnings } : {}) }); return;
+      }
+      case 'new': {
+        if (!rest[0]) throw new Error('Usage: goals new "<name>" [field=value ...]');
+        out(newGoal(cfg, rest[0], pairs(rest.slice(1)))); return;
+      }
+      case 'set': {
+        if (!rest[0] || rest.length < 2) throw new Error('Usage: goals set "<name>" field=value ...');
+        out(setGoal(cfg, rest[0], pairs(rest.slice(1)))); return;
+      }
+      case 'add': {
+        if (!rest[0] || rest[1] === undefined) throw new Error('Usage: goals add "<name>" <amount> [--date YYYY-MM-DD]');
+        const date = flags.date && flags.date !== true ? formatLocal(parseWhen(String(flags.date), tz), tz).slice(0, 10) : todayIn(tz);
+        out(addToGoal(cfg, rest[0], rest[1], date)); return;
+      }
+      case 'migrate': {
+        if (!flags['dry-run'] && !flags.confirmed) throw new Exit(4, 'Run `sec goals migrate --dry-run` first, show the user the new goals list, then re-run with --confirmed.');
+        out(migrateGoals(cfg, { confirmed: !!flags.confirmed && !flags['dry-run'] })); return;
+      }
+      default: throw new Error('Usage: goals list|new|set|add|migrate');
+    }
+  } catch (e) {
+    if (e instanceof GoalError) throw new Exit(1, e.message);
+    throw e;
+  }
 }
 
 // ---------- time tracking ----------

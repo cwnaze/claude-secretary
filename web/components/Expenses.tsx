@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Headline, Loading, Message } from './Message';
 import { BankPanel } from './Bank';
@@ -9,7 +9,8 @@ import { BudgetRings, SpendDonut } from './SpendChart';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
-import type { BankSync, Category, Expense, ExpensesData, Invoice } from '@/lib/types';
+import type { BankSync, Category, Expense, ExpensesData, Goal, Invoice } from '@/lib/types';
+import { burst } from '@/lib/sky';
 import s from './Expenses.module.css';
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -194,6 +195,8 @@ export function Expenses() {
             {d.budget && <p className={s.open}><a href={obsidian(d.vault, d.budget.path)}>Open the budget in Obsidian</a></p>}
           </div>
 
+          <SavingsGoals d={d} cur={cur} />
+
           <div className={s.part}>
             <h2 className={s.h2}>Unpaid invoices</h2>
             {d.invoices.length === 0 ? <p className={s.empty}>No unpaid invoices. Bills you owe and invoices you&rsquo;ve sent show here until they&rsquo;re marked paid.</p> : (
@@ -283,22 +286,90 @@ function BankLine({ b, today }: { b: BankSync; today: string }) {
   return <p className={s.note}>Bank sync: {names} · {when}</p>;
 }
 
+// One labelled bar: value of max, a status line under it. The tone is passed in, because spending
+// is bad near 100% and saving is good there. Shared by budget categories and savings goals.
+export function ProgressMeter({ label, value, max, cur, tone, status, extra, children }: {
+  label: ReactNode; value: number; max: number | null; cur: string; tone?: 'due' | 'alert' | 'ok';
+  status: string; extra?: ReactNode; children?: ReactNode;
+}) {
+  const pct = max && max > 0 ? value / max : 0;
+  const text = typeof label === 'string' ? label : '';
+  return (
+    <li className={s.meter} data-tone={tone}>
+      <div className={s.meterTop}>
+        <b>{label}</b>
+        {extra}
+        <span className={s.meterNums}>{money(value, cur)}{max !== null && <> <span>of {money(max, cur)}</span></>}</span>
+      </div>
+      {max !== null && (
+        <div className={s.track} role="img" aria-label={`${text}: ${money(value, cur)} of ${money(max, cur)}, ${status}`} title={`${money(value, cur)} of ${money(max, cur)}`}>
+          <div className={s.fill} data-meter style={{ transform: `scaleX(${Math.max(0.01, Math.min(pct, 1))})` }} />
+        </div>
+      )}
+      <span className={s.meterStatus}>{status}</span>
+      {children}
+    </li>
+  );
+}
+
 function Meter({ c, cur }: { c: Category; cur: string }) {
   const limit = c.limit!;
   const pct = limit > 0 ? c.spent / limit : 0;
   const tone = pct > 1 ? 'alert' : pct >= 0.8 ? 'due' : undefined;
   const status = pct > 1 ? `${money(c.spent - limit, cur)} over` : pct >= 0.8 ? `${Math.round(pct * 100)}% used` : `${money(limit - c.spent, cur)} left`;
+  return <ProgressMeter label={cap(c.category)} value={c.spent} max={limit} cur={cur} tone={tone} status={status} />;
+}
+
+/* ---------- Savings goals (#71) ---------- */
+
+const GOAL_TONE: Record<Goal['state'], 'due' | 'alert' | 'ok' | undefined> = { on_track: undefined, behind: 'due', past_due: 'alert', reached: 'ok', no_target: undefined };
+
+function goalStatus(g: Goal, cur: string, today: string): string {
+  switch (g.state) {
+    case 'reached': return 'Reached';
+    case 'past_due': return `Past due: ${money(g.remaining ?? 0, cur)} still to go`;
+    case 'no_target': return 'No target amount yet';
+    case 'behind': return `Behind: needs ${money(g.monthly_needed ?? 0, cur)}/mo, was ${money(g.pace ?? 0, cur)}/mo`;
+    default: return g.monthly_needed ? `On track: ${money(g.monthly_needed, cur)}/mo${g.due ? ` until ${shortDate(g.due)}` : ''}` : g.due ? `On track for ${relativeDay(g.due, today)}` : 'On track';
+  }
+}
+
+function GoalCard({ g, rank, cur, today, vault, budgetPath }: { g: Goal; rank: number; cur: string; today: string; vault: string; budgetPath: string | null }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const was = useRef(g.state);
+  // A goal that becomes reached while the page is open gets the "ok" burst.
+  useEffect(() => { if (g.state === 'reached' && was.current !== 'reached' && ref.current) burst(ref.current, 'ok'); was.current = g.state; }, [g.state]);
+  const p = g.next_payment;
   return (
-    <li className={s.meter} data-tone={tone}>
-      <div className={s.meterTop}>
-        <b>{cap(c.category)}</b>
-        <span className={s.meterNums}>{money(c.spent, cur)} <span>of {money(limit, cur)}</span></span>
+    <ProgressMeter
+      label={g.name} value={g.saved} max={g.target} cur={cur} tone={GOAL_TONE[g.state]} status={goalStatus(g, cur, today)}
+      extra={<span className={s.pill}>#{rank}{g.status !== 'active' ? ` · ${g.status}` : ''}</span>}
+    >
+      <div ref={ref}>
+        {p && <p className={s.note}>Next: {p.label} {p.amount !== null ? `${money(p.amount, cur)} ` : ''}due {relativeDay(p.due!, today)} ({shortDate(p.due!)})</p>}
+        {g.state !== 'no_target' && !p && g.due && g.state !== 'reached' && <p className={s.note}>Due {relativeDay(g.due, today)} ({shortDate(g.due)})</p>}
+        {g.note && <p className={s.note}>{g.note}</p>}
+        {g.state === 'no_target' && budgetPath && <p className={s.open}><a href={obsidian(vault, budgetPath)}>Open in Obsidian</a> to set an amount</p>}
       </div>
-      <div className={s.track} role="img" aria-label={`${cap(c.category)}: ${money(c.spent, cur)} of ${money(limit, cur)}, ${status}`} title={`${money(c.spent, cur)} of ${money(limit, cur)}`}>
-        <div className={s.fill} data-meter style={{ transform: `scaleX(${Math.max(0.01, Math.min(pct, 1))})` }} />
-      </div>
-      <span className={s.meterStatus}>{status}</span>
-    </li>
+    </ProgressMeter>
+  );
+}
+
+function SavingsGoals({ d, cur }: { d: ExpensesData; cur: string }) {
+  const goals = d.goals ?? [];
+  return (
+    <div className={s.part}>
+      <h2 className={s.h2}>Savings goals</h2>
+      {goals.length === 0 ? (
+        <p className={s.empty}>No savings goals yet. Ask Claude something like &ldquo;save {money(1000, cur).replace(/[.,]00(?=\D*$)/, '')} for an emergency fund by June&rdquo; and it shows here with what each month needs.</p>
+      ) : (
+        <>
+          <p className={s.note}><Ticker value={d.goals_total_saved} format={(n) => money(n, cur)} /> saved across {goals.length} {goals.length === 1 ? 'goal' : 'goals'}.</p>
+          <ul data-rows>{goals.map((g, i) => <GoalCard key={g.name} g={g} rank={i + 1} cur={cur} today={d.today} vault={d.vault} budgetPath={d.budget?.path ?? null} />)}</ul>
+        </>
+      )}
+      {(d.goal_warnings ?? []).map((w) => <p key={w} className={s.note} data-tone="alert">{w}</p>)}
+    </div>
   );
 }
 
