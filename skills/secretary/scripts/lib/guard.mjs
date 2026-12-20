@@ -66,9 +66,18 @@ const LABEL = {
   contact_people: 'message someone',
 };
 
+// `sec update` isn't one of the permissions: it always asks, at any level.
+export const UPDATE_ACTION = 'update';
+
 // level: 'off' | 'ask' | 'auto' | null (config unreadable)
 export function decide(action, level) {
   if (!action) return null;
+  if (action === UPDATE_ACTION) {
+    return {
+      permissionDecision: 'ask',
+      permissionDecisionReason: 'Secretary plugin: `sec update` installs a new version of the plugin (and of the global npm package, if there is one) and updates Settings.md and the vault. Approve only if you asked to update.',
+    };
+  }
   if (level === 'auto') return null; // defer to the user's normal permission settings
   if (level === 'ask') {
     return {
@@ -326,11 +335,15 @@ export function classifySecArgs(args, { appended = false } = {}) {
   const confirmed = appended || !!flags.confirmed;
   if (cmd === 'email' && sub === 'send') return flags['dry-run'] ? null : { action: 'send_email', confirmed };
   if (cmd === 'ics' && ['add', 'update', 'delete'].includes(sub)) return { action: 'manage_calendar', confirmed }; // no dry run for these
+  if (cmd === 'time' && sub === 'reflow') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed }; // moves blocks (#73)
+  if (cmd === 'ics' && sub === 'merge') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed }; // deletes events (#72)
   if (cmd === 'ics' && sub === 'publish') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed: true }; // sec only refuses publish when off
   // Study plans write calendar events: `plan` only with --book (without it, a dry-run proposal),
   // `reschedule` and `engram link` (adds session links to booked events) unless --dry-run.
   // `plan --book` ignores --dry-run, so it still counts.
   if (cmd === 'study' && sub === 'plan') return flags.book ? { action: 'manage_calendar', confirmed } : null;
+  // Installs software and changes Settings.md: always the user's call (sec exits 4 without --confirmed).
+  if (cmd === 'update') return flags.check || flags['dry-run'] ? null : { action: UPDATE_ACTION, confirmed, level: 'ask' };
   if (cmd === 'study' && (sub === 'reschedule' || (sub === 'engram' && pos[2] === 'link'))) return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed };
   return null;
 }

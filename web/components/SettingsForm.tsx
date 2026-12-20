@@ -5,7 +5,6 @@ import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
 import { FeaturesPanel, InboxKey, ScheduleRow } from './Features';
 import { BankPanel } from './Bank';
-import { DuetNote, DuetSetup } from './Duet';
 import { VoicePicker } from './VoicePicker';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
@@ -76,17 +75,7 @@ const BRIEFINGS: Field[] = [
   { key: 'briefing_morning', label: 'Morning brief', hint: 'What to do today. Clear it to skip.', kind: 'time', clearable: true },
   { key: 'briefing_evening', label: 'Evening recap', hint: 'What got done, what is left, tomorrow. Clear it to skip.', kind: 'time', clearable: true },
   { key: 'briefing_days', label: 'On these days', kind: 'days' },
-];
-
-const DUET: Field = {
-  key: 'duet', label: 'Claude Duet', kind: 'choice', options: [
-    { value: 'off', label: 'Off', hint: 'Nothing runs on a schedule. Run briefings and triage yourself in Claude Code.' },
-    { value: 'on', label: 'On', hint: 'Duet messages your Claude Code session to run the routines below. Runs only draft; nothing is sent.' },
-  ],
-};
-const DUET_MORE: Field[] = [
-  { key: 'duet_session_name', label: 'Session name', hint: 'The Claude Code session Duet messages. Letters, numbers, spaces and . _ - only.', kind: 'text', placeholder: 'Secretary' },
-  { key: 'duet_triage_every_hours', label: 'Triage the inbox every', hint: 'During work hours. 0 triages only with the morning and evening briefs.', kind: 'number', unit: 'hours' },
+  { key: 'triage_every_hours', label: 'Triage the inbox every', hint: 'During work hours on work days, when an inbox is set up. 0 triages only with the morning and evening briefs.', kind: 'number', unit: 'hours' },
 ];
 
 const TIME: Field[] = [
@@ -100,6 +89,12 @@ const TIME: Field[] = [
     ],
   },
   { key: 'time_min_samples', label: 'Estimate after', hint: 'Finished blocks of a kind needed before Claude sizes new ones from them.', kind: 'number', unit: 'blocks' },
+  {
+    key: 'time_pull_next', label: 'Starting the next task early', kind: 'choice', options: [
+      { value: 'keep_end', label: 'Keep its end', hint: 'The next block starts now and still ends when it was going to.' },
+      { value: 'keep_length', label: 'Keep its length', hint: 'The next block keeps its length, and the blocks right after it move up too.' },
+    ],
+  },
 ];
 
 const CONNECTOR: Option[] = [{ value: 'connector', label: 'Connected' }, { value: 'none', label: 'None' }];
@@ -144,7 +139,7 @@ const VOICE_MORE: Field[] = [
   { key: 'voice_handsfree', label: 'Hands-free', hint: 'Keeps listening after each reply, so you can just keep talking.', kind: 'bool' },
 ];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, DUET, ...DUET_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 // Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
 const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
@@ -370,22 +365,12 @@ export function SettingsForm() {
 
           <Section id="briefings" title="Automatic briefings" aside="Times for the morning and evening briefs">
             {rows(BRIEFINGS)}
-            <div className={s.row}>
-              <div className={s.label}><span>On a schedule</span><small>Claude Duet is the recommended way to run them. The local scheduler below still works without it.</small></div>
-              <div className={s.control}><DuetNote job="morning">Or install the local scheduler below.</DuetNote></div>
-            </div>
             <ScheduleRow dirty={dirty.length > 0} />
             <ReadOnly label="Tools a scheduled run may use" hint="Edit in Settings.md. Kept off this page because it decides what an unattended run can do.">
               <ul className={s.tools}>{view.read_only.briefing_allowed_tools.map((t) => <li key={t}><code className={s.code}>{t}</code></li>)}</ul>
             </ReadOnly>
           </Section>
 
-          <Section id="duet" title="Claude Duet" aside="Runs briefs, triage, bank sync and the study scan on a schedule">
-            {rows([DUET])}
-            {String(draft.duet) === 'on' && rows(DUET_MORE)}
-            {String(draft.duet) !== String(view.values.duet) && <p className={s.sub}>Save to {String(draft.duet) === 'on' ? 'see the setup steps' : 'turn Duet off'}.</p>}
-            <DuetSetup on={String(view.values.duet) === 'on'} version={view.version} />
-          </Section>
 
           <Section id="voice" title="Voice" aside="Talk with the secretary from the chat button">
             {rows([VOICE])}

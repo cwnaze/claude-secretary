@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { TopBar, homeCounts } from '@/components/TopBar';
 import { Dial } from '@/components/Dial';
-import { Agenda, BriefingPanel, HeldPanel, InboxLine, LedgerPanel, NowPanel, PeoplePanel, Stepper, dayName, useStepper } from '@/components/Today';
+import { Agenda, BriefingPanel, EarlyPanel, type Early, HeldPanel, InboxLine, LedgerPanel, NowPanel, PeoplePanel, Stepper, dayName, useStepper } from '@/components/Today';
 import { EventDetails } from '@/components/EventDetails';
 import { Loading, Message } from '@/components/Message';
 import { useHome } from '@/lib/useHome';
 import { useApi } from '@/lib/useApi';
-import { type Placed, type TrackAction, readDay, hhmm } from '@/lib/day';
+import { type Day, type Placed, type TrackAction, readDay, hhmm, nextWork } from '@/lib/day';
 import type { CalEvent } from '@/lib/types';
 import type { StudyData } from '@/lib/study';
 import { burst, pressed } from '@/lib/sky';
@@ -49,6 +49,7 @@ export default function Home() {
   const [hover, setHover] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [trackError, setTrackError] = useState<string | null>(null);
+  const [early, setEarly] = useState<Early | null>(null);
   useEffect(() => { setDate(readDate()); setReady(true); }, []);
   const [refresh, setRefresh] = useState(0);
   const state = useHome(ready ? date : null, refresh);
@@ -57,9 +58,9 @@ export default function Home() {
 
   // The dashboard's second write (after Settings): one start/finish row in today's Time log note.
   // The server records its own clock and checks the block is on today's calendar.
-  const onTrack = useCallback(async (p: Placed, action: TrackAction) => {
+  const onTrack = useCallback(async (p: Placed, action: TrackAction, day?: Day) => {
     const e = p.e;
-    setPending(p.key); setTrackError(null);
+    setPending(p.key); setTrackError(null); setEarly(null);
     try {
       let res: Response;
       try {
@@ -72,6 +73,12 @@ export default function Home() {
       setRefresh((n) => n + 1);
       if (res.ok) burst(pressed(), action === 'finish' ? 'ok' : 'accent');
       if (!res.ok) throw new Error(body?.message || 'The time was not logged.');
+      // Finished with time left and something after it today: offer to pull it in or take the gap (#73).
+      if (action === 'finish' && day?.isToday && e.uid) {
+        const at = day.nowMin; // the server's clock in your zone; it trims to its own now
+        const next = p.end > at ? nextWork(day, p, at) : null;
+        if (next && p.start < at) setEarly({ done: p, next, at });
+      }
     } catch (err) {
       setTrackError(err instanceof Error ? err.message : 'The time was not logged.');
     } finally { setPending(null); }
@@ -126,7 +133,8 @@ export default function Home() {
   const { weekday, nth } = dayName(data.date);
   const timed = day.placed.length;
   const openEvent = (p: Placed) => setOpen(p.e);
-  const agenda = <Agenda data={data} day={day} hover={hover} onHover={setHover} onOpen={setOpen} onTrack={onTrack} pending={pending} trackError={trackError} onRefresh={onRefresh} refreshing={refreshing} />;
+  const track = (p: Placed, a: TrackAction) => onTrack(p, a, day);
+  const agenda = <Agenda data={data} day={day} hover={hover} onHover={setHover} onOpen={setOpen} onTrack={track} pending={pending} trackError={trackError} onRefresh={onRefresh} refreshing={refreshing} />;
 
   return (
     <>
@@ -151,7 +159,8 @@ export default function Home() {
         </div>
 
         <div className={`${s.right} stagger`}>
-          <NowPanel data={data} day={day} today={today} pending={pending} onTrack={onTrack} onOpen={setOpen} onToday={stepper.today} />
+          <NowPanel data={data} day={day} today={today} pending={pending} onTrack={track} onOpen={setOpen} onToday={stepper.today} />
+          {early && day.isToday && <EarlyPanel key={early.done.key} data={data} early={early} onDone={(changed) => { setEarly(null); if (changed) setRefresh((n) => n + 1); }} />}
           <InboxLine data={data} today={today} />
           <div className={s.pair}>
             <HeldPanel data={data} today={today} />

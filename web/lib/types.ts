@@ -59,7 +59,6 @@ export interface HomeData {
   connector?: { label: string; server: string; as_of: string | null; events: number; error: string | null; error_text: string | null; stale: boolean; cache_minutes: number } | null;
   timelog: Timelog;
   briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null } | null;
-  duet?: { on: boolean; health?: 'set_up' | 'running' | 'stale'; last_brief?: { job: string; when: string } | null; last_run?: { job: string; when: string } | null };
   triage: {
     title: string; date: string; created: string | null; path: string; summary: string | null;
     buckets: { name: string; count: number; items: { from: string; subject: string; summary: string }[] }[];

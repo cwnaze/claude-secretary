@@ -94,3 +94,14 @@ export function daysAgo(d: string, today: string): string {
   if (n < 0) return relativeDay(d, today);
   return `${n} days ago`;
 }
+
+// "today 08:05", "yesterday 18:30", "Dec 3 07:00" for a local "YYYY-MM-DDTHH:MM" (null: "never").
+export function when(local: string | null, now: string): string {
+  if (!local) return 'never';
+  const d = local.slice(0, 10); const t = local.slice(11, 16);
+  const today = now.slice(0, 10);
+  if (d === today) return `today ${t}`;
+  const y = new Date(`${today}T00:00:00Z`); y.setUTCDate(y.getUTCDate() - 1);
+  if (d === y.toISOString().slice(0, 10)) return `yesterday ${t}`;
+  return `${shortDate(d)} ${t}`;
+}

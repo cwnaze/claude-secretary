@@ -1,6 +1,6 @@
 ---
 name: briefing
-description: Morning, evening and weekly briefings from the user's calendar, follow-ups, contacts, invoices, budget and inbox, saved to their Obsidian vault, and the Claude Duet routines that run them automatically. Use when the user asks "what's on today/tomorrow/this week", wants a morning brief, daily agenda, evening recap or end-of-day wrap-up, a weekly review/preview, wants briefs generated automatically every morning/evening, or Claude Duet sends `/secretary:briefing <kind> duet`.
+description: Morning, evening and weekly briefings from the user's calendar, follow-ups, contacts, invoices, budget and inbox, saved to their Obsidian vault, and the scheduled jobs that run them automatically. Use when the user asks "what's on today/tomorrow/this week", wants a morning brief, daily agenda, evening recap or end-of-day wrap-up, a weekly review/preview, wants briefs generated automatically every morning/evening, or a scheduled run sends `/secretary:briefing <kind> scheduled`.
 license: MIT
 allowed-tools: Bash(sec *)
 ---
@@ -17,8 +17,8 @@ read-only: it never sends anything.
 
 **Arguments.** `morning` → morning brief, `evening` → evening recap. With
 neither, pick by local time: before 15:00 morning, otherwise evening.
-`duet` means Claude Duet started the run (see *Duet runs* below);
-`scheduled` means the legacy local scheduler (see the end of this file).
+`scheduled` means the local scheduler started the run (see *Scheduled runs*
+below; the older `duet` means the same).
 
 ## Morning brief: what to do today
 
@@ -173,64 +173,43 @@ Title `Weekly <YYYY-MM-DD>`. Sections: Week at a glance (per-day table), Big
 rocks, Deadlines, Open loops (promises / waiting), People, Money, Suggestions
 (e.g. protect focus blocks, decline a low-value meeting — suggestions only).
 
-## Duet runs (`morning duet`, `evening duet`)
+## Scheduled runs (`morning scheduled`, `evening scheduled`)
 
-Claude Duet sends `/secretary:briefing morning duet` (or `evening duet`) at
-`briefing_morning` / `briefing_evening` on `briefing_days`. Follow the core
-skill's **Duet mode** (no questions, drafts only, never `--confirmed`) and:
-- Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
+`sec schedule install` makes the system scheduler (launchd on macOS, crontab
+on Linux) run `claude -p "/secretary:briefing morning scheduled"` at
+`briefing_morning` and `... evening scheduled` at `briefing_evening`, on
+`briefing_days`, with the tools in `briefing_allowed_tools` (by default the
+configured connectors' read and draft tools, plus `Bash(sec *)`). The same
+install adds inbox triage, bank sync and the study scan (see the inbox,
+expenses and study skills). `sec schedule` shows what's wanted and what's
+installed; `sec schedule remove` turns it off.
+
+When the arguments include `scheduled`, follow the core skill's **Unattended
+mode** (no questions, drafts only, never `--confirmed`) and:
 - First `sec find --type briefing --where date=<today> --where kind=<kind>`.
-  If one exists, write nothing, `sec duet log <kind> --summary "already written"`
-  and reply with one line.
+  If one exists, write nothing and reply with one line.
 - Run the brief as above, with the bank sync and study scan when they apply,
   **plus an inbox triage**: the inbox skill's *Triage* steps 1–5 for every
   inbox (triage note, follow-ups, contacts, reply drafts for Urgent and
   Reply). Put the counts and urgent threads in the brief's *Needs your reply*
   and *Drafts waiting for you*; link the triage note.
-- Don't offer next actions. Anything that needs the user goes in Heads-up.
-- `sec duet log <kind> --summary "<priorities count, urgent mail, drafts>"`,
-  then reply in at most 5 plain lines: the day's one-sentence summary, the
-  first event, urgent mail, drafts waiting, the note path.
-
-## Automatic briefs without Duet
-
-Users without Claude Duet get no automatic briefs: they ask in Claude Code
-("brief me"). Point users who want them to Claude Duet (`sec duet setup`).
-
-### Legacy local scheduler (scheduled runs)
-
-`sec schedule install` (the legacy local scheduler; prefer Duet) makes the system scheduler (launchd on macOS, crontab on
-Linux) run `claude -p "/secretary:briefing morning scheduled"` at
-`briefing_morning` and `... evening scheduled` at `briefing_evening`, on
-`briefing_days`. Only tools in `briefing_allowed_tools` are allowed (default
-`Bash(sec *)`); add the connector's *read* tools there to include mail,
-contact updates and connector calendars (Gmail:
-`mcp__claude_ai_Gmail__search_threads`, `mcp__claude_ai_Gmail__get_thread`). `sec schedule` shows what's wanted and what's installed;
-`sec schedule remove` turns it off. Only install or change the schedule when
-the user asks; settings changes need `sec schedule install` again.
-
-When the arguments include `scheduled`, nobody is watching:
-- First `sec find --type briefing --where date=<today> --where kind=<kind>`. If
-  one exists, stop: say so in one line and write nothing.
-- Don't ask questions or offer next actions; use only the tools you're allowed
-  and note in Heads-up what you couldn't check (e.g. "Email not checked:
-  connector tools not allowed in scheduled runs").
+- Note in Heads-up what you couldn't check (e.g. "Email not checked: connector
+  tools not allowed in scheduled runs"), and any connector that needs signing
+  in again ("Run /mcp to reconnect Gmail").
 - Write the note as usual, passing the body as a heredoc on the `sec` command
   itself (`sec note new ... --stdin <<'EOF'`) so it matches `Bash(sec *)`.
-  The chat reply is one line with the note path.
+- Don't offer next actions. Reply in at most 5 plain lines: the day's
+  one-sentence summary, the first event, urgent mail, drafts waiting, the note path.
 
 ## Turning automatic briefs on
 
 If the user wants briefs every morning/evening: confirm the times and days
 (`sec config` → `briefing_*`), change them with
 `sec init --non-interactive --set briefing_morning=07:00` etc. (blank turns
-one off). **With Claude Duet** (the recommended way): `--set duet=on`, then
-run `sec duet setup --text` and walk them through it: start the Remote Control
-session, add the standing rule in Duet, paste each routine into Duet. After
-changing times, run it again and update the routines in Duet.
-**Without Duet**, only if they ask for a local job: `sec schedule install`
-(legacy) and report what it installed and where
-the run logs go (`~/.cache/claude-secretary/briefing-<kind>.log`). Mention that
+one off). Then, if they want them to run on their own, `sec schedule install`
+and report what it installed (briefs, inbox triage, bank sync, study scan) and
+where the run logs go (`~/.cache/claude-secretary/`). Run it again after
+changing times. Mention that
 each run uses Claude usage like a normal chat, and the computer must be on (a
 Mac that was asleep runs the missed brief when it wakes). Never create a
 schedule they didn't ask for.

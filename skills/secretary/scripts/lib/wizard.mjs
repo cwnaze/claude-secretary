@@ -1,6 +1,7 @@
 // Setup wizard: interactive in a terminal, or non-interactive with --set flags
 // (used when Claude runs setup inside a chat, where stdin prompts are impossible).
 
+import { validateHostingValues } from './hosting.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +18,7 @@ import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
 import { validateGradeScale } from './grades.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './apple.mjs';
 import { unsafeValue } from './schedule.mjs';
-import { validateDuetSettings, duetOn } from './duet.mjs';
+import { validateUnattendedSettings, RETIRED_SETTINGS } from './unattended.mjs';
 import { KEY_FIELD, resendKey, redactKey, validAddress, validKey } from './resend.mjs';
 import { CRED_FIELDS, ENVS as PLAID_ENVS, plaidCreds, redactId, validClientId, validSecret, CATEGORY_ENTRY } from './plaid.mjs';
 import {
@@ -130,13 +131,14 @@ export function validateSettings(s) {
   for (const d of list(s.briefing_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`briefing_days: "${d}" is not one of ${DAYS.join(', ')}`);
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
   if (!['summary', 'prefix', 'code', 'tag'].includes(String(s.time_group_by))) errs.push('time_group_by must be summary, prefix, code or tag');
+  if (!['keep_end', 'keep_length'].includes(String(s.time_pull_next ?? 'keep_end'))) errs.push('time_pull_next must be keep_end or keep_length');
   { const n = Number(s.time_min_samples); if (!Number.isInteger(n) || n < 1 || n > 20) errs.push('time_min_samples must be a whole number from 1 to 20 (estimates use the last 20 sessions of a kind)'); }
   if (!UI_THEMES.includes(String(s.ui_theme ?? 'bronze'))) errs.push(`ui_theme must be ${UI_THEMES.join(', ')}`);
   if (!UI_MODES.includes(String(s.ui_mode ?? 'system'))) errs.push(`ui_mode must be ${UI_MODES.join(', ')}`);
   for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) errs.push(e); }
   errs.push(...validateStudySettings(s));
   errs.push(...validatePlaidSettings(s));
-  errs.push(...validateDuetSettings(s));
+  errs.push(...validateUnattendedSettings(s));
   errs.push(...validateVoiceSettings(s));
   return errs;
 }
@@ -398,15 +400,8 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     s.briefing_evening = await ask('Evening recap at (HH:MM)', s.briefing_evening || 'off');
     s.briefing_days = list(await ask('On which days', s.briefing_days.join(',')));
 
-    // 7b. Claude Duet: the always-on scheduler (routines printed by `sec duet setup`)
-    if (interactive) log('\n-- Claude Duet (optional) --\n  Claude Duet can run your briefs, inbox triage, bank sync and study scan on a schedule by\n  messaging a Claude Code session on this computer. Without it, run them yourself in Claude Code.');
-    const duet = await choose('Do you use Claude Duet?', ['y', 'n'], duetOn(s) ? 'y' : 'n');
-    s.duet = duet === 'y' ? 'on' : (interactive ? 'off' : s.duet);
-    if (interactive && duet === 'y') {
-      s.duet_session_name = await ask('Name of the Claude Code session Duet messages', s.duet_session_name || 'Secretary');
-      s.duet_triage_every_hours = Number(await ask('Triage the inbox every how many hours in work hours (0 = only with the briefs)', String(s.duet_triage_every_hours ?? 3)));
-      log('  After setup, run `sec duet setup` for the routines to paste into Duet.');
-    }
+    if (interactive) s.triage_every_hours = Number(await ask('Triage the inbox every how many hours in work hours (0 = only with the briefs)', String(s.triage_every_hours ?? 3)));
+    if (interactive) log('  Run `sec schedule install` after setup to have these run on their own.');
 
     // 8. Student support (off unless they are a student)
     if (interactive) log('\n-- Study --\n  For students: exams and assignments from your calendar and school feeds, study plans booked\n  before each exam, and a Study tab on the dashboard.');
@@ -426,6 +421,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
     // apply --set overrides last
     for (const [k, v] of Object.entries(sets)) {
       if (isPointerOnly(k)) { secrets[k] = String(v).trim(); continue; } // machine-local (API keys, Plaid keys), never Settings.md
+      if (RETIRED_SETTINGS.includes(k)) continue; // the Claude Duet settings, removed in 1.2.0: ignored
       if (!(k in defaults) && !isFolderKey(k) && !isInboxKey(k)) throw new Error(`Unknown setting "${k}"`);
       s[k] = coerce(k, v, defaults);
     }
@@ -443,6 +439,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       if (k !== KEY_FIELD && !list(s.email_inboxes).includes(name)) errs.push(`${k}: there is no inbox "${name}" in email_inboxes`);
     }
     errs.push(...validatePlaidCreds(secrets));
+    errs.push(...validateHostingValues(secrets));
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
     // Everything else already in the pointer (API keys, Plaid keys, keys written by other commands) is
