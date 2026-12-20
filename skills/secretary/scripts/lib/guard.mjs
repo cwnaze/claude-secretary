@@ -1,6 +1,8 @@
 // Classifies MCP tool calls into the secretary's gated actions and decides
 // what a PreToolUse hook should answer. Pure functions; no I/O.
 
+import os from 'node:os';
+import path from 'node:path';
 import { parseArgs } from './args.mjs';
 
 const MAIL_SERVER = /gmail|outlook|e-?mail|mail|imap|smtp|resend|sendgrid|postmark|mailgun|m365|microsoft[-_ ]?365|office[-_ ]?365|fastmail|proton/;
@@ -66,9 +68,25 @@ const LABEL = {
   contact_people: 'message someone',
 };
 
-// level: 'off' | 'ask' | 'auto' | null (config unreadable)
-export function decide(action, level) {
+// `sec update` isn't one of the permissions: it always asks, at any level.
+export const UPDATE_ACTION = 'update';
+
+// level: 'off' | 'ask' | 'auto' | null (config unreadable). draftOnly: email_mode is draft_only
+// (permission() already reports send_email as off then; this only picks the wording).
+export function decide(action, level, { draftOnly = false } = {}) {
   if (!action) return null;
+  if (action === UPDATE_ACTION) {
+    return {
+      permissionDecision: 'ask',
+      permissionDecisionReason: 'Secretary plugin: `sec update` installs a new version of the plugin (and of the global npm package, if there is one) and updates Settings.md and the vault. Approve only if you asked to update.',
+    };
+  }
+  if (action === 'send_email' && draftOnly) {
+    return {
+      permissionDecision: 'deny',
+      permissionDecisionReason: 'Secretary plugin blocked this: email is locked to drafts (email_mode is "draft_only"), so nothing may send email, whatever permission_send_email says. Save it as a draft instead (the email tool\'s create-draft tool, or `sec email draft`) and tell the user where it is; do not retry with another tool. Only the user can change email_mode, in Settings.',
+    };
+  }
   if (level === 'auto') return null; // defer to the user's normal permission settings
   if (level === 'ask') {
     return {
@@ -320,18 +338,69 @@ export function secCommandOf(words) {
 // needn't prompt). `appended` (xargs) means more arguments arrive at run time, so the
 // command is treated as confirmed.
 export function classifySecArgs(args, { appended = false } = {}) {
-  const { pos, flags } = parseArgs(args);
+  const { pos, flags, multi } = parseArgs(args);
   if (flags.help) return null; // sec prints help and exits
   const [cmd, sub] = pos;
   const confirmed = appended || !!flags.confirmed;
   if (cmd === 'email' && sub === 'send') return flags['dry-run'] ? null : { action: 'send_email', confirmed };
+  if (cmd === 'init') return settingsChange(flags, multi.set);
   if (cmd === 'ics' && ['add', 'update', 'delete'].includes(sub)) return { action: 'manage_calendar', confirmed }; // no dry run for these
+  if (cmd === 'time' && sub === 'reflow') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed }; // moves blocks (#73)
+  if (cmd === 'ics' && sub === 'merge') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed }; // deletes events (#72)
   if (cmd === 'ics' && sub === 'publish') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed: true }; // sec only refuses publish when off
   // Study plans write calendar events: `plan` only with --book (without it, a dry-run proposal),
   // `reschedule` and `engram link` (adds session links to booked events) unless --dry-run.
   // `plan --book` ignores --dry-run, so it still counts.
   if (cmd === 'study' && sub === 'plan') return flags.book ? { action: 'manage_calendar', confirmed } : null;
+  // Installs software and changes Settings.md: always the user's call (sec exits 4 without --confirmed).
+  if (cmd === 'update') return flags.check || flags['dry-run'] ? null : { action: UPDATE_ACTION, confirmed, level: 'ask' };
   if (cmd === 'study' && (sub === 'reschedule' || (sub === 'engram' && pos[2] === 'link'))) return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed };
+  return null;
+}
+
+// `sec init` that could loosen what the secretary may do. Skills and unattended runs pre-allow
+// `Bash(sec *)`, so without this a model could turn its own permissions up, or lift the draft-only
+// lock, and then act. `unlock`: sets email_mode to anything but draft_only. `vault` / `root`: the
+// --vault / --root given, which unlock only when they differ from the current ones (another vault's
+// Settings.md may not be locked); `isUnlock()` compares them, as sec's own refuseUnlock() does.
+// `loosen`: sets a permission_* to ask or auto. The hook denies an unlock while email_mode is
+// draft_only and asks for a loosen.
+export const SETTINGS_CHANGE = 'change_settings';
+export function settingsChange(flags, sets = []) {
+  const pairs = (sets || []).map((s) => { const t = String(s); const i = t.indexOf('='); return i < 1 ? null : [t.slice(0, i).trim().toLowerCase(), t.slice(i + 1).trim().toLowerCase()]; }).filter(Boolean);
+  const unlock = pairs.some(([k, v]) => k === 'email_mode' && v !== 'draft_only');
+  const str = (v) => (v === undefined || v === true ? undefined : String(v));
+  const vault = str(flags.vault); const root = str(flags.root);
+  const loosen = pairs.some(([k, v]) => k.startsWith('permission_') && v !== 'off');
+  return unlock || loosen || vault !== undefined || root !== undefined ? { action: SETTINGS_CHANGE, confirmed: true, unlock, loosen, vault, root } : null;
+}
+
+// Whether a settings change lifts the lock, given the current vault and root (null when the
+// settings can't be read: then any --vault / --root counts). `cwd` resolves a relative --vault.
+export function isUnlock(hit, current, { cwd = process.cwd(), home = os.homedir() } = {}) {
+  if (hit.unlock) return true;
+  if (!current) return hit.vault !== undefined || hit.root !== undefined;
+  if (hit.vault !== undefined) {
+    const v = hit.vault === '~' ? home : hit.vault.startsWith('~/') ? path.join(home, hit.vault.slice(2)) : hit.vault;
+    if (path.resolve(cwd, v) !== path.resolve(current.vault)) return true;
+  }
+  return hit.root !== undefined && hit.root !== (current.root || 'Secretary');
+}
+
+// The hook's answer for a settings change. draftOnly: email_mode is draft_only now; null when
+// the config can't be read.
+export function decideSettings(hit, draftOnly, current = null, opts = {}) {
+  const unlock = isUnlock(hit, draftOnly === null ? null : current, opts);
+  if (unlock && draftOnly === true) {
+    return {
+      permissionDecision: 'deny',
+      permissionDecisionReason: 'Secretary plugin blocked this: email is locked to drafts (email_mode is "draft_only"), and only the user can lift that lock. Claude may not change email_mode, the vault or the root folder while it is on. Leave it as it is; the user can change it on the dashboard\'s Settings page, in Secretary/Settings.md, or by running `sec init` in their own terminal.',
+    };
+  }
+  // Settings unreadable: an unlock may be lifting a lock that can't be seen, so it asks too.
+  if (hit.loosen || (unlock && draftOnly === null)) {
+    return { permissionDecision: 'ask', permissionDecisionReason: 'Secretary plugin: this turns up what the secretary may do on your behalf (a permission_* or email_mode setting, or another vault). Approve only if you asked for exactly this change.' };
+  }
   return null;
 }
 

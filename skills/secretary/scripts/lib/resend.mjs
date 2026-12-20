@@ -1,5 +1,5 @@
-// Resend email backend (email_backend: resend): send through POST /emails and read
-// inbound mail through GET /emails/receiving. Zero dependencies: global fetch (Node 18+).
+// Resend email backend (email_backend: resend): send through POST /emails, read
+// inbound mail through GET /emails/receiving and sent mail through GET /emails. Zero dependencies: global fetch (Node 18+).
 //
 // The API key is a secret, so it never goes in Settings.md (the vault syncs). It comes
 // from $RESEND_API_KEY, or from `resend_api_key` in the machine-local pointer file
@@ -127,6 +127,13 @@ export function createResend({ key, fetch: fetchImpl = globalThis.fetch, base = 
       call('POST', '/emails', { body: payload, headers: { 'Idempotency-Key': idempotencyKey } }),
     listReceived: ({ limit, after, before, to } = {}) =>
       call('GET', '/emails/receiving', { query: { limit, after, before, to } }),
+    // Sent mail (#75): GET /emails lists what this account sent, newest first (limit 1–100,
+    // after/before an email ID); GET /emails/{id} gives one with its text. Needs a full-access key.
+    listSent: ({ limit, after, before } = {}) => call('GET', '/emails', { query: { limit, after, before } }),
+    getSent: (id) => {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(id || ''))) throw new Error('Not a Resend email id');
+      return call('GET', `/emails/${encodeURIComponent(id)}`);
+    },
     getReceived: (id) => {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(id || ''))) throw new Error('Usage: email read <id> (an id from `sec email list`)');
       return call('GET', `/emails/receiving/${encodeURIComponent(id)}`);

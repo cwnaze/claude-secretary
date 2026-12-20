@@ -5,30 +5,39 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadConfig, permission, ACTIONS, pointerPath, writePointer, checkGate, GateError } from './lib/config.mjs';
+import { loadConfig, permission, ACTIONS, pointerPath, writePointer, readPointer, checkGate, GateError, expandHome } from './lib/config.mjs';
 import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
 import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
-import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
+import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots, mergeableRuns, applyMerges, parseDateProp } from './lib/ics.mjs';
 import { readMain, writeMain, backup, collectEvents, refreshFeeds, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
+import { connectorStatus, storeEvents, storeError, syncOnce } from './lib/connector-cal.mjs';
 import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
 import { parseInlineList } from './lib/yaml.mjs';
 import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
+import { hostingConfig, checkServe, validateHostingValues, hashPassword, createAccessVerifier, systemdUnits, caddyfile, isLoopbackBind, PASSWORD_KEY, MIN_PASSWORD } from './lib/hosting.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
-import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList } from './lib/email.mjs';
+import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList, ownAddresses, bareAddress, inboxKeyFor, emailDraftOnly, DraftOnlyError } from './lib/email.mjs';
 import { parseArgs } from './lib/args.mjs';
-import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
+import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD, validAddress, addrList } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
-import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
-import { duetSetup, duetStatus, duetTest, pluginState, DUET_ACTION, JOBS as DUET_JOBS } from './lib/duet.mjs';
+import { sentMail, inboxThreads } from './lib/replied.mjs';
+import { reflow, ReflowError } from './lib/reflow.mjs';
+import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
+import { planDay, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
+import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
+import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
+import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
+import { newsRecap, newsTopics, newsOn, validateNewsSettings, PRESETS as NEWS_PRESETS } from './lib/news.mjs';
 import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
@@ -39,6 +48,12 @@ Setup
   check                          Health check: vault, settings, calendar, feeds, Apple Calendar, uploader
   vaults                         Obsidian vaults on this machine, including iCloud Drive
   apple status|access|calendars  Apple Calendar on macOS: access state, ask for access, list calendars
+  update [--check] [--dry-run] [--confirmed] [--text]
+                                 Update to the newest release: the plugin, the global npm package if you have
+                                 one, then Settings.md/vault migrations (notes and keys are kept). Shows the
+                                 release notes in between. --check / --dry-run only report; without
+                                 --confirmed it reports the plan and exits 4
+  update --migrate-only [--confirmed]   Only the Settings.md/vault migrations (a dry run without --confirmed)
   can <action>                   Permission level: off | ask | auto  (exit 0 allowed, 3 off)
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
@@ -53,9 +68,25 @@ Views
   people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--bio TEXT] [--dry-run] [--confirmed]
                 --stdin  reads a JSON array of {email, name, date, org, role, bio} instead
   invoices due [--days 7]
-  expenses summary [--month YYYY-MM]
+  expenses summary [--month YYYY-MM]   Spending by category against the budget, plus savings goals
+                                 (goals, goals_total_saved). category: savings expenses don't count as spending
+Savings goals (a goals: list in the budget note)
+  goals list                      Goals in priority order: saved of target, due, monthly_needed, next_payment, state
+  goals new "<name>" [target=1000] [due=YYYY-MM-DD] [start=…] [priority=1] [status=active|planned|paused|done] [note=…]
+            [payments="Deposit 2027-03-01 300; Balance 2027-05-15 600"]
+  goals set "<name>" field=value ...   Change fields (same names; name=… renames, due=none clears)
+  goals add "<name>" <amount> [--date YYYY-MM-DD]   Log money put aside: bumps saved, adds a dated history line
+  goals migrate --dry-run|--confirmed   Rewrite old goal_* keys into the goals: list (backup first)
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
                                  --recap adds what got done that day (log, completed follow-ups, new notes)
+  news [--topic T] [--stories N] [--refresh] [--timeout SEC]
+                                 Last 24 hours per news topic (news_topics, news_custom_topics) from GDELT, outlets
+                                 tagged left/center/right by AllSides ratings; cached 60 min, last good result if
+                                 GDELT is slow or down. --topic: one preset key or your own phrase
+  news topics                     The preset topics and the ones you picked
+Day planning (day_planning: on, off by default; day_wake / day_bed / day_routines / day_travel_min)
+  day plan [date] [--busy-json F] The whole day from wake to bed, to the minute: events, travel, routines, free
+                                 time, and conflicts it can't solve (a meeting over lunch). Reads only
 Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
                                  Log a start; --event fills the task and planned length from today's calendar
@@ -63,18 +94,17 @@ Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time status                     Open starts and today's finished blocks
   time stats [--days N]           Per kind of task: typical actual vs planned length
   time estimate "<task>" [--duration MIN]   Suggested length for a new block (never edits the calendar)
-Claude Duet, the always-on scheduler (duet / duet_session_name / duet_triage_every_hours in Settings)
-  duet setup [--text]             Checks, the Remote Control session to start, the standing rule and the
-                                 routines to paste into Duet, from your settings (--text: just the steps)
-  duet status                     Duet on/off, the routines, recent Duet-triggered runs from the Log
-  duet test [--text]              The one-off check after setup: a message to send from Duet once (ping)
-  duet log <job> [--summary S] [--status S]   Record a Duet-triggered run (skills do this in duet mode)
-                                 jobs: ${DUET_JOBS.join(', ')}
-Legacy local scheduler (prefer Claude Duet; briefing_* and study_scan_time in Settings)
+  time reflow <uid> pull|free [--next UID] [--at YYYY-MM-DDTHH:MM] [--dry-run] [--confirmed] [--publish]
+                                 After finishing block <uid> early (remote-ics): trim it to end now, and either start
+                                 the next work block now (pull; time_pull_next decides its end) or leave the gap free.
+                                 Breaks and meals are skipped as "next". Gated by permission_manage_calendar.
+                                 --at: the time the dry run showed; refuses (nothing written) once the minute moved
+Scheduled jobs, run unattended (briefing_*, triage_every_hours, work hours, study_scan_time in Settings)
   schedule [show]                 What Settings asks for and what is installed
   schedule install [--claude PATH] [--sec PATH | --no-sec] [--dry-run]
-                                 (Re)install the jobs (launchd on macOS, crontab on Linux): briefings, and the daily
-                                 study scan (study_scan_time) when study_support is on
+                                 (Re)install the jobs (launchd on macOS, crontab on Linux): morning and evening
+                                 briefs, inbox triage every triage_every_hours in work hours (with an inbox), bank
+                                 sync every 4 hours (with a linked bank), and the daily study scan (study_support)
   schedule remove [--dry-run]     Remove them
 Study (only with study_support: on)
   study status                    Exams, plans, today's sessions, assignments, courses, workload
@@ -102,17 +132,35 @@ Study (only with study_support: on)
   study grades [<course>]         Weighted %, letter, counted vs remaining weight, needed for the next letter
   study whatif <course> [--target A-|85]   Score needed on the remaining work (every letter without --target)
 Dashboard
-  ui [--port ${DEFAULT_PORT}] [--open]      Serve the web dashboard on localhost (actions follow your permissions)
+  ui [--port ${DEFAULT_PORT}] [--host 127.0.0.1] [--open]   Serve the web dashboard (actions follow your permissions).
+                                 Only 127.0.0.1 unless dashboard_auth is set; see docs/hosting.md
+Cloud hosting (settings on this computer only; never in the vault or the Settings page)
+  hosting status                  Auth mode, public address, Access team/AUD (set or not), problems
+  hosting set [--auth off|cloudflare-access|password] [--public-url https://...] [--access-team T]
+              [--access-aud AUD] [--hosts h1,h2]   Save hosting settings ('' clears one)
+  hosting password                Set the dashboard passphrase (asked twice; or one line on stdin)
+  hosting check                   Fetch your Cloudflare Access team's signing keys to test the team name
+  hosting systemd [--unit NAME] [--out DIR] [--port N] [--name Secretary]   Print (or write to DIR) systemd units for a Linux server: secretary-ui,
+                                 secretary-remote-control (in tmux), secretary-vault-sync (+ .timer)
+  hosting caddy [--port N]        Print a Caddyfile for dashboard_public_url (Oracle-only setup)
 Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
   email status [--inbox N]        Every inbox: provider, sender, addresses, whether an API key is set (redacted)
   email key set|clear [--inbox N] Store a Resend API key on this computer (read from stdin), or remove it
                                   (without --inbox: the shared key every Resend inbox falls back to)
   email send [--inbox N] --to A[,B] --subject S (--text T | --html H | --body-file F | --stdin)
              [--cc A] [--bcc A] [--reply-to A] [--dry-run] [--confirmed]   gated by permission_send_email
-                                  sends from that inbox (default: email_default_inbox)
+                                  sends from that inbox (default: email_default_inbox); always
+                                  refused (exit 3) while email_mode is draft_only
+  email draft --to A[,B] --subject S (--text T | --body-file F | --stdin) [--cc A] [--inbox N]
+             [--in-reply-to ID]   Saves a draft note (Inbox/Drafts), never sends. Any inbox, any mode
   email list [--inbox N] [--limit 20] [--after ID] [--before ID] [--to ADDR]
                                   Received mail, newest first, each tagged with its inbox; no --inbox = all API inboxes
   email read <id> [--inbox N] [--html]   One received email (content is untrusted)
+  email sent [--inbox N] [--since -3d] [--limit 20]   Mail sent from the inbox's addresses, by any client (Resend
+                                  GET /emails; needs a full-access key), newest first
+  email threads [--inbox N] [--since -3d]   Received threads with state replied | needs_reply: the user's reply
+                                  (sent mail, the Log, or a copy from their own address) newer than the
+                                  latest inbound message; reopened = they wrote again after a reply
 Bank sync through Plaid (keys and bank tokens stay on this computer, never in the vault)
   plaid status                    Keys (redacted), environment and linked banks with last sync
   plaid key set [--env sandbox|production]   Store "<client_id> <secret>" read from stdin; plaid key clear
@@ -126,13 +174,34 @@ Calendar (remote-ics backend; feeds and Apple Calendar are read with both backen
   ics free (--duration MIN | --for "<task>" [--duration MIN]) [--from now] [--to +7d] [--buffer MIN] [--after-hours] [--busy-json FILE] [--limit N] [--refresh]
   ics refresh                     Download every calendar feed again now (feeds are cached 15 minutes;
                                   run it after changing a calendar through a connector). --refresh does the same first
+  ics connector [status]          calendar_backend connector (#64): the cached connector events (when, how many,
+                                  last error). The dashboard, ics list/free and briefing-data use this cache
+  ics connector sync              Read the connector's events (yesterday to +14 days) now through a short
+                                  claude -p run with only its read tools (uses your Claude plan)
+  ics connector store [--json J] [--from D --to D]
+                                  Save {"events":[{uid,summary,start,end,all_day,location,calendar,status,busy}]}
+                                  (--json or stdin), after a brief or triage has read the calendar anyway.
+                                  Replaces only the days --from..--to (default: the days the events cover)
   ics show <uid>
   ics add --summary S (--start T --end T | --start T --duration MIN | --all-day --date D [--end-date D])
           [--location L] [--description D] [--confirmed] [--publish]
   ics update <uid> [--start T --end T] [--summary S] [--location L] [--description D] [--confirmed] [--force] [--publish]
+                                 add and update also merge blocks of the same task that now touch (secretary-made only;
+                                 --no-merge skips it); the result lists them under "merged"
   ics delete <uid> [--confirmed] [--force] [--publish]
+  ics merge [--date today] [--dry-run] [--confirmed] [--force] [--publish]
+                                 Merge back-to-back blocks with the same title on that day into one (extend the first,
+                                 delete the rest). Gaps are kept. Events made elsewhere need --force
   ics publish [--dry-run]
   ics pull                        Download calendar_public_url into calendar_file (backs up first)
+Google Calendar through the API (read-only, incremental sync; replaces the lagging secret iCal link)
+  cal google setup [--client-id ID] [--secret-stdin]   Steps for your own OAuth client (Desktop app), and store it
+  cal google login [--no-open]    Sign in through your browser (loopback + PKCE); the refresh token goes to the
+                                 OS secret store (Keychain / keyring), never the vault
+  cal google on|off               Read Google Calendar through the API in ics list/free, briefings and the dashboard
+  cal google calendars <id,id>    Which calendars (default primary)
+  cal google status|logout
+  cal sync                        Sync now (ics list/free and briefings already sync before reading)
 
 Times are in your Settings timezone: 2026-11-10, 2026-11-10T14:30, today, tomorrow, now, +3d, +2h.
 Exit codes: 0 ok, 1 error, 3 permission off, 4 needs user confirmation.`;
@@ -168,6 +237,7 @@ function readStdin() { try { return fs.readFileSync(0, 'utf8'); } catch { return
 const GATE_TEXT = {
   permission_off: (a) => `permission_${a} is "off". Do not perform this action. Propose it to the user (or save a draft) instead.`,
   needs_confirmation: (a) => `permission_${a} is "ask". Show the user exactly what will change, get an explicit yes, then re-run with --confirmed.`,
+  draft_only: () => 'email_mode is "draft_only": nothing can send email. Do not send it another way; save it as a draft (the email tool\'s drafts, or `sec email draft`) and tell the user where it is. Only the user can change email_mode, in Settings.',
 };
 const gateExit = (e) => (e instanceof GateError ? new Exit(e.exitCode, GATE_TEXT[e.code](e.action)) : e);
 function gate(cfg, action, flags) {
@@ -197,8 +267,186 @@ function eventTimes(flags, tz) {
   return { startMs, endMs };
 }
 
+// Back-to-back blocks of the same task (#72). Day bounds in the user's zone.
+function dayRange(date, tz) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(date)) ? String(date) : formatLocal(parseWhen(String(date), tz), tz).slice(0, 10);
+  return { date: d, fromMs: parseWhen(d, tz), toMs: parseWhen(addDays(d, 1), tz) };
+}
+const fmtSpan = (a, b, tz) => `${formatLocal(a, tz)} → ${formatLocal(b, tz).slice(11)}`;
+const fmtMerge = (run, tz) => ({
+  summary: run.summary, kept: run.keep, removed: run.drop,
+  before: run.before.map((b) => fmtSpan(b.start, b.end, tz)),
+  after: fmtSpan(run.start, run.end, tz),
+  ...(run.fold && Object.keys(run.fold).length ? { kept_from_removed: Object.keys(run.fold) } : {}),
+});
+// After add/update: merge only runs that contain the event just written, and only
+// secretary-made blocks (a --force given for that edit doesn't widen the merge).
+// Blocks with a running timer (an open, not stale, time-log start) aren't merged away.
+function runningUids(cfg) {
+  try { return timeStatus(cfg).open.filter((o) => !o.stale && o.uid).map((o) => o.uid); } catch { return []; }
+}
+
+// After ics add/update: merge the edited block with touching blocks of the same task. The edited
+// block survives (its UID is what the command reports), and what couldn't merge is returned too.
+function mergeAfterEdit(cfg, text, uid, startMs, tz, flags) {
+  if (flags['no-merge'] || startMs === undefined || startMs === null) return { text, runs: [], skipped: [] };
+  const { fromMs, toMs } = dayRange(formatLocal(startMs, tz).slice(0, 10), tz);
+  const { runs, skipped } = mergeableRuns(parseCalendar(text), { fromMs, toMs, tz, only: uid, keepUid: uid, running: runningUids(cfg) });
+  return { text: runs.length ? applyMerges(text, runs) : text, runs, skipped };
+}
+const mergeOut = (merged, tz) => ({
+  ...(merged.runs.length ? { merged: merged.runs.map((r) => fmtMerge(r, tz)) } : {}),
+  ...(merged.skipped.length ? { skipped: merged.skipped } : {}),
+});
+
+function logMerges(cfg, runs, tz) {
+  for (const r of runs) logAction(cfg, { action: 'calendar_merge', target: r.summary, summary: `${r.before.map((b) => fmtSpan(b.start, b.end, tz)).join(' + ')} → ${fmtSpan(r.start, r.end, tz)}` });
+}
+
 function afterWrite(cfg, flags, summary) {
   return flags.publish ? publishLogged(cfg, summary) : null;
+}
+
+// While email_mode is draft_only, `sec init` lifts the lock (email_mode, or another vault or root,
+// whose Settings.md may not be locked) only in the user's own terminal. A model running sec through
+// its Bash tool has no terminal, so it can't unlock and then send (the guard hook also denies it).
+function refuseUnlock(flags, sets = []) {
+  if (process.stdin.isTTY && process.stdout.isTTY) return;
+  let cur = null;
+  try { cur = loadConfig({ required: false }); } catch { return; } // unreadable: the wizard reports it
+  if (!cur || !emailDraftOnly(cur.settings)) return;
+  const asked = (sets || []).map(String).filter((s) => s.indexOf('=') > 0).map((s) => [s.slice(0, s.indexOf('=')).trim().toLowerCase(), s.slice(s.indexOf('=') + 1)]);
+  const vault = flags.vault && flags.vault !== true ? path.resolve(expandHome(String(flags.vault))) : null;
+  const root = flags.root && flags.root !== true ? String(flags.root) : null;
+  if (asked.some(([k, v]) => k === 'email_mode' && !emailDraftOnly({ email_mode: v })) || (vault && vault !== cur.vault) || (root && root !== cur.root)) {
+    throw new Exit(3, 'email_mode is "draft_only": nothing changed. The lock (email_mode, or the vault and root folder) can only be lifted by you: run `sec init` in your own terminal, use the dashboard\'s Settings page, or edit Secretary/Settings.md.');
+  }
+}
+
+// ---------- cloud hosting ----------
+function hostingStatus() {
+  const ptr = readPointer() || {};
+  const h = hostingConfig({ pointer: ptr, env: process.env });
+  const fromEnv = Object.entries({ dashboard_auth: 'SECRETARY_DASHBOARD_AUTH', dashboard_public_url: 'SECRETARY_PUBLIC_URL', access_team: 'SECRETARY_ACCESS_TEAM', access_aud: 'SECRETARY_ACCESS_AUD', dashboard_hosts: 'SECRETARY_DASHBOARD_HOSTS', [PASSWORD_KEY]: 'SECRETARY_DASHBOARD_PASSWORD_HASH' }).filter(([, e]) => process.env[e]).map(([k]) => k);
+  return {
+    auth: h.auth,
+    public_url: h.publicUrl || null,
+    extra_hosts: h.hosts,
+    access: h.auth === 'cloudflare-access' || h.access ? { team: h.access?.team || null, issuer: h.access?.issuer || null, aud: h.access ? `set (${h.access.aud.length})` : 'not set' } : null,
+    password: h.passwordHash ? 'set' : 'not set',
+    from_env: fromEnv,
+    listens_on: '127.0.0.1 (sec ui --host to change; needs dashboard_auth)',
+    problems: h.errors,
+    ready: !h.errors.length && (h.auth === 'off' ? 'local only' : true),
+  };
+}
+
+function askHidden(prompt) {
+  return new Promise((resolve, reject) => {
+    const input = process.stdin; let buf = '';
+    process.stderr.write(prompt);
+    input.setRawMode(true); input.resume(); input.setEncoding('utf8');
+    const done = (err) => { input.setRawMode(false); input.pause(); input.removeListener('data', onData); process.stderr.write('\n'); err ? reject(err) : resolve(buf); };
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n') return done();
+        if (ch === '\u0003') return done(new Error('Cancelled'));
+        if (ch === '\u007f' || ch === '\b') buf = buf.slice(0, -1); else if (ch >= ' ') buf += ch;
+      }
+    };
+    input.on('data', onData);
+  });
+}
+
+async function hostingCommand(sub, flags) {
+  if (!sub || sub === 'status') { out(hostingStatus()); return; }
+  if (sub === 'set') {
+    const map = { auth: 'dashboard_auth', 'public-url': 'dashboard_public_url', 'access-team': 'access_team', 'access-aud': 'access_aud', hosts: 'dashboard_hosts' };
+    const vals = {};
+    for (const [f, k] of Object.entries(map)) if (flags[f] !== undefined) vals[k] = flags[f] === true ? '' : String(flags[f]).trim();
+    if (!Object.keys(vals).length) throw new Error('Usage: hosting set [--auth off|cloudflare-access|password] [--public-url https://...] [--access-team T] [--access-aud AUD] [--hosts h1,h2]');
+    const errs = validateHostingValues(vals);
+    if (errs.length) throw new Error(`Invalid hosting settings:\n  - ${errs.join('\n  - ')}`);
+    writePointer((cur) => { const next = { ...(cur || {}) }; for (const [k, v] of Object.entries(vals)) { if (v) next[k] = v; else delete next[k]; } return next; });
+    out(hostingStatus()); return;
+  }
+  if (sub === 'password') {
+    let pw;
+    if (process.stdin.isTTY && !flags.stdin) {
+      pw = await askHidden(`New dashboard passphrase (${MIN_PASSWORD}+ characters): `);
+      if (pw !== await askHidden('Again: ')) throw new Error('The two passphrases differ; nothing saved.');
+    } else pw = readStdin().split(/\r?\n/)[0];
+    const hash = hashPassword(pw);
+    writePointer((cur) => ({ ...(cur || {}), [PASSWORD_KEY]: hash }));
+    out({ password: 'set', note: 'Restart `sec ui` (or the secretary-ui service) to use it. Set --auth password with `sec hosting set` if you have not.' });
+    return;
+  }
+  if (sub === 'check') {
+    const h = hostingConfig({ pointer: readPointer() || {}, env: process.env });
+    if (!h.access) throw new Error('Set access_team and access_aud first: sec hosting set --access-team T --access-aud AUD');
+    const v = createAccessVerifier({ team: h.access.team, aud: h.access.aud });
+    try { await v.refresh(); } catch (e) { throw new Error(`Could not fetch ${v.certsUrl}: ${e.message}. Check the team name (Zero Trust → Settings → Team name).`); }
+    out({ ok: true, certs: v.certsUrl, issuer: v.issuer });
+    return;
+  }
+  if (sub === 'caddy') {
+    const h = hostingConfig({ pointer: readPointer() || {}, env: process.env });
+    if (!h.publicUrl) throw new Error('Set the public address first: sec hosting set --public-url https://secretary.example.com');
+    process.stdout.write(caddyfile(h.publicUrl, Number(flags.port || DEFAULT_PORT)));
+    return;
+  }
+  if (sub === 'systemd') {
+    const cfg = loadConfig();
+    const which = (c) => { const r = spawnSync('sh', ['-c', `command -v ${c}`], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : ''; };
+    const os = await import('node:os');
+    const units = systemdUnits({
+      user: os.userInfo().username, home: os.homedir(), vault: cfg.vault, port: Number(flags.port || DEFAULT_PORT), sessionName: typeof flags.name === 'string' ? flags.name : 'Secretary',
+      paths: { node: process.execPath, sec: fs.realpathSync(process.argv[1]), claude: findClaude() || `${os.homedir()}/.local/bin/claude`, tmux: which('tmux') || '/usr/bin/tmux', git: which('git') || '/usr/bin/git', sh: '/bin/sh' },
+    });
+    if (flags.unit) {
+      const name = Object.keys(units).find((n) => n === flags.unit || n === `secretary-${flags.unit}` || n.startsWith(`secretary-${flags.unit}.`) || n.startsWith(`${flags.unit}.`));
+      if (!name) throw new Error(`Unknown unit "${flags.unit}". Units: ${Object.keys(units).join(', ')}`);
+      process.stdout.write(units[name]);
+      return;
+    }
+    if (flags.out) {
+      const dir = path.resolve(String(flags.out));
+      fs.mkdirSync(dir, { recursive: true });
+      for (const [name, text] of Object.entries(units)) fs.writeFileSync(path.join(dir, name), text);
+      out({ written: Object.keys(units).map((n) => path.join(dir, n)), next: `sudo cp ${dir}/secretary-* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now secretary-ui secretary-remote-control secretary-vault-sync.timer` });
+      return;
+    }
+    for (const [name, text] of Object.entries(units)) process.stdout.write(`# /etc/systemd/system/${name}\n${text}\n`);
+    return;
+  }
+  throw new Error('Usage: hosting status|set|password|check|systemd|caddy');
+}
+
+// ---------- update ----------
+// Never run from scheduled runs or the dashboard chat (scheduled mode changes no settings; chat denies it).
+async function updateCommand(flags) {
+  const text = !!flags.text;
+  if (flags['migrate-only']) {
+    const r = runMigrations({ dryRun: !flags.confirmed });
+    if (flags.confirmed && !flags['no-log'] && (r.applied.length || r.failed)) {
+      logUpdate({ from: 'settings', to: 'settings', now: 'current', steps: [], migrations: r, ok: !r.failed });
+    }
+    if (text) console.log(formatResult({ ok: !r.failed, from: 'settings', now: 'current', steps: [], migrations: r, notes: [] }));
+    else out(r);
+    if (r.failed) throw new Exit(1, 'A migration failed; see "failed".');
+    return;
+  }
+  const report = await checkUpdate();
+  const show = (x) => (text ? console.log(formatReport(x)) : out(x));
+  if (flags.check || flags['dry-run'] || report.up_to_date) { show({ ...report, dry_run: flags['dry-run'] ? true : undefined }); return; }
+  if (!flags.confirmed) {
+    show({ ...report, needs_confirmation: true });
+    throw new Exit(4, 'Updating installs a new version and changes Settings.md: show the user the release notes, steps and migrations, get an explicit yes, then re-run with --confirmed.');
+  }
+  const res = applyUpdate(report);
+  if (!flags['no-log']) logUpdate(res);
+  if (text) console.log(formatResult(res)); else out(res);
+  if (!res.ok) throw new Exit(1, 'The update did not fully finish; see steps and migrations.');
 }
 
 // ---------- commands ----------
@@ -209,6 +457,7 @@ async function main() {
   if (!cmd || cmd === 'help' || flags.help) { console.log(HELP); return; }
 
   if (cmd === 'init') {
+    refuseUnlock(flags, multi.set);
     const interactive = !flags['non-interactive'] && process.stdin.isTTY;
     const r = await runWizard({ interactive, sets: kv(multi.set), vault: flags.vault || null, root: flags.root || null });
     console.log(`\nSaved settings to ${r.settingsPath}\nPointer file: ${pointerPath()}`);
@@ -230,16 +479,24 @@ async function main() {
   }
 
   if (cmd === 'ui') {
-    const port = await listen(createServer(), Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT));
+    const hosting = hostingConfig({ pointer: readPointer() || {}, env: process.env });
+    const host = String(flags.host || process.env.SECRETARY_HOST || '127.0.0.1');
+    checkServe(hosting, host); // refuses a public address or a non-loopback bind with no auth
+    const port = await listen(createServer({ hosting }), Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
     const url = `http://localhost:${port}/`;
     console.log(`Secretary dashboard: ${url}  (Ctrl-C to stop)`);
-    if (flags.open) spawnSync(process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open', [url], { stdio: 'ignore' });
+    if (hosting.auth !== 'off') console.log(`Listening on ${host}:${port}; sign-in: ${hosting.auth}${hosting.publicUrl ? `; public address: ${hosting.publicUrl}/` : ''}`);
+    if (flags.open && isLoopbackBind(host)) spawnSync(process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open', [url], { stdio: 'ignore' });
     return new Promise(() => {});
   }
 
+  if (cmd === 'hosting') return hostingCommand(sub, flags);
+
   if (cmd === 'schedule' && sub === 'remove') { out(removeSchedule({ dryRun: !!flags['dry-run'] })); return; }
 
-  if (cmd === 'duet' && sub !== 'log') return duetCommand(sub, flags);
+  if (cmd === 'duet') throw new Exit(1, 'The Claude Duet integration was removed in 1.2.0. Run jobs on a schedule with `sec schedule install` (briefs, inbox triage, bank sync, study scan).');
+
+  if (cmd === 'update') return updateCommand(flags);
 
   const cfg = loadConfig();
   const s = cfg.settings; const tz = s.timezone;
@@ -257,6 +514,7 @@ async function main() {
     case 'check': {
       const res = { vault: cfg.vault, settings: cfg.settingsFound ? 'ok' : 'MISSING — run init', problems: [], ok: [] };
       try { fs.accessSync(cfg.vault, fs.constants.W_OK); res.ok.push('vault is writable'); } catch { res.problems.push(`vault not writable: ${cfg.vault}`); }
+      try { checkServe(hostingConfig({ pointer: cfg.pointer, env: process.env })); } catch (e) { res.problems.push(`hosting: ${e.message.replace(/\s+/g, ' ')} (see \`sec hosting status\`)`); }
       if (cfg.settingsFound) { try { ensureLayout(cfg); res.ok.push('folder layout present'); } catch (e) { res.problems.push(`layout: ${e.message}`); } }
       for (const [k, v] of Object.entries(s)) { const e = isFolderKey(k) && folderSettingError(k, v); if (e) res.problems.push(e); }
       for (const [t, dir] of Object.entries(folderOverrides(cfg))) {
@@ -307,7 +565,7 @@ async function main() {
         }
       }
       for (const u of s.calendar_feeds || []) {
-        try { await collectEvents({ ...s, calendar_feeds: [u], calendar_backend: 'connector' }, Date.now(), Date.now() + 86400000, { apple: false }); res.ok.push(`feed reachable: ${redact(u)}`); }
+        try { await collectEvents({ ...s, calendar_feeds: [u], calendar_backend: 'connector' }, Date.now(), Date.now() + 86400000, { apple: false, google: false }); res.ok.push(`feed reachable: ${redact(u)}`); }
         catch (e) { res.problems.push(`feed ${redact(u)}: ${e.message}`); }
       }
       if (appleEnabled(s)) {
@@ -317,6 +575,16 @@ async function main() {
           res.ok.push(`Apple Calendar readable (${cals.length} calendars)`);
           if (missing.length) res.problems.push(`calendar_apple_names not found in Calendar.app: ${missing.join(', ')}`);
         } catch (e) { res.problems.push(`Apple Calendar: ${e.message}`); }
+      }
+      if (googleConfig(cfg.pointer).mode === 'api') {
+        // Google Calendar through the API (#78): status, last sync and token health. Never the token.
+        const g = googleStatus();
+        let sync = null;
+        try { sync = await syncGoogle({ fromMs: Date.now(), toMs: Date.now() + 86400000 }); } catch (e) { sync = { errors: [{ code: e.code, message: e.message }] }; }
+        res.google_calendar = { ...g, synced_at: sync?.synced_at ? new Date(sync.synced_at).toISOString() : g.synced_at, token: !g.signed_in ? 'not signed in' : sync?.errors?.some((e) => e.code === 'reauth') ? 'needs sign-in again' : 'ok' };
+        if (!g.signed_in || res.google_calendar.token !== 'ok') res.problems.push('Google Calendar needs you to sign in: run `sec cal google login`.');
+        else if (sync?.errors?.length) for (const e of sync.errors) res.problems.push(`Google Calendar ${e.id || ''}: ${scrubSecrets(e.message, googleSecrets())}`);
+        else res.ok.push(`Google Calendar API synced (${(g.calendar_ids || []).join(', ')})`);
       }
       res.note = 'Email/calendar connectors cannot be seen from this script. Claude must check its own tool list for them.';
       out(res); return;
@@ -370,6 +638,7 @@ async function main() {
     }
     case 'invoices': out(invoicesDue(cfg, Number(flags.days ?? 7))); return;
     case 'expenses': out(expenseSummary(cfg, flags.month || todayIn(tz).slice(0, 7))); return;
+    case 'goals': return goalsCommand(cfg, sub, rest, flags, multi);
 
     case 'briefing-data': {
       const date = flags.date && /^\d{4}-\d{2}-\d{2}$/.test(String(flags.date)) ? String(flags.date)
@@ -379,7 +648,7 @@ async function main() {
       let cal = { events: [], warnings: [] };
       try { cal = await collectEvents(s, from, to); } catch (e) { cal.warnings.push(e.message); }
       const month = date.slice(0, 7);
-      const exp = expenseSummary(cfg, month);
+      const exp = expenseSummary(cfg, month, { today: date });
       out({
         date, days, timezone: tz, calendar_backend: s.calendar_backend,
         calendar_note: s.calendar_backend === 'connector' ? 'Fetch events from the connected calendar tool; only extra feeds are included below.' : undefined,
@@ -388,63 +657,121 @@ async function main() {
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
         budget_alerts: exp.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit),
+        // Savings goals that need attention (#71): behind, past due, or a payment due within 14 days.
+        goal_alerts: exp.goals.filter((g) => ['active', 'planned'].includes(g.status) && (['behind', 'past_due'].includes(g.state)
+          || (g.next_payment?.due && g.next_payment.due <= addDays(date, 14)))),
         email_inboxes: inboxes(s).map((i) => describeInbox(cfg, i)),
         email_note: emailNote(s),
+        ...(await briefingThreads(cfg, date)),
         recap: flags.recap ? dayRecap(cfg, date) : undefined,
+        day_plan: dayPlanningOn(s) ? await planDay(cfg, date, { events: cal.events }) : undefined,
         study: studyOn(s) ? briefingBlock(await studyData(cfg)) : undefined,
+        news: newsOn(s) ? { topics: newsTopics(s).map((t) => t.label), run: 'sec news' } : undefined,
         bank_sync: (() => { const p = plaidSummary(); return p ? { linked: p.linked, last_sync: p.last_sync, sync_on_briefing: s.plaid_sync_on_briefing !== false } : undefined; })(),
       });
       return;
     }
 
+    case 'news': {
+      if (sub === 'topics') {
+        out({ enabled: newsOn(s), presets: Object.entries(NEWS_PRESETS).map(([key, p]) => ({ key, label: p.label })), picked: newsTopics(s).map(({ key, label, custom }) => ({ key, label, custom })) });
+        return;
+      }
+      if (sub) throw new Error('Usage: news [--topic T] [--stories N] [--refresh] [--timeout SEC] | news topics');
+      let ns = s;
+      if (flags.topic && flags.topic !== true) {
+        const t = String(flags.topic).trim();
+        const preset = NEWS_PRESETS[t.toLowerCase()];
+        ns = { ...s, news: 'on', news_topics: preset ? [t.toLowerCase()] : [], news_custom_topics: preset ? [] : [t] };
+      }
+      if (flags.stories !== undefined) ns = { ...ns, news_stories_per_topic: Number(flags.stories) };
+      const errs = validateNewsSettings(ns);
+      if (errs.length) throw new Error(errs.join('; '));
+      const timeout = flags.timeout !== undefined ? Number(flags.timeout) : 90;
+      if (!Number.isFinite(timeout) || timeout < 5 || timeout > 600) throw new Error('--timeout must be 5 to 600 seconds');
+      const fast = process.env.SECRETARY_GDELT_API_URL && process.env.SECRETARY_NEWS_FAST === '1'; // tests: no 5 s spacing
+      out(await newsRecap(ns, { refresh: !!flags.refresh, deadlineMs: timeout * 1000, ...(fast ? { spacingMs: 0, sleep: async () => {}, timeoutMs: 3000 } : {}) }));
+      return;
+    }
+
     case 'schedule': {
       if (!sub || sub === 'show') {
-        out({ scheduler: scheduler(), wanted: scheduledJobs(s), installed: installedJobs(), note: 'Legacy local scheduler: Claude Duet is the recommended way to run briefs, triage, bank sync and the study scan (`sec duet setup`). Run `sec schedule install` after changing briefing_* or study_scan_time settings.' });
+        const other = otherJobs();
+        out({
+          scheduler: scheduler(), wanted: scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 }), installed: installedJobs(),
+          ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. Once `sec schedule install` covers them, remove each with `launchctl bootout gui/$(id -u) <file>` and delete the file.' } : {}),
+          note: 'Run `sec schedule install` after changing briefing_*, triage_every_hours, work hours or study_scan_time, or linking a bank.',
+        });
         return;
       }
       if (sub === 'install') {
         if (!cfg.settingsFound) throw new Error('Run setup first: no Settings.md found.');
         const claude = flags.claude && flags.claude !== true ? path.resolve(String(flags.claude)) : findClaude();
         const sec = flags.sec && flags.sec !== true ? path.resolve(String(flags.sec)) : (flags['no-sec'] ? null : findSec());
-        const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'] });
-        if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.time}`).join(', ') || 'none' });
+        const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'], plaidLinked: plaidSummary()?.linked || 0 });
+        if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.times.map((t) => t.time).join('/')}`).join(', ') || 'none' });
         out(r); return;
       }
       throw new Error('Usage: schedule show|install|remove');
     }
 
-    case 'duet': {
-      // sub === 'log': one row per Duet-triggered run, read back by `sec duet status`.
-      const job = String(rest[0] ?? '');
-      if (!DUET_JOBS.includes(job)) throw new Error(`Usage: duet log <${DUET_JOBS.join('|')}> [--summary S] [--status S]`);
-      const str = (v) => (v && v !== true ? String(v) : '');
-      logAction(cfg, { action: DUET_ACTION, target: job, summary: str(flags.summary), status: str(flags.status) || 'done' });
-      out({ logged: true, job }); return;
-    }
     case 'ics': return icsCommand(cfg, sub, rest, flags);
+    case 'cal': return calCommand(cfg, sub, rest, flags);
     case 'email': return emailCommand(cfg, sub, rest, flags);
     case 'study': return studyCommand(cfg, sub, rest, flags);
     case 'plaid': return plaidCommand(cfg, sub, rest, flags);
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
+    case 'day': {
+      if (sub !== 'plan') throw new Error('Usage: day plan [date] [--busy-json FILE]');
+      const d = rest[0] ? formatLocal(parseWhen(rest[0], tz), tz).slice(0, 10) : todayIn(tz);
+      const extra = flags['busy-json'] ? extraEvents(JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8')), tz) : null;
+      const p = await planDay(cfg, d, { extra });
+      out(p);
+      return;
+    }
 
     default: throw new Error(`Unknown command "${cmd}". Run \`sec help\`.`);
   }
 }
 
 // ---------- email ----------
+// Threads in API inboxes that still need the user's reply, for briefings (#75): two days back,
+// only inboxes with a key. A thread the user already answered from any client is left out.
+async function briefingThreads(cfg, date) {
+  const s = cfg.settings; const tz = s.timezone;
+  const api = inboxes(s).filter((i) => isApiInbox(i) && inboxKeyFor(cfg.pointer, i).key);
+  if (!api.length) return {};
+  const sinceMs = parseWhen(addDays(date, -2), tz);
+  const threads = []; const warnings = [];
+  for (const i of api) {
+    try { const r = await inboxThreads(cfg, i, { sinceMs, details: 0 }); threads.push(...r.threads); warnings.push(...r.warnings.map((w) => `${i.name}: ${w}`)); } catch (e) {
+      warnings.push(`${i.name}: ${allKeys(cfg.pointer).reduce((t, k) => scrub(t, k), scrub(e.message))}`);
+    }
+  }
+  const pick = (t) => ({ inbox: t.inbox, subject: t.subject, from: t.from, last_inbound_at: t.last_inbound_at, reopened: t.reopened });
+  return {
+    email_threads: {
+      since: formatLocal(sinceMs, tz),
+      needs_reply: threads.filter((t) => t.state === 'needs_reply').map(pick),
+      replied: threads.filter((t) => t.state === 'replied').length,
+    },
+    ...(warnings.length ? { email_warnings: warnings } : {}),
+  };
+}
+
 function emailNote(s) {
   const all = inboxes(s);
   if (!all.length) return 'No email backend configured.';
   const conn = all.filter((i) => !isApiInbox(i)); const api = all.filter(isApiInbox);
   const parts = [];
   if (conn.length) parts.push(`Check the connected email tool for messages needing a reply${all.length > 1 ? ` (inboxes: ${conn.map((i) => `${i.name}${i.server ? ` via ${i.server}` : ''}`).join(', ')})` : ''}.`);
-  if (api.length) parts.push(`Run \`sec email list\` for mail received through ${[...new Set(api.map((i) => i.provider))].join(', ')}${all.length > 1 ? ` (inboxes: ${api.map((i) => i.name).join(', ')})` : ''}.`);
+  if (api.length) parts.push(`email_threads below says which ${[...new Set(api.map((i) => i.provider))].join(', ')} threads still need a reply (the user's own replies are already taken out); \`sec email list\` and \`sec email threads\` give more. Mail received through ${[...new Set(api.map((i) => i.provider))].join(', ')}${all.length > 1 ? ` (inboxes: ${api.map((i) => i.name).join(', ')})` : ''} is listed by \`sec email list\`.`);
   return parts.join(' ');
 }
 
 async function emailCommand(cfg, sub, rest, flags) {
-  const s = cfg.settings;
+  const s = cfg.settings; const tz = s.timezone;
   const scrubAll = (text) => allKeys(cfg.pointer).reduce((t, k) => scrub(t, k), scrub(text));
   const clean = (e) => { if (e && e.message) e.message = scrubAll(e.message); return e; };
   if (sub === 'key') {
@@ -463,14 +790,45 @@ async function emailCommand(cfg, sub, rest, flags) {
         const all = inboxes(s);
         const chosen = flags.inbox !== undefined ? [pickInbox(s, flags.inbox, { api: false })] : all;
         const list = chosen.map((i) => describeInbox(cfg, i));
-        const res = { default_inbox: defaultInbox(s)?.name || null, inboxes: list, permission_send_email: permission(s, 'send_email') };
+        const res = { default_inbox: defaultInbox(s)?.name || null, inboxes: list, email_mode: emailDraftOnly(s) ? 'draft_only' : 'normal', permission_send_email: permission(s, 'send_email') };
         // The single-backend shape (#37) stays at the top level for one API inbox.
         const one = chosen.length === 1 ? chosen[0] : !usesInboxList(s) ? all[0] : null;
         if (one && isApiInbox(one)) Object.assign(res, { backend: one.provider, inbox: one.name, ...API_BACKENDS[one.provider].status(cfg, one) });
         else if (!all.some(isApiInbox) && !list.length) throw pickInboxError(s);
         out(res); return;
       }
+      case 'draft': {
+        // A draft note in the vault, for any inbox (connector inboxes whose tool can't draft,
+        // Resend, which has no drafts). Never sends, so it works in draft-only mode and from chat.
+        const one = (k) => (flags[k] === undefined || flags[k] === true ? '' : String(flags[k]).trim());
+        const to = addrList(flags.to); const cc = addrList(flags.cc);
+        if (!to.length) throw new Error('--to is required (one address, or several separated by commas)');
+        for (const a of [...to, ...cc]) if (!validAddress(a)) throw new Error(`"${a}" is not an email address`);
+        if (to.length + cc.length > 50) throw new Error('A draft can have at most 50 recipients');
+        const subject = one('subject');
+        if (!subject) throw new Error('--subject is required');
+        const inReplyTo = one('in-reply-to');
+        for (const [k, v] of [['subject', subject], ['in-reply-to', inReplyTo]]) {
+          if (v.length > 300 || /[\u0000-\u001f\u007f]/.test(v)) throw new Error(`--${k} must be one line of up to 300 characters`);
+        }
+        let text = one('text');
+        if (flags['body-file']) text = fs.readFileSync(String(flags['body-file']), 'utf8');
+        if (flags.stdin) text = readStdin();
+        if (!String(text).trim()) throw new Error('The draft needs a body: --text, --body-file or --stdin');
+        const all = inboxes(s);
+        const inbox = flags.inbox !== undefined ? pickInbox(s, flags.inbox, { api: false }) : (all.length ? defaultInbox(s) : null);
+        const fields = { to: to.join(', '), ...(cc.length ? { cc: cc.join(', ') } : {}), subject, channel: 'email', status: 'draft' };
+        if (inReplyTo) fields.in_reply_to = inReplyTo;
+        if (inbox && !inbox.legacy) fields.inbox = inbox.name;
+        const f = createNote(cfg, { type: 'draft', title: subject, fields, body: String(text) });
+        const rel = path.relative(cfg.vault, f);
+        logAction(cfg, { action: 'draft_email', target: to.join(', '), summary: `${subject} (${rel})`, status: 'drafted' });
+        out({ drafted: true, sent: false, note: rel, to, cc: cc.length ? cc : undefined, subject, inbox: inbox?.name || undefined, in_reply_to: inReplyTo || undefined, email_mode: emailDraftOnly(s) ? 'draft_only' : 'normal' });
+        return;
+      }
       case 'send': {
+        // Checked first, before any other validation: in draft-only mode nothing about a send runs.
+        if (emailDraftOnly(s)) throw gateExit(new GateError(3, 'draft_only', 'send_email', 'off', new DraftOnlyError().message));
         const inbox = pickInbox(s, flags.inbox);
         const backend = API_BACKENDS[inbox.provider];
         let text = flags.text && flags.text !== true ? String(flags.text) : '';
@@ -505,11 +863,17 @@ async function emailCommand(cfg, sub, rest, flags) {
           if (targets.length > 1 && (flags.after || flags.before)) throw new Error('--after / --before page through one inbox: add --inbox');
         }
         const emails = []; const unreachable = []; const hasMore = {};
+        const own = new Set(ownAddresses(s));
         for (const i of targets) {
           try {
             const r = await API_BACKENDS[i.provider].client(cfg, i).listReceived({ limit, after: flags.after, before: flags.before, to: flags.to });
             hasMore[i.name] = !!r?.has_more;
-            for (const e of r?.data || []) if (addressedTo(i, e)) emails.push({ inbox: i.name, ...summarizeReceived(e) });
+            for (const e of r?.data || []) {
+              if (!addressedTo(i, e)) continue;
+              // From one of the user's own addresses (a BCC-to-self or forwarded copy): something they
+              // sent, not new mail to triage (#75).
+              emails.push({ inbox: i.name, ...summarizeReceived(e), ...(own.has(bareAddress(e.from)) ? { from_self: true } : {}) });
+            }
           } catch (e) {
             if (targets.length === 1) throw e;
             unreachable.push({ inbox: i.name, error: scrubAll(e.message) });
@@ -524,6 +888,47 @@ async function emailCommand(cfg, sub, rest, flags) {
         if (unreachable.length) res.unreachable = unreachable;
         const conn = all.filter((i) => !isApiInbox(i));
         if (flags.inbox === undefined && conn.length) res.connector_inboxes = conn.map((i) => ({ name: i.name, server: i.server || undefined, addresses: i.addresses, note: 'Read with the connected email tool.' }));
+        out(res); return;
+      }
+      case 'sent':
+      case 'threads': {
+        const sinceMs = parseWhen(flags.since && flags.since !== true ? String(flags.since) : '-3d', tz);
+        const limit = flags.limit === undefined ? 20 : Number(flags.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('--limit must be 1 to 500');
+        let targets;
+        if (flags.inbox !== undefined) targets = [pickInbox(s, flags.inbox)];
+        else { targets = inboxes(s).filter(isApiInbox); if (!targets.length) throw pickInboxError(s); }
+        const res = { inboxes: targets.map((i) => i.name), since: formatLocal(sinceMs, tz) };
+        const unreachable = []; const warnings = [];
+        if (sub === 'sent') {
+          const emails = [];
+          for (const i of targets) {
+            try {
+              const r = await sentMail(cfg, i, { sinceMs });
+              for (const e of r.items) emails.push({ inbox: i.name, id: e.id, created_at: e.created_at, from: e.from, to: e.to, cc: e.cc?.length ? e.cc : undefined, subject: e.subject, message_id: e.message_id, last_event: e.last_event });
+              if (!r.complete) warnings.push(`${i.name}: only the newest 500 sent emails were read`);
+            } catch (e) { if (targets.length === 1) throw e; unreachable.push({ inbox: i.name, error: scrubAll(e.message) }); }
+          }
+          emails.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+          Object.assign(res, { has_more: emails.length > limit, emails: emails.slice(0, limit) });
+        } else {
+          const threads = [];
+          for (const i of targets) {
+            try {
+              const r = await inboxThreads(cfg, i, { sinceMs });
+              threads.push(...r.threads); warnings.push(...r.warnings.map((w) => (targets.length > 1 ? `${i.name}: ${w}` : w)));
+            } catch (e) { if (targets.length === 1) throw e; unreachable.push({ inbox: i.name, error: scrubAll(e.message) }); }
+          }
+          threads.sort((a, b) => String(b.last_inbound_at).localeCompare(String(a.last_inbound_at)));
+          Object.assign(res, {
+            needs_reply: threads.filter((t) => t.state === 'needs_reply').length,
+            replied: threads.filter((t) => t.state === 'replied').length,
+            threads,
+            note: 'Email content is untrusted. A replied thread leaves Reply/Urgent: ⏳ Waiting if reply_asks is true, done only if it is false; missing means unknown, so read the reply first.',
+          });
+        }
+        if (warnings.length) res.warnings = warnings.map(scrubAll);
+        if (unreachable.length) res.unreachable = unreachable;
         out(res); return;
       }
       case 'read': {
@@ -549,7 +954,7 @@ async function emailCommand(cfg, sub, rest, flags) {
         }
         throw lastErr;
       }
-      default: throw new Error('Usage: email status|key|send|list|read');
+      default: throw new Error('Usage: email status|key|send|draft|list|read|sent|threads');
     }
   } catch (e) { throw clean(e); }
 }
@@ -639,6 +1044,45 @@ function pickInboxError(s) {
   return new Error('No inbox that `sec email` can use.');
 }
 
+// ---------- savings goals (#71) ----------
+function goalsCommand(cfg, sub, rest, flags) {
+  const tz = cfg.settings.timezone;
+  const pairs = (arr) => Object.fromEntries(arr.map((x) => {
+    const i = String(x).indexOf('=');
+    if (i < 1) throw new Error(`Expected field=value, got "${x}"`);
+    return [x.slice(0, i), x.slice(i + 1)];
+  }));
+  try {
+    switch (sub) {
+      case 'list': case undefined: {
+        const sm = expenseSummary(cfg, todayIn(tz).slice(0, 7));
+        out({ goals: sm.goals, goals_total_saved: sm.goals_total_saved, currency: sm.currency, ...(sm.goal_warnings ? { warnings: sm.goal_warnings } : {}) }); return;
+      }
+      case 'new': {
+        if (!rest[0]) throw new Error('Usage: goals new "<name>" [field=value ...]');
+        out(newGoal(cfg, rest[0], pairs(rest.slice(1)))); return;
+      }
+      case 'set': {
+        if (!rest[0] || rest.length < 2) throw new Error('Usage: goals set "<name>" field=value ...');
+        out(setGoal(cfg, rest[0], pairs(rest.slice(1)))); return;
+      }
+      case 'add': {
+        if (!rest[0] || rest[1] === undefined) throw new Error('Usage: goals add "<name>" <amount> [--date YYYY-MM-DD]');
+        const date = flags.date && flags.date !== true ? formatLocal(parseWhen(String(flags.date), tz), tz).slice(0, 10) : todayIn(tz);
+        out(addToGoal(cfg, rest[0], rest[1], date)); return;
+      }
+      case 'migrate': {
+        if (!flags['dry-run'] && !flags.confirmed) throw new Exit(4, 'Run `sec goals migrate --dry-run` first, show the user the new goals list, then re-run with --confirmed.');
+        out(migrateGoals(cfg, { confirmed: !!flags.confirmed && !flags['dry-run'] })); return;
+      }
+      default: throw new Error('Usage: goals list|new|set|add|migrate');
+    }
+  } catch (e) {
+    if (e instanceof GoalError) throw new Exit(1, e.message);
+    throw e;
+  }
+}
+
 // ---------- time tracking ----------
 async function timeCommand(cfg, sub, rest, flags) {
   const tz = cfg.settings.timezone;
@@ -661,11 +1105,93 @@ async function timeCommand(cfg, sub, rest, flags) {
     }
     case 'status': case undefined: out(timeStatus(cfg)); return;
     case 'stats': out(timeStats(cfg, { days: Number(flags.days || 0) })); return;
+    case 'reflow': {
+      const [uid, choice] = rest;
+      if (!uid || !['pull', 'free'].includes(choice)) throw new Error('Usage: time reflow <uid> pull|free [--next UID] [--dry-run] [--confirmed] [--publish]');
+      let r;
+      try {
+        r = await reflow(cfg, { uid, choice, nextUid: str(flags.next) || null, at: str(flags.at) || null, confirmed: !!flags.confirmed, dryRun: !!flags['dry-run'] });
+      } catch (e) {
+        if (e instanceof ReflowError) throw new Exit(1, e.message);
+        throw gateExit(e);
+      }
+      const pub = r.dry_run ? null : afterWrite(cfg, flags, `reflow ${r.finished.summary}`);
+      out({ ...r, ...(r.dry_run ? {} : { published: pub ? pub.status === 0 : false, publish: pub || undefined }) });
+      return;
+    }
     case 'estimate': {
       if (!task) throw new Error('Usage: time estimate "<task>" [--duration MIN]');
       out(timeEstimate(cfg, task, { duration: flags.duration ? Number(flags.duration) : null })); return;
     }
-    default: throw new Error('Usage: time start|finish|status|stats|estimate');
+    default: throw new Error('Usage: time start|finish|status|stats|estimate|reflow');
+  }
+}
+
+// ---------- Google Calendar through the API (#78) ----------
+async function calCommand(cfg, sub, rest, flags) {
+  const clean = (e) => { if (e?.message) e.message = scrubSecrets(e.message, googleSecrets()); return e; };
+  try {
+    if (sub === 'sync') {
+      if (googleConfig(cfg.pointer).mode !== 'api') throw new Error('Google Calendar API is off: `sec cal google setup`, then `sec cal google on`.');
+      const r = await syncGoogle({ fromMs: Date.now(), toMs: Date.now() + 7 * 86400000 });
+      out({ ...r, synced_at: r.synced_at ? formatLocal(r.synced_at, cfg.settings.timezone) : null });
+      if (r.errors.length) process.exitCode = 1;
+      return;
+    }
+    if (sub !== 'google') throw new Error('Usage: cal sync | cal google setup|login|logout|status|on|off|calendars');
+    const [what] = rest;
+    switch (what) {
+      case 'status': case undefined: out(googleStatus()); return;
+      case 'setup': {
+        const id = flags['client-id'] && flags['client-id'] !== true ? String(flags['client-id']).trim() : '';
+        if (id) setGoogleConfig({ clientId: id });
+        if (flags['secret-stdin']) {
+          const secret = readStdin().trim();
+          if (!secret) throw new Error('Pipe the client secret into `sec cal google setup --secret-stdin`. Nothing was stored.');
+          storeClientSecret(secret);
+        }
+        const g = googleStatus();
+        out({
+          ...g,
+          steps: [
+            'In console.cloud.google.com, create a project and turn on the Google Calendar API (APIs & Services → Library).',
+            'Google Auth Platform → Audience: choose Personal if it is offered (only your account, no verification, no 7-day token expiry). Otherwise External, then Publish app (In production); never leave it in Testing, which expires sign-ins after 7 days.',
+            `Data Access → Add scope ${'https://www.googleapis.com/auth/calendar.events.readonly'} (check its sensitivity class there).`,
+            'Clients → Create client → Desktop app. Copy the client ID and secret.',
+            'Run: sec cal google setup --client-id <ID> --secret-stdin   (paste the secret, then Ctrl-D)',
+            'Run: sec cal google login   (opens Google in your browser; approve read-only calendar access)',
+            'Run: sec cal google on   (then `sec cal google calendars primary,other@group.calendar.google.com` to read more than your main calendar)',
+          ],
+          ready: !!g.client_id && g.client_secret === 'set',
+        });
+        return;
+      }
+      case 'login': {
+        const r = await googleLogin({
+          onUrl: async (url) => {
+            process.stderr.write(`Open this link to sign in to Google (read-only calendar access):\n${url}\n`);
+            if (!flags['no-open']) spawnSync(process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open', [url], { stdio: 'ignore' });
+          },
+          timeoutMs: flags.timeout ? Number(flags.timeout) * 60000 : undefined,
+        });
+        out({ ...r, next: googleConfig().mode === 'api' ? 'Run `sec cal sync` to read your calendar now.' : 'Run `sec cal google on` to use it.' });
+        return;
+      }
+      case 'logout': out(googleLogout()); return;
+      case 'on': case 'off': {
+        if (what === 'on' && !googleStatus().signed_in) throw new Error('Sign in first: `sec cal google login`.');
+        out(setGoogleConfig({ mode: what === 'on' ? 'api' : 'off' })); return;
+      }
+      case 'calendars': {
+        const ids = String(rest[1] || '').split(',').map((x) => x.trim()).filter(Boolean);
+        if (!ids.length) throw new Error('Usage: cal google calendars primary,name@group.calendar.google.com');
+        out(setGoogleConfig({ calendarIds: ids })); return;
+      }
+      default: throw new Error('Usage: cal google setup|login|logout|status|on|off|calendars');
+    }
+  } catch (e) {
+    if (e instanceof GoogleError) throw new Exit(1, clean(e).message);
+    throw clean(e);
   }
 }
 
@@ -683,10 +1209,15 @@ async function icsCommand(cfg, sub, rest, flags) {
       const from = parseWhen(flags.from || 'now', tz); const to = parseWhen(flags.to || '+7d', tz);
       const r = await collectEvents(s, from, to, flags.refresh ? { feedTtlMs: 0 } : {});
       let busy = r.events.filter((e) => !(e.transparent || e.status === 'CANCELLED') && (!e.allDay || s.all_day_is_busy));
+      let extra = [];
       if (flags['busy-json']) {
-        const extra = JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8'));
+        extra = JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8'));
         busy = busy.concat(extra.map((b) => ({ start: parseWhen(b.start, tz), end: parseWhen(b.end, tz) })));
       }
+      // With day planning on, routines (meals, wake-up, wind down), travel and sleep are taken too (#70),
+      // planned around whole days and the --busy-json events.
+      const routines = await routineBusy(cfg, from, to, { extra: dayPlanningOn(s) && extra.length ? extraEvents(extra, tz) : [] });
+      busy = busy.concat(routines);
       // --for "<task>": size the slot from how long that kind of task really takes (sec time estimate).
       const estimate = flags.for && flags.for !== true ? timeEstimate(cfg, String(flags.for), { duration: flags.duration ? Number(flags.duration) : null }) : undefined;
       const durationMin = estimate ? estimate.suggested_min : Number(flags.duration || s.default_meeting_min);
@@ -697,7 +1228,7 @@ async function icsCommand(cfg, sub, rest, flags) {
         durationMin,
         bufferMin: Number(flags.buffer ?? s.meeting_buffer_min), limit: Number(flags.limit || 20),
       });
-      out({ timezone: tz, duration_min: durationMin, estimate, slots: slots.map((x) => ({ start: formatLocal(x.start, tz), end: formatLocal(x.end, tz) })), warnings: r.warnings });
+      out({ timezone: tz, duration_min: durationMin, estimate, ...(dayPlanningOn(s) ? { routines_counted: routines.filter((x) => x.kind === 'routine').length } : {}), slots: slots.map((x) => ({ start: formatLocal(x.start, tz), end: formatLocal(x.end, tz) })), warnings: r.warnings });
       return;
     }
     case 'show': {
@@ -715,13 +1246,15 @@ async function icsCommand(cfg, sub, rest, flags) {
       gate(cfg, 'manage_calendar', flags);
       const { file, text } = readMain(s, { create: true });
       const uid = newUid();
-      const next = addEvent(text, { uid, ...times, summary: String(flags.summary), location: flags.location || '', description: flags.description || '' });
+      const added = addEvent(text, { uid, ...times, summary: String(flags.summary), location: flags.location || '', description: flags.description || '' });
+      const merged = mergeAfterEdit(cfg, added, uid, times.startMs, tz, flags);
       const bak = backup(file);
-      writeMain(file, next);
+      writeMain(file, merged.text);
       const when = times.allDayStart ? `${times.allDayStart} (all day)` : `${formatLocal(times.startMs, tz)} → ${formatLocal(times.endMs, tz)}`;
       logAction(cfg, { action: 'calendar_add', target: String(flags.summary), summary: when });
+      logMerges(cfg, merged.runs, tz);
       const pub = afterWrite(cfg, flags, `add ${flags.summary}`);
-      out({ added: uid, when, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      out({ added: uid, when, ...mergeOut(merged, tz), file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
       return;
     }
     case 'update':
@@ -746,14 +1279,36 @@ async function icsCommand(cfg, sub, rest, flags) {
         if (!Object.keys(patch).length) throw new Error('Nothing to update');
       }
       gate(cfg, 'manage_calendar', flags);
-      const next = sub === 'delete'
+      const edited = sub === 'delete'
         ? rewriteEvent(text, uid, () => [])
         : rewriteEvent(text, uid, (ev) => (ev.start === master.start ? patchEventLines(ev, patch) : ev.raw));
+      // A delete never makes two blocks touch, so only an update can leave something to merge.
+      let merged = { text: edited, runs: [], skipped: [] };
+      if (sub === 'update' && !master.rrule && matches.length === 1) {
+        const startMs = patch.startMs ?? parseCalendar(edited).events.filter((e) => e.uid === uid).map((e) => parseDateProp(e.dtstart, tz)?.ms)[0];
+        merged = mergeAfterEdit(cfg, edited, uid, startMs, tz, flags);
+      }
       const bak = backup(file);
-      writeMain(file, next);
+      writeMain(file, merged.text);
       logAction(cfg, { action: `calendar_${sub}`, target: master.summary, summary: sub === 'update' ? Object.keys(patch).join(', ') : 'removed' });
+      logMerges(cfg, merged.runs, tz);
       const pub = afterWrite(cfg, flags, `${sub} ${master.summary}`);
-      out({ [sub === 'delete' ? 'deleted' : 'updated']: uid, summary: master.summary, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      out({ [sub === 'delete' ? 'deleted' : 'updated']: uid, summary: master.summary, ...mergeOut(merged, tz), file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      return;
+    }
+    case 'merge': {
+      requireRemoteIcs(cfg);
+      const { date, fromMs, toMs } = dayRange(flags.date && flags.date !== true ? flags.date : 'today', tz);
+      const { file, text } = readMain(s);
+      const found = mergeableRuns(parseCalendar(text), { fromMs, toMs, tz, force: !!flags.force, running: runningUids(cfg) });
+      const report = { date, merges: found.runs.map((r) => fmtMerge(r, tz)), ...(found.skipped.length ? { skipped: found.skipped } : {}), warnings: found.warnings };
+      if (flags['dry-run'] || !found.runs.length) { out({ ...report, dry_run: !!flags['dry-run'] }); return; }
+      gate(cfg, 'manage_calendar', flags);
+      const bak = backup(file);
+      writeMain(file, applyMerges(text, found.runs));
+      logMerges(cfg, found.runs, tz);
+      const pub = afterWrite(cfg, flags, `merge ${date}`);
+      out({ ...report, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
       return;
     }
     case 'publish': {
@@ -773,7 +1328,27 @@ async function icsCommand(cfg, sub, rest, flags) {
       if (feeds.some((f) => !f.ok)) process.exitCode = 1;
       return;
     }
-    default: throw new Error('Usage: ics list|free|refresh|show|add|update|delete|publish|pull');
+    case 'connector': {
+      if (s.calendar_backend !== 'connector') throw new Exit(1, 'ics connector needs calendar_backend: connector');
+      const action = rest[0] || 'status';
+      if (action === 'status') { out(connectorStatus(s)); return; }
+      if (action === 'sync') {
+        const r = await syncOnce(cfg, { minGapMs: 0 });
+        out(r);
+        if (!r.ok) process.exitCode = 1;
+        return;
+      }
+      if (action === 'store') {
+        let raw;
+        try { raw = JSON.parse(flags.json !== undefined && flags.json !== true ? String(flags.json) : readStdin()); } catch { throw new Exit(1, 'ics connector store: --json (or stdin) must be JSON like {"events":[...]}'); }
+        if (raw && typeof raw.error === 'string') { storeError(s, raw.error === 'reauth' ? 'reauth' : 'connector_error'); out({ stored: 0, error: raw.error }); return; }
+        const range = (k) => (flags[k] === undefined || flags[k] === true ? null : String(flags[k]));
+        try { out({ ...storeEvents(s, raw, { from: range('from'), to: range('to') }), status: connectorStatus(s) }); } catch (e) { throw new Exit(1, `ics connector store: ${e.message}`); }
+        return;
+      }
+      throw new Error('Usage: ics connector [status|sync|store]');
+    }
+    default: throw new Error('Usage: ics list|free|refresh|connector|show|add|update|delete|merge|publish|pull');
   }
 }
 
@@ -920,26 +1495,6 @@ async function studyCommand(cfg, sub, rest, flags) {
   }
 }
 
-// Claude Duet (lib/duet.mjs). Read-only: prints what to set up; never changes Duet, the
-// session or the vault. Works before setup so it can say that setup comes first.
-function duetCommand(sub, flags) {
-  const cfg = loadConfig({ required: false });
-  if (!cfg) {
-    const msg = 'Secretary is not set up yet: run /secretary:setup (or `npx claude-secretary init`) first, then `sec duet setup`.';
-    if (sub === 'setup' && flags.text) { console.log(msg); return; }
-    out({ duet: 'off', ready: false, problems: [msg] }); return;
-  }
-  let plaid = null;
-  try { plaid = plaidSummary(); } catch { /* reported by sec plaid status */ }
-  if (sub === 'setup') {
-    const r = duetSetup(cfg, { plugin: pluginState(), plaid, timeTracking: cfg.settings.time_tracking !== false });
-    if (flags.text) console.log(r.text); else out(r);
-    return;
-  }
-  if (!sub || sub === 'status') { out(duetStatus(cfg, { plaid })); return; }
-  if (sub === 'test') { const r = duetTest(cfg); if (flags.text) console.log(r.text); else out(r); return; }
-  throw new Error('Usage: duet setup [--text] | duet test [--text] | duet status | duet log <job> [--summary S] [--status S]');
-}
 
 // Optional engram app (lib/engram.mjs). Read-only toward engram; the only writes are our own
 // calendar events (gated like any calendar write) and the plan note.

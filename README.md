@@ -32,6 +32,26 @@ Or from inside Claude Code:
 Requires Claude Code, Node 18+ and an Obsidian vault (any version; the vault is
 just a folder). In a session that was already running, run `/reload-plugins`.
 
+### Update
+
+```bash
+npx claude-secretary@latest update            # shows what's new, asks, then updates
+npx claude-secretary@latest update --check    # only report: installed vs latest, release notes
+npx claude-secretary@latest update --dry-run  # list every command and settings change; change nothing
+```
+
+It compares the version you have (the plugin's) with the newest one on npm and shows
+the release notes in between. After a yes it updates the plugin
+(`claude plugin marketplace update cwnaze`, then `claude plugin update secretary@cwnaze`),
+updates the global npm package if you installed one, and brings `Settings.md` and the
+vault forward: settings added since your `Settings.md` was written appear at their
+defaults, calendar feed links still in the vault move to `~/.claude-secretary.json`, and
+folders for new note types are created. Your notes, settings values and keys are kept,
+and running it again changes nothing. Then run `/reload-plugins` in any open Claude Code
+session. Inside Claude Code, ask Claude to update the secretary (it runs `sec update`
+and asks you first). Add `--yes` in scripts. An `npx` copy needs no update of its own:
+`@latest` fetches the newest one.
+
 ### Uninstall
 
 ```bash
@@ -58,7 +78,7 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 |---|---|
 | `/secretary:setup` | First-time setup and reconfiguration, done in the chat |
 | `/secretary:secretary` | Core: settings, permissions, routing, "secretary check" |
-| `/secretary:briefing` | Morning brief, evening recap and weekly review/preview, saved to `Briefings/`; run on a schedule by [Claude Duet](#claude-duet-always-on) |
+| `/secretary:briefing` | Morning brief, evening recap and weekly review/preview, saved to `Briefings/`; run on a schedule with [`sec schedule`](#running-jobs-on-a-schedule) |
 | `/secretary:inbox` | Triage (urgent/reply/delegate/waiting/FYI/archive/suspicious), reply drafts, gatekeeping |
 | `/secretary:calendar` | Free-time search, booking/moving/cancelling, conflicts, scheduling drafts |
 | `/secretary:meetings` | Prep briefs and agendas, minutes, action items → follow-ups, recap drafts |
@@ -70,100 +90,32 @@ local scope. From inside Claude Code: `/plugin uninstall secretary@cwnaze`, then
 You don't have to type the commands: "brief me", "when am I free Thursday?" or
 "triage my inbox" load the right skill on their own.
 
-## Claude Duet (always-on)
+## Running jobs on a schedule
 
-Secretary hosts nothing and runs nothing on its own. For scheduled work it uses
-[Claude Duet](https://claude.com/blog/claude-duet), Anthropic's proactive agent: Duet runs
-routines on a schedule and can message a Claude Code session on your computer through
-[Remote Control](https://code.claude.com/docs/en/remote-control). Each routine sends that session
-one slash command; the session runs it with the plugin, your vault, `sec` and the guard hook,
-writes the results to the vault and replies with a short summary that Duet relays to you.
+`sec schedule install` sets up this computer's scheduler (launchd agents on macOS, crontab on
+Linux) to run secretary jobs on their own, from your settings:
 
-**Needs Duet** (otherwise run them yourself in Claude Code, e.g. `/secretary:briefing morning`):
-
-| Job | Routine message | When |
+| Job | Runs | When |
 |---|---|---|
-| Morning brief + inbox triage | `/secretary:briefing morning duet` | `briefing_morning` on `briefing_days` |
-| Evening wrap + inbox triage | `/secretary:briefing evening duet` | `briefing_evening` on `briefing_days` |
-| Inbox triage | `/secretary:inbox triage duet` | every `duet_triage_every_hours` (default 3) in work hours |
-| Bank sync (Plaid linked) | `/secretary:expenses sync duet` | every 4 hours, `work_start` to `hard_stop` |
-| Study scan (students) | `/secretary:study scan duet` | `study_scan_time` |
+| Morning brief + inbox triage | `claude -p "/secretary:briefing morning scheduled"` | `briefing_morning` on `briefing_days` |
+| Evening recap + inbox triage | `claude -p "/secretary:briefing evening scheduled"` | `briefing_evening` on `briefing_days` |
+| Inbox triage (an inbox set up) | `claude -p "/secretary:inbox triage scheduled"` | every `triage_every_hours` (default 3) in work hours on `work_days` |
+| Bank sync (a bank linked) | `sec plaid sync` (or `claude -p "/secretary:expenses sync scheduled"`) | every 4 hours, `work_start` to `hard_stop` |
+| Study scan (students) | `sec study scan` (or `claude -p "/secretary:study scan scheduled"`) | `study_scan_time` |
 
-### Set it up
+A scheduled run never asks questions and never sends, invites or messages anyone, whatever your
+permissions: replies are left as drafts for you. It may use only `sec` and the tools in
+`briefing_allowed_tools`; left at the default, your email and calendar connectors' read and draft
+tools are added for you (Gmail, Google Calendar). If a claude.ai connector needs signing in again,
+the brief says "Run /mcp to reconnect …" under Heads-up. Each run logs to
+`~/.cache/claude-secretary/`, skips a brief that's already written, and uses Claude usage like a
+normal chat; the computer has to be on (a Mac that was asleep runs a missed job when it wakes).
 
-1. Turn it on: `sec init --non-interactive --set duet=on` (or answer "Do you use Claude Duet?"
-   in setup). Optional: `duet_session_name` (default `Secretary`), `duet_triage_every_hours`.
-2. Run `sec duet setup --text`. It checks the prerequisites (secretary set up, plugin installed,
-   which features are on) and prints, from your settings:
-   - the command that starts the session, in your vault folder:
-     `claude remote-control --name "Secretary"` (Remote Control server mode; the first run asks you
-     to trust the folder and to enable Remote Control). Keep that terminal open; if it stops,
-     `claude remote-control --continue` in the same folder brings the session back. Remote
-     Control needs a claude.ai login on a Pro, Max, Ultra, Team or Enterprise plan;
-   - the standing rule to tell Duet once: *You may message my Claude Code session "Secretary"
-     without asking; it only drafts and never sends without my approval.*;
-   - each routine to paste into Duet, with its days and times.
-3. **Check the connection first:** `sec duet test --text` prints a one-off message to say to Duet
-   (*Right now, once: send my Claude Code session "Secretary" this exact message, then tell me
-   what it replies: /secretary:secretary ping duet*). The session logs a `ping` run and answers
-   "Secretary is connected"; `sec duet status` then shows `ping.received: true`. If Duet relays
-   nothing, the session isn't running or Duet needs the standing rule.
-4. `sec duet status` shows the routines and the last Duet-triggered runs (logged in `Log.md`).
-
-The dashboard has all of this too: **Settings → Claude Duet** turns it on (session name, triage
-interval), shows each step with Copy buttons (start and resume commands, the tools to allow, the
-standing rule, the connection check and every routine), and lists the last run of each routine
-as ok, missed (due more than three hours ago with no run logged) or failed. The Features panel
-shows Duet as off, set up, running or needs a look; Today shows a quiet "Duet · last brief" line;
-briefings, bank sync and the study scan say "Runs with Claude Duet" or "Needs Claude Duet".
-
-Re-run `sec duet setup` after changing times or features and update the routines in Duet.
-
-### Where to connect each app
-
-| App | Connect it in | Why |
-|---|---|---|
-| Gmail, Google Calendar | Both Duet and Claude Code (claude.ai connectors) | Duet watches them; the session triages, drafts and reads events |
-| Resend | Secretary (`sec email key set`) | Sends only through Secretary's permission gate; Duet just triggers triage |
-| Plaid | Secretary (`sec plaid link`) | Bank tokens stay on this computer; Duet triggers `sec plaid sync` |
-| Finance connectors in Duet | Duet, read-only | Duet can read them; it never moves money |
-
-Optionally, give the Duet Mac app read-only access to your `<vault>/Secretary` folder so it can
-answer questions from your notes.
-
-### What Duet runs are allowed to do
-
-A Duet-triggered run never asks questions and never sends, invites or messages anyone, whatever
-the permission level: replies are left as drafts, `ask` means "leave a draft", and `--confirmed`
-is never used. Duet can only trigger the job; the session's permissions and guard hook still apply.
-See [safety.md](skills/secretary/references/safety.md#claude-duet).
-
-### Limits
-
-- Your Mac has to be on and the Remote Control session open (Remote Control reconnects after
-  sleep; server mode exits after about 10 minutes without network).
-- Duet checks your apps every few hours, so it may not see something urgent right away.
-- Duet's background work counts toward your plan's usage limits (the weekly limit).
-- Duet asks before messaging a session unless you give it the standing rule above.
-- The session must be allowed to run, without asking, `Bash(sec *)` and the read and
-  create-draft tools of your email and calendar connectors (e.g. Gmail `search_threads`,
-  `get_thread`, `create_draft`; never send tools). `sec duet setup` lists them for your inboxes
-  and backends. Otherwise the first unattended run stops at a permission prompt that waits until
-  someone answers it. Duet runs use only those tools and skip (and report) anything else.
-- `claude remote-control --continue` brings a stopped session back for about 4 hours; after that,
-  start a new one.
-
-### Legacy local scheduler
-
-Without Duet, `sec schedule install` can still run the morning and evening briefs (and the study
-scan) from launchd on macOS (`~/Library/LaunchAgents/com.cwnaze.claude-secretary.briefing.*`) or
-crontab on Linux. Each job runs `claude -p "/secretary:briefing morning scheduled"` with only the
-tools in `briefing_allowed_tools` (default `Bash(sec *)`, so no connectors unless you add their
-read tools), logs to `~/.cache/claude-secretary/briefing-<kind>.log`, skips a day that already has
-its brief, and uses Claude usage like a normal chat. `sec schedule` shows what's wanted vs.
-installed, `sec schedule remove` removes them, and `npx claude-secretary uninstall` removes them
-too. With `study_support: on` it also adds the daily study scan (`sec study scan` directly when
-`sec` is installed globally with npm, otherwise `claude -p "/secretary:study scan scheduled"`).
+`sec schedule` shows what your settings ask for and what's installed (and any hand-made secretary
+jobs it didn't write), `sec schedule install` again after changing times or linking a bank,
+`sec schedule remove` (or `npx claude-secretary uninstall`) removes them. The dashboard's Settings
+page has the same Install and Remove buttons. See
+[safety.md](skills/secretary/references/safety.md#scheduled-runs-unattended-mode).
 
 ## Permissions
 
@@ -176,6 +128,15 @@ Each is `off` (draft only), `ask` (Claude Code's approval prompt) or `auto`
 | `permission_send_invites` | off | calendar writes with attendees, RSVP / respond |
 | `permission_contact_people` | off | send / post on Slack, Teams, Discord, SMS, … |
 | `permission_manage_calendar` | ask | create / update / delete events; `sec ics` writes |
+
+**Draft-only email.** Set `email_mode: draft_only` to lock email to drafts: nothing can
+send email, whatever `permission_send_email` says. `sec email send` refuses (exit 3), the
+Resend client refuses, the guard denies every send tool in every session (scheduled briefs
+and the dashboard chat included), and drafts keep working (the email tool's
+drafts, or `sec email draft`). Only you can lift it: in Settings.md, on the dashboard's Settings
+page, or with `sec init --set email_mode=normal` in your own terminal. Claude can't: `sec init` refuses
+to unlock (or switch to another vault) without a terminal, and the guard denies it in every session.
+While unlocked, a `sec init` that turns a `permission_*` up asks you first.
 
 Change them in `Secretary/Settings.md`, with `/secretary:setup` or with
 `npx claude-secretary config`. Every outbound or calendar action, and every
@@ -204,7 +165,12 @@ Two backends:
   Subscribed calendars are read-only in your calendar app, and changes appear
   on its next refresh.
 - **connector** — Google Calendar, Outlook and similar, through Claude's
-  connectors or MCP servers.
+  connectors or MCP servers. The dashboard, `sec ics list` and briefs show its
+  events from a local copy (in `~/.cache/claude-secretary`, not the vault), read
+  again by a short read-only Claude run when it's older than
+  `connector_cache_minutes` (default 15) or when you press Refresh, and saved
+  by briefs as they go. If the connector needs signing in again, the dashboard
+  says so (run `/mcp` in Claude Code).
 
 With either backend you can add extra read-only feeds (Canvas, iCloud public
 calendar links…) that count as busy time.
@@ -326,8 +292,7 @@ real banks need Plaid's Production approval):
 
 While the plugin is enabled, `sec` is on Claude's PATH (from `bin/`). It is a
 zero-dependency Node CLI (`sec help`) for notes and views (`followups due`,
-`people due`, `invoices due`, `expenses summary`, `briefing-data`), plus `duet` for the Claude
-Duet routines (`schedule` is the legacy local scheduler), `email` for API-backed inboxes (Resend) and `plaid` for bank sync. It also
+`people due`, `invoices due`, `expenses summary`, `briefing-data`), plus `schedule` for jobs that run on their own, `email` for API-backed inboxes (Resend) and `plaid` for bank sync. It also
 handles ICS: RRULE, EXDATE, RECURRENCE-ID, TZID/DST, free-slot search, editing
 and publishing.
 
@@ -336,7 +301,7 @@ To use `sec` in your own terminal too, install the package globally:
 ```sh
 npm install -g claude-secretary   # puts sec and claude-secretary on your PATH (Windows too)
 sec followups due
-npm update -g claude-secretary    # keep it in step with the plugin version
+claude-secretary update           # keeps the plugin and this global copy in step
 ```
 
 It reads the same `~/.claude-secretary.json` and vault as the plugin. Skip it if you only use
@@ -362,7 +327,10 @@ and use from the page:
   yes when calendar changes are set to Ask), done/missed on sessions, score entry with
   "what do I need?" per course, and engram's reviews, practice scores and links when it's installed.
 - **Expenses** has **Bank sync**: paste your Plaid keys (kept on this computer, never shown again),
-  **Link a bank**, **Sync now**, and unlink (with a confirmation).
+  **Link a bank**, **Sync now**, and unlink (with a confirmation). Its **Savings goals** panel shows
+  each goal from the budget note with how much is saved, what's left, the monthly amount needed
+  by its date, the next payment, and whether you're on track or behind. Money moved to savings
+  counts toward its goal, never as spending.
 - **Inbox** and **Contacts** show triage and your address book; rows open the note in Obsidian.
 
 The server only listens on 127.0.0.1 and refuses requests for any other host name. Its writes are
@@ -379,7 +347,10 @@ The round button in the bottom-right corner of every page opens a chat with your
 or turn on **Voice** in Settings and talk: hold the mic (or press Space) to speak, tap it to start
 and stop, or switch on **Hands-free** to keep the conversation going after each reply. Speaking
 over a reply stops it. Ask what's on today, tell it about a change of plans, have it note a
-follow-up. Replies are short and read aloud in the voice and speed you pick.
+follow-up, or have it write an email ("draft a reply to Ana saying Thursday works"): it saves a
+draft in your email's drafts (or a draft note in the vault), tells you who it's to and the gist,
+and the chat shows **Draft saved, not sent**. It never sends. Replies are short and read aloud in
+the voice and speed you pick.
 
 How it works: the dashboard runs your own Claude Code on this computer (`claude -p` with the
 Secretary plugin, one conversation per browser tab, **New session** to start over). No API key or
@@ -418,4 +389,8 @@ with Node's `http` module, so the plugin still needs no `npm install`.
 
 ## License
 
-MIT
+MIT, except `skills/secretary/scripts/lib/news-ratings.json`, which is AllSides' work under
+CC BY-NC 4.0: AllSides Media Bias Ratings™ by AllSides.com are licensed under a
+[Creative Commons Attribution-NonCommercial 4.0 International License](https://creativecommons.org/licenses/by-nc/4.0/)
+([ratings](https://www.allsides.com/media-bias/ratings)). Commercial use of that file needs
+AllSides' written consent.

@@ -40,7 +40,7 @@
     "claude-code-plugin",
     "hooks"
   ],
-  "license": "MIT",
+  "license": "(MIT AND CC-BY-NC-4.0)",
   "author": "Casey Nazelrod",
   "repository": {
     "type": "git",

@@ -122,6 +122,9 @@ plaid_category_detailed: FOOD_AND_DRINK_COFFEE
 refund: true                        # only with plaid_include_credits (negative amount)
 status: removed                     # the bank dropped it; excluded from every total
 ```
+Money moved to savings is an expense with `category: savings` and `goal: <goal name>` (matched
+to the budget note's goal by name, case and spacing ignored). It adds to that goal's `saved` and
+is never counted as spending in `sec expenses summary`.
 Sync updates `amount`, `date`, `currency`, `pending` (and `category` only while it is
 still the one Plaid's category maps to) in place. It never moves or deletes a note.
 
@@ -137,7 +140,25 @@ due: 2026-12-01
 status: draft | sent | open | paid | overdue | void
 ```
 
-**budget** — one note; properties `limit_<category>: <monthly amount>`.
+**budget** — one note; properties `limit_<category>: <monthly amount>` (spending limits), and
+savings goals in a `goals:` list:
+```yaml
+goals:
+  - name: Emergency fund        # required; how `sec goals` and expenses' `goal:` find it
+    target: 1000                # leave out while no amount is decided (state no_target)
+    saved: 300                  # set aside so far, not counting savings expense notes
+    due: 2027-06-30             # optional; else the last payment's date
+    start: 2026-10-01           # optional; when saving began (used for the pace)
+    priority: 1                 # optional; 1 first
+    status: active              # active | planned | paused | done
+    note: Three months of rent  # optional
+  - name: Trip
+    target: 1400
+    payments: ["Deposit 2027-03-01 300", "Balance 2027-05-15 1100"]   # one line each: label, date, amount
+```
+`sec goals add` also writes dated lines under a "Savings history" heading in the note body
+(`- 2026-12-20: Emergency fund +50 (saved 350)`). Older notes may keep goals as flat
+`goal_<slug>` keys; they are read as they are, and `sec goals migrate` moves them into `goals:`.
 
 **briefing** (title = `Briefing YYYY-MM-DD`, evening recap `Briefing YYYY-MM-DD evening`; fields `date`, `kind: morning|evening|weekly`), **triage** (title = `Triage YYYY-MM-DDTHHMM`; with several inboxes each bucket table has an `Inbox` column),
 **draft** (fields: `to`, `cc`, `subject`, `channel: email|slack|sms`, `status: draft|sent|discarded`, `in_reply_to`, `inbox` (the inbox it goes out from, with several)).

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // PreToolUse hook: enforces the secretary's outbound permissions on MCP tools, and on
-// Bash commands that run the secretary's own gated `sec` commands (email send, ics writes).
+// Bash commands that run the secretary's own gated `sec` commands (email send, ics writes),
+// and asks before `sec update --confirmed`.
 // Silent (no decision) for anything it doesn't classify, or when the user has
 // no secretary config, so it never gets in the way of unrelated work.
 // Inside a dashboard chat session it also checks the file tools and the shell by real path
 // (lib/chat-files.mjs): the chat's permission rules match by spelling only.
 
-import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
-import { loadConfig, permission } from '../skills/secretary/scripts/lib/config.mjs';
+import { classify, classifyBash, decide, decideSettings, SETTINGS_CHANGE } from '../skills/secretary/scripts/lib/guard.mjs';
+import { loadConfig, permission, emailDraftOnly } from '../skills/secretary/scripts/lib/config.mjs';
 import { logAction } from '../skills/secretary/scripts/lib/vault.mjs';
 import { consumePass } from '../skills/secretary/scripts/lib/chat-confirm.mjs';
 import { chatFileRefusal, inChatSession } from '../skills/secretary/scripts/lib/chat-files.mjs';
@@ -66,11 +67,18 @@ async function main() {
   // The strictest answer wins when one command line runs several gated commands.
   let decision = null; let action = null;
   for (const h of hits) {
-    const level = readable ? permission(cfg.settings, h.action) : null;
+    if (h.action === SETTINGS_CHANGE) {
+      const d = decideSettings(h, readable ? emailDraftOnly(cfg.settings) : null, readable ? { vault: cfg.vault, root: cfg.root } : null, { cwd: typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd() });
+      if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = SETTINGS_CHANGE; }
+      if (decision?.permissionDecision === 'deny') break;
+      continue;
+    }
+    const level = h.level ?? (readable ? permission(cfg.settings, h.action) : null); // h.level: `sec update` always asks
     // A calendar change the user just confirmed on the dashboard (chat-confirm.mjs): one pass, one call.
     const passed = level === 'ask' && h.action === 'manage_calendar' && input.tool_name !== 'Bash' && process.env.SECRETARY_CHAT_CONFIRM
       && consumePass(process.env.SECRETARY_CHAT_CONFIRM, input.tool_name, input.tool_input);
-    const d = passed || (level === 'ask' && !h.confirmed) ? null : decide(h.action, level);
+    const draftOnly = readable && h.action === 'send_email' && emailDraftOnly(cfg.settings);
+    const d = passed || (level === 'ask' && !h.confirmed) ? null : decide(h.action, level, { draftOnly });
     if (d && (!decision || d.permissionDecision === 'deny')) { decision = d; action = h.action; }
     if (decision?.permissionDecision === 'deny') break;
   }

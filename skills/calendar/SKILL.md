@@ -35,6 +35,15 @@ through the connector run `sec ics refresh` (or pass `--refresh` to the next
 `sec ics list/free`) so the secretary and the dashboard see it. A Google secret
 iCal address can still lag behind the live calendar on its own.
 
+**Google Calendar API** (optional, `sec cal google status`) — with it on, the
+secretary reads Google Calendar live through the API: `sec ics list/free`,
+briefings and the dashboard sync it before reading, so a change made through
+the connector or by hand shows on the next read; `sec cal sync` forces one.
+Writes still go through the connector. A warning saying Google Calendar needs
+a new sign-in means the day may be missing events: tell the user to run
+`sec cal google login` in a terminal, and don't present the day as complete.
+A `calendar_feeds` entry for the same Google calendar is skipped.
+
 **Feeds** — `calendar_feeds` are extra read-only calendars (e.g. Canvas, iCloud
 public calendar links) counted as busy. Never write to them.
 
@@ -54,6 +63,14 @@ run `sec apple access` and tell the user to allow Full Access when macOS asks.
   - connector backend: export the tool's busy times to a JSON file
     `[{"start":"2026-11-10T14:00","end":"2026-11-10T15:00"}]` and pass `--busy-json file`.
   - Slots are free windows ≥ duration; propose specific start times inside them.
+  - With `day_planning: on`, the slots already leave out the user's routines
+    (meals, wake-up, wind down), travel around events with a place, and sleep
+    (`routines_counted` says how many). `sec day plan [date]` shows the whole day
+    to the minute, with `conflicts` it couldn't solve; offer a fix for each
+    rather than moving anything yourself. With the connector backend, pass the
+    connector's events to both (`--busy-json file`, with `summary` and
+    `location` when known) so routines go around them; a plan with
+    `incomplete: true` has none of them. With it off, never bring routines up.
 - Times print in the user's zone. When scheduling with someone elsewhere, show
   both zones ("2:00 PM ET / 11:00 AM PT").
 
@@ -76,6 +93,25 @@ when sizing new blocks; never to move or resize existing events on your own.
   block. `basis: ratio` scales the planned length, `median` is the typical
   length, `default` means too little history (fewer than `time_min_samples`)
   and keeps the plan.
+
+**Finished early.** When the user finishes a block before its planned end and
+something else is planned later today, offer three choices in one line: start
+the next task now, take free time until it, or leave the calendar as it is.
+"Next task" means the next work block, not a meal or break. The finish is
+logged the same way in every case. Either change trims the finished block to
+end now, so it follows `manage_calendar` like any edit (off: nothing; ask: show
+before → after and wait for a yes).
+- remote-ics: `sec time reflow <uid> pull|free --dry-run` shows the change
+  (`changes`, and `at`, the minute it used); after the yes,
+  `sec time reflow <uid> pull|free --at <that at> --confirmed --publish`. If it
+  refuses because the time moved on, show the new dry run and ask again. With `pull`, the
+  next block starts now and keeps its end (`time_pull_next: keep_end`) or its
+  length, moving the blocks right after it up too (`keep_length`), and touching
+  blocks of the same task merge. It refuses, with the reason, when the next
+  block isn't the secretary's, repeats, or something sits between now and it.
+- connector: make the same edits with the calendar tools (trim the finished
+  event's end to now; for "start now", move the next event's start to now),
+  then apply the merge rule below.
 
 **Booking with estimates.** Before proposing a block for a task (study,
 homework, writing, focus work), run `sec time estimate "<task>" --duration
@@ -116,6 +152,30 @@ them only through the normal steps below, with the user's yes.
 5. Report the result. If publish failed (`published: false`), show stderr and
    the fix (e.g. `npx wrangler login`). The local change is saved and backed up;
    `sec ics publish` retries the upload.
+
+### Merging back-to-back blocks of the same task
+
+After a move or resize, two blocks of the same task can end up touching
+(`Task 12:25–3:30` then `Task 3:30–5:30`). They should be one block. Blocks of
+the same task with any gap between them (lunch, another event) stay separate
+and keep their times: never shrink or split them.
+
+- **remote-ics**: `sec ics add` and `sec ics update` already merge touching
+  blocks with exactly the same title on that day (secretary-made only) and list
+  them under `merged` (before → after; `kept_from_removed` says the kept block
+  took their description or location). The added or edited block keeps its
+  UID, so the `added`/`updated` UID is the merged block. Blocks with different
+  locations, and a run with a block whose timer is running (merge it once it's
+  finished), are never merged and show under `skipped`. Include that in your report.
+  `sec ics merge --date <day> --dry-run` shows what else would merge; run it
+  with `--confirmed --publish` after the user's yes under `ask` (it deletes
+  events). Events made elsewhere need `--force`, after confirming.
+- **connector**: after any add or update through the calendar tools, list that
+  day and look for events with exactly the same title where one ends when the
+  next starts. Show the user before → after, then extend the first, add the
+  others' descriptions to it (and their location if it has none) and delete
+  the rest. Blocks in different locations stay separate. This deletes an event, so it follows
+  `manage_calendar` like any other change.
 
 ## Scheduling with other people
 
