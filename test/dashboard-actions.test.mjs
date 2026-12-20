@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
 import { loadConfig } from '../skills/secretary/scripts/lib/config.mjs';
+import { resetSyncState } from '../skills/secretary/scripts/lib/connector-cal.mjs';
 
 process.env.ENGRAM_CONFIG = path.join(os.tmpdir(), `no-engram-${process.pid}.json`);
 
@@ -61,7 +62,7 @@ function mocks() {
   return { plaid, resend, got };
 }
 
-async function setup(t, extra = []) {
+async function setup(t, extra = [], { connectorClaude } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-actions-'));
   const m = mocks();
   const pp = await listen(m.plaid, 0); const rp = await listen(m.resend, 0);
@@ -81,7 +82,7 @@ async function setup(t, extra = []) {
   const r = run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `timezone=${NY}`, '--set', `calendar_file=${ics}`,
     '--set', `term_end=${day(60)}`, '--set', 'study_preferred_times=08:00-22:00', '--set', 'study_days=sun,mon,tue,wed,thu,fri,sat', ...extra.flatMap((x) => ['--set', x]));
   assert.equal(r.code, 0, r.err);
-  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig() });
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig(), ...(connectorClaude ? { connectorClaude } : {}) });
   const port = await listen(server, 0);
   const origin = `http://localhost:${port}`;
   const post = async (name, body, headers = {}) => {
@@ -301,4 +302,57 @@ test('Claude Duet is gone (#66): no /api/duet, no `sec duet`, old settings ignor
   // The schedule now carries inbox triage (an inbox is set up).
   const f = (await get('/api/features')).json;
   assert.ok(f.schedule.wanted.some((j) => j.kind === 'triage'), JSON.stringify(f.schedule.wanted));
+});
+
+// A fake `claude -p --output-format json` for the connector calendar (#64): one event today.
+const FAKE_CONNECTOR = `#!/usr/bin/env node
+const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+require('fs').appendFileSync(process.env.FAKE_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');
+process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify({ events: [{ uid: 'g1', summary: 'Supabase sync', start: day + 'T09:00:00-05:00', end: day + 'T11:00:00-05:00' }] }) }));
+`;
+
+test('dashboard actions: calendar/connector-sync reads the connector calendar again, same-site only, nothing written', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-conn-fake-'));
+  const fake = path.join(dir, 'claude'); fs.writeFileSync(fake, FAKE_CONNECTOR, { mode: 0o755 });
+  const log = path.join(dir, 'fake.log'); fs.writeFileSync(log, '');
+  const prevLog = process.env.FAKE_LOG; process.env.FAKE_LOG = log;
+  resetSyncState();
+  t.after(() => { if (prevLog === undefined) delete process.env.FAKE_LOG; else process.env.FAKE_LOG = prevLog; resetSyncState(); });
+  const { post, get, port, vaultText, home } = await setup(t, ['calendar_backend=connector'], { connectorClaude: fake });
+  const runs = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length;
+  const url = `http://127.0.0.1:${port}/api/calendar/connector-sync`;
+  // CSRF and strict body: none of these start a claude run.
+  assert.equal((await post('calendar/connector-sync', {}, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post('calendar/connector-sync', {}, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await post('calendar/connector-sync', 'x=1', { 'content-type': 'application/x-www-form-urlencoded' })).status, 403);
+  assert.equal((await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 403, 'no Origin');
+  assert.equal((await post('calendar/connector-sync', { run: 'x' })).status, 400, 'unknown fields');
+  assert.equal((await post('calendar/connector-sync', '{nope')).status, 400);
+  assert.equal((await fetch(url)).status, 405);
+  assert.equal(runs(), 0);
+  let h = (await get('/api/home')).json;
+  assert.equal(h.connector.stale, true, 'never read: stale');
+  assert.equal(h.connector.as_of, null);
+  const before = vaultText();
+  const r = await post('calendar/connector-sync', {});
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.ok, true, r.text);
+  assert.equal(r.json.status.stale, false);
+  assert.equal(runs(), 1);
+  const argv = JSON.parse(fs.readFileSync(log, 'utf8').split('\n')[0]);
+  assert.ok(!argv.some((a) => /create_event|update_event|delete_event/.test(a)), 'read tools only');
+  h = (await get('/api/home')).json;
+  assert.ok(h.events.some((e) => e.summary === 'Supabase sync'));
+  assert.ok(h.connector.as_of);
+  assert.equal(vaultText(), before, 'nothing written to the vault');
+  assert.ok(fs.existsSync(path.join(home, '.cache', 'claude-secretary', 'connector-events.json')));
+  // A second press right away doesn't start another run.
+  assert.equal((await post('calendar/connector-sync', {})).json.error, 'too_soon');
+  assert.equal(runs(), 1);
+});
+
+test('dashboard actions: calendar/connector-sync refuses a remote-ics calendar', async (t) => {
+  resetSyncState();
+  const { post } = await setup(t, [], { connectorClaude: '/nonexistent/claude' });
+  assert.equal((await post('calendar/connector-sync', {})).status, 409);
 });

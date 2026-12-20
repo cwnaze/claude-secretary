@@ -5,6 +5,7 @@ import { TopBar } from './TopBar';
 import { Headline, Loading, Message } from './Message';
 import { BankPanel } from './Bank';
 import { Ticker } from './Ticker';
+import { BudgetRings, SpendDonut } from './SpendChart';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
@@ -159,8 +160,16 @@ export function Expenses() {
             </ul>
           </section>
 
+          {d.categories.some((c) => c.spent > 0) && (
+            <div className={s.part} data-stale={stale || undefined}>
+              <h2 className={s.h2}>Where it went</h2>
+              <SpendDonut categories={d.categories} cur={cur} label={`Spending in ${monthLabel(d.month)}`} />
+            </div>
+          )}
+
           <div className={s.part}>
             <h2 className={s.h2}>Budget by category</h2>
+            <BudgetRings categories={budgeted} cur={cur} />
             {budgeted.length === 0 ? (
               <p className={s.empty}>
                 {d.budget ? 'Your budget note has no limits yet. ' : 'No budget yet. '}

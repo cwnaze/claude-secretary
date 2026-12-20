@@ -1,6 +1,7 @@
 // Setup wizard: interactive in a terminal, or non-interactive with --set flags
 // (used when Claude runs setup inside a chat, where stdin prompts are impossible).
 
+import { validateHostingValues } from './hosting.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -116,6 +117,9 @@ export function validateSettings(s) {
   if (!['folders', 'tags'].includes(s.organize_by)) errs.push('organize_by must be folders or tags');
   if (!/^[A-Za-z0-9_\-/]+$/.test(String(s.tag_prefix))) errs.push('tag_prefix may only contain letters, numbers, _ - /');
   if (!['remote-ics', 'connector'].includes(s.calendar_backend)) errs.push('calendar_backend must be remote-ics or connector');
+  if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(s.calendar_connector ?? 'claude_ai_Google_Calendar'))) errs.push('calendar_connector must be an MCP server name (letters, numbers, _ . -), e.g. claude_ai_Google_Calendar');
+  const cm = Number(s.connector_cache_minutes ?? 15);
+  if (!Number.isInteger(cm) || cm < 0 || cm > 1440) errs.push('connector_cache_minutes must be a whole number from 0 to 1440');
   if (!['off', 'suggest', 'auto'].includes(String(s.contacts_from_email))) errs.push('contacts_from_email must be off, suggest or auto');
   // not tied to this machine's OS: Settings.md may sync to a Mac and a PC; non-Macs warn at read time
   if (!['off', 'macos'].includes(s.calendar_apple)) errs.push('calendar_apple must be off or macos');
@@ -127,6 +131,7 @@ export function validateSettings(s) {
   for (const d of list(s.briefing_days)) if (!DAYS.includes(d.toLowerCase())) errs.push(`briefing_days: "${d}" is not one of ${DAYS.join(', ')}`);
   for (const t of list(s.briefing_allowed_tools)) if (unsafeValue(t)) errs.push(`briefing_allowed_tools: "${t}" contains quotes or shell characters`);
   if (!['summary', 'prefix', 'code', 'tag'].includes(String(s.time_group_by))) errs.push('time_group_by must be summary, prefix, code or tag');
+  if (!['keep_end', 'keep_length'].includes(String(s.time_pull_next ?? 'keep_end'))) errs.push('time_pull_next must be keep_end or keep_length');
   { const n = Number(s.time_min_samples); if (!Number.isInteger(n) || n < 1 || n > 20) errs.push('time_min_samples must be a whole number from 1 to 20 (estimates use the last 20 sessions of a kind)'); }
   if (!UI_THEMES.includes(String(s.ui_theme ?? 'bronze'))) errs.push(`ui_theme must be ${UI_THEMES.join(', ')}`);
   if (!UI_MODES.includes(String(s.ui_mode ?? 'system'))) errs.push(`ui_mode must be ${UI_MODES.join(', ')}`);
@@ -434,6 +439,7 @@ export async function runWizard({ interactive = true, sets = {}, vault = null, r
       if (k !== KEY_FIELD && !list(s.email_inboxes).includes(name)) errs.push(`${k}: there is no inbox "${name}" in email_inboxes`);
     }
     errs.push(...validatePlaidCreds(secrets));
+    errs.push(...validateHostingValues(secrets));
     if (errs.length) throw new Error(`Invalid settings:\n  - ${errs.join('\n  - ')}`);
 
     // Everything else already in the pointer (API keys, Plaid keys, keys written by other commands) is
