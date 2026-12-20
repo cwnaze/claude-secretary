@@ -182,3 +182,19 @@ export interface InboxSetting { name: string; provider: string; from: string; ad
 
 export interface SaveResult { changed: string[]; schedule_changed: boolean; settings: SettingsView }
 export interface SaveError { error: string; message: string; errors?: string[] }
+
+// GET /api/news (#105): what `sec news --cached` returns, from the cache the brief filled.
+export type NewsCoverage = 'across' | 'mostly_left' | 'mostly_right' | 'center_only' | 'few_rated';
+export interface NewsHeadline { title: string; domain: string; url: string; lean: string; seen: string | null }
+export interface NewsStory {
+  headline: string; outlets: number; coverage: NewsCoverage; latest: string | null;
+  lean: { left: number; center: number; right: number; unrated: number }; headlines: NewsHeadline[];
+}
+export interface NewsTopic {
+  key: string; label: string; custom: boolean; status: 'ok' | 'cached' | 'stale' | 'unavailable' | 'not_cached';
+  fetched_at?: string; error?: string; articles?: number; stories: NewsStory[];
+}
+export interface NewsData {
+  enabled: boolean; window_hours: number; generated_at: string; attribution: string[]; ratings_retrieved?: string;
+  topics: NewsTopic[]; cache_only?: boolean; not_cached_line?: string;
+}

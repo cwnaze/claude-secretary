@@ -164,7 +164,7 @@ export default function Home() {
           {day.isToday || data.day_plan ? <DayPlanPanel data={data} nowMin={day.nowMin} /> : null}
           <InboxLine data={data} today={today} />
           <div className={s.pair}>
-            <HeldPanel data={data} today={today} />
+            <HeldPanel data={data} today={today} onChanged={() => setRefresh((n) => n + 1)} />
             <LedgerPanel data={data} study={study} />
           </div>
           {narrow && agenda}

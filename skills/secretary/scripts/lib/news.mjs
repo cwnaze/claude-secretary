@@ -274,7 +274,7 @@ export function pickStories(stories, n) {
 
 // ---------- the recap ----------
 
-// opts: { refresh, hours, deadlineMs, now, fetchImpl, sleep, env, spacingMs, timeoutMs, retries }
+// opts: { refresh, cacheOnly, hours, deadlineMs, now, fetchImpl, sleep, env, spacingMs, timeoutMs, retries }
 export async function newsRecap(settings, opts = {}) {
   const env = opts.env ?? process.env;
   const now = opts.now ?? Date.now;
@@ -310,7 +310,12 @@ export async function newsRecap(settings, opts = {}) {
     let articles = null; let status = 'ok'; let error; let fetchedAt;
 
     if (cached && !opts.refresh && age < freshMs) { articles = cached.articles; fetchedAt = cached.fetched_at; status = 'cached'; }
-    else {
+    else if (opts.cacheOnly) {
+      // The dashboard's News tab (#105): only what an earlier brief or `sec news` already fetched,
+      // up to the same 36 hours sec news falls back to. Never a GDELT request.
+      if (cached && age < staleMs) { articles = cached.articles; fetchedAt = cached.fetched_at; status = 'cached'; }
+      else status = 'not_cached';
+    } else {
       for (let attempt = 0; attempt <= retries; attempt++) {
         const wait = Math.max(0, lastRequest() + spacingMs - now());
         if (now() + wait + 1000 > deadline) { error = error ?? 'ran out of time for news'; break; }
@@ -351,6 +356,11 @@ export async function newsRecap(settings, opts = {}) {
   const down = out.topics.filter((t) => t.status === 'unavailable').map((t) => t.label);
   const stale = out.topics.filter((t) => t.status === 'stale').map((t) => t.label);
   out.enabled = true;
+  if (opts.cacheOnly) {
+    out.cache_only = true;
+    const none = out.topics.filter((t) => t.status === 'not_cached').map((t) => t.label);
+    if (none.length) out.not_cached_line = `Nothing saved yet for ${none.join(', ')}: the next morning brief (or \`sec news\`) fetches it.`;
+  }
   if (down.length) out.unavailable_line = `News unavailable right now for ${down.join(', ')}: GDELT didn't answer. It's often busy; the next brief tries again.`;
   if (stale.length) out.stale_line = `Older news for ${stale.join(', ')}: GDELT didn't answer, so this is from the last good check.`;
   return out;

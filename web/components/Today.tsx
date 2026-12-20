@@ -8,6 +8,7 @@ import type { StudyData } from '@/lib/study';
 import { type Day, type Placed, type TrackAction, duration, hhmm, trackFor } from '@/lib/day';
 import { addDays, fromCreated, isoWeek, minutesOf, money, monthName, relativeDay, shortDate, unlink } from '@/lib/time';
 import { obsidian } from '@/lib/obsidian';
+import { act } from '@/lib/act';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
 import { ReadAloud } from './ReadAloud';
@@ -245,30 +246,56 @@ function followupLine(f: Followup): string {
   return who ? `for ${who}` : 'to do';
 }
 
-export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
+type HeldAct = { label: string; action: string; body: Record<string, unknown>; done: string };
+type HeldRow = { key: string; title: string; state: string; tone: string; sub: string; href?: string; acts: HeldAct[] };
+
+// Quiet rows (#103): the state as the first words under the title, small text actions, no buttons.
+// Done / I sent it / Discard edit the note in place; Dismiss hides a blocked action here (Log.md
+// keeps it). Nothing here sends anything (#107).
+export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: string; onChanged?: () => void }) {
   const send = SEND[data.permissions.send_email] ?? SEND.off;
-  const rows: { key: string; title: string; sub: string; tag: string; tone: string; href?: string }[] = [
+  const [gone, setGone] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const rows: HeldRow[] = [
     ...data.blocked.map((r) => ({
-      key: `b-${r.when}-${r.target}`, title: `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`,
-      sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`, tag: 'blocked', tone: 'alert',
+      key: `b-${r.when}-${r.action}-${r.target}`, title: `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`,
+      state: 'blocked', tone: 'alert', sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`,
+      acts: [{ label: 'Dismiss', action: 'held/dismiss', body: { when: r.when, action: r.action, target: r.target }, done: 'Dismissed' }],
     })),
     ...data.followups.due.map((f) => ({
       key: f.path, title: f.title, href: obsidian(data.vault, f.path),
-      sub: `${followupLine(f)}${f.overdue_days ? ` · ${plural(f.overdue_days, 'day')} late` : ''}`,
-      tag: f.overdue_days ? 'overdue' : 'due today', tone: f.overdue_days ? 'alert' : 'due',
+      state: f.overdue_days ? `${plural(f.overdue_days, 'day')} late` : 'due today', tone: f.overdue_days ? 'alert' : 'due', sub: followupLine(f),
+      acts: [{ label: 'Done', action: 'held/followup-done', body: { path: f.path }, done: 'Marked done' }],
     })),
     ...data.drafts.map((d) => ({
       key: d.path, title: d.subject || d.title, href: obsidian(data.vault, d.path),
+      state: send.tag, tone: send.tone,
       sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
-      tag: send.tag, tone: send.tone,
+      acts: [
+        { label: 'I sent it', action: 'held/draft', body: { path: d.path, status: 'sent' }, done: 'Marked sent' },
+        { label: 'Discard', action: 'held/draft', body: { path: d.path, status: 'discarded' }, done: 'Discarded' },
+      ],
     })),
   ];
   const waiting = data.followups.waiting_on_others;
-  const shown = rows.slice(0, waiting > 0 ? 4 : 5);
+  const open = rows.filter((r) => !gone[r.key]);
+  const first = new Set(open.slice(0, waiting > 0 ? 4 : 5).map((r) => r.key));
+  // A row just closed stays, with what happened, until the page reloads its data.
+  const shown = rows.filter((r) => gone[r.key] || first.has(r.key));
+  const hidden = open.length - first.size;
+  const run = async (r: HeldRow, a: HeldAct) => {
+    setBusy(r.key); setError(null);
+    const res = await act(a.action, a.body);
+    setBusy(null);
+    if (!res.ok) { setError(res.message); return; }
+    setGone((g) => ({ ...g, [r.key]: a.done }));
+    if (onChanged) setTimeout(onChanged, 900);
+  };
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
-      <h2 id="held-h" className="plabel"><span>held for you</span><b><Ticker value={rows.length} format={String} /></b></h2>
-      {rows.length === 0 && !waiting ? (
+      <h2 id="held-h" className="plabel"><span>held for you</span><b><Ticker value={open.length} format={String} /></b></h2>
+      {shown.length === 0 && !waiting ? (
         <p className={`empty ${s.gapTop}`}>Nothing held: no drafts, nothing due{data.date === today ? ' today' : ''}, nothing blocked.</p>
       ) : (
         <ul className={`rows ${s.gapTop}`} data-rows>
@@ -276,20 +303,24 @@ export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
             <li key={r.key}>
               <span>
                 {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
-                <span className="sub">{r.sub}</span>
+                <span className="sub"><span className={s.heldState} data-tone={r.tone}>{r.state}</span>{r.sub ? ` · ${r.sub}` : ''}</span>
               </span>
-              <span className="tag" data-tone={r.tone}>{r.tag}</span>
+              <span className={s.heldActs}>
+                {gone[r.key] ? <span className="sub" role="status">{gone[r.key]}</span> : r.acts.map((a) => (
+                  <button key={a.label} type="button" className="textlink" disabled={busy !== null} onClick={() => run(r, a)}>{a.label}</button>
+                ))}
+              </span>
             </li>
           ))}
           {waiting > 0 && (
             <li>
               <span><b>{waiting === 1 ? 'One reply' : `${waiting} replies`} you&rsquo;re waiting on</b><span className="sub">tracked as follow-ups</span></span>
-              <span className="tag" data-tone="waiting">waiting</span>
             </li>
           )}
         </ul>
       )}
-      <p className={s.more}>{rows.length > shown.length && `${rows.length - shown.length} more · `}<Link href="/inbox">Open the inbox</Link></p>
+      {error && <p className={s.notice} role="alert">{error}</p>}
+      <p className={s.more}>{hidden > 0 && `${hidden} more · `}<Link href="/inbox">Open the inbox</Link></p>
     </section>
   );
 }
