@@ -217,6 +217,7 @@ const fmtMerge = (run, tz) => ({
   summary: run.summary, kept: run.keep, removed: run.drop,
   before: run.before.map((b) => fmtSpan(b.start, b.end, tz)),
   after: fmtSpan(run.start, run.end, tz),
+  ...(run.fold && Object.keys(run.fold).length ? { kept_from_removed: Object.keys(run.fold) } : {}),
 });
 // After add/update: merge only runs that contain the event just written, and only
 // secretary-made blocks (a --force given for that edit doesn't widen the merge).
