@@ -14,7 +14,9 @@ export function ttsView(fresh = false) {
   return cached;
 }
 
-export function ReadAloud({ text, label = 'Read aloud', fresh = false }: { text: string; label?: string; fresh?: boolean }) {
+// `override`: page-side choices to hear before saving (the browser voice and the speed; the server
+// reads Kokoro and ElevenLabs with the saved settings).
+export function ReadAloud({ text, label = 'Read aloud', fresh = false, override }: { text: string; label?: string; fresh?: boolean; override?: Partial<Pick<TtsView, 'voice_name' | 'rate'>> }) {
   const [view, setView] = useState<TtsView | null>(null);
   const [playing, setPlaying] = useState(false);
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
@@ -24,12 +26,13 @@ export function ReadAloud({ text, label = 'Read aloud', fresh = false }: { text:
   useEffect(() => () => reader.current?.cancel(), []);
 
   if (!text.trim()) return null;
+  // Runs inside the click, so the Reader can start the sound (lib/speech.ts).
   const start = () => {
     if (!view) return;
     setNote(null);
     setPlaying(true);
     reader.current = readAloud(text, {
-      view,
+      view: override ? { ...view, ...override } : view,
       onEnd: () => { reader.current = null; setPlaying(false); },
       onNote: (t, error) => setNote({ text: t, error }),
     });
