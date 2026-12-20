@@ -82,7 +82,3 @@ ul.notice li + li { margin-top: 4px; }
 }
 .timeLink { margin-top: 14px; font-size: 13px; }
 .timeLink a { color: var(--accent); }
-/* Duet is on: a quiet, read-only line at the foot of the briefing panel. */
-.duet { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--seam); font: 400 11px/1.5 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
-.duet a { color: var(--headline); text-decoration: none; }
-.duet a:hover { color: var(--accent); }
