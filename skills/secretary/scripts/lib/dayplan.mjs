@@ -98,7 +98,9 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
     for (const e of fixed.filter((x) => x.location)) {
       for (const [a, b, label] of [[e.start - travel * MIN, e.start, `Travel to ${e.title}`], [e.end, e.end + travel * MIN, `Travel from ${e.title}`]]) {
         const t = { kind: 'travel', title: label, start: a, end: b, for: e.uid };
-        const clash = fixed.find((x) => x !== e && overlap(x, t) && !(x.location && x.location === e.location));
+        // The neighbouring event is in the same place: no travel between them.
+        if (fixed.some((x) => x !== e && overlap(x, t) && x.location && x.location === e.location)) continue;
+        const clash = fixed.find((x) => x !== e && overlap(x, t));
         if (clash) conflicts.push({ item: label, reason: `no time to travel: "${clash.title}" runs ${hm(clash.start, tz)}–${hm(clash.end, tz)}` });
         else items.push(t);
       }

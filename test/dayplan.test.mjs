@@ -55,6 +55,16 @@ test('day plan: every minute from wake to bed, routines around events, conflicts
   assert.ok(lines(w).includes('11:45-12:30 routine Lunch') || lines(w).some((l) => / routine Lunch$/.test(l)));
   assert.ok(lines(w).includes('08:50-09:15 routine Shower'), 'shower took its learned 25 min');
   assert.ok(w.conflicts.some((c) => /Travel from Brunch/.test(c.item)));
+  // Back to back in the same room: no travel between them, only before the first and after the last.
+  const room = planFromEvents(cfgOf(), '2026-12-21', [
+    { uid: 'ca', summary: 'Class A', start: T(21, 14), end: T(21, 15), location: 'Room 4' },
+    { uid: 'cb', summary: 'Class B', start: T(21, 15), end: T(21, 16), location: 'Room 4' },
+  ]);
+  const near = lines(room).filter((l) => l >= '13:00' && l < '17:00');
+  assert.deepEqual(near.filter((l) => / travel /.test(l)), ['13:45-14:00 travel Travel to Class A', '16:00-16:15 travel Travel from Class B']);
+  assert.ok(!room.conflicts.some((c) => /Travel/.test(c.item)));
+  const awakeRoom = room.items.filter((x) => x.kind !== 'sleep');
+  for (let i = 1; i < awakeRoom.length; i++) assert.equal(awakeRoom[i].start, awakeRoom[i - 1].end, 'nothing on top of the classes');
 });
 
 test('CLI day plan: off changes nothing; on, sec ics free skips routines and briefings carry the plan', () => {
