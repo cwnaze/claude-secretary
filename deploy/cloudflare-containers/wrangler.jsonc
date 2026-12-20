@@ -1,0 +1,47 @@
+// All-Cloudflare setup: the secretary in a Cloudflare Container, behind Cloudflare Access.
+// Needs the Workers Paid plan ($5/month) plus usage; see docs/hosting.md for the cost and the limits
+// (the container's disk is wiped whenever it sleeps, so the vault lives in git).
+// Deploy from this folder with Docker running:  npx wrangler deploy
+{
+	"name": "secretary",
+	"main": "src/index.js",
+	"compatibility_date": "2026-12-01",
+	"containers": [
+		{
+			"class_name": "Secretary",
+			"scheduling_policy": "durable_object",
+			"images": {
+				"base": {
+					"dockerfile": "./Dockerfile",
+				},
+			},
+		},
+	],
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "SECRETARY",
+				"class_name": "Secretary",
+			},
+		],
+	},
+	"exports": {
+		"Secretary": {
+			"type": "durable-object",
+			"storage": "sqlite",
+		},
+	},
+	"vars": {
+		// Not secret. Set these to your own values before deploying.
+		"SECRETARY_PUBLIC_URL": "https://secretary.example.com",
+		"SECRETARY_ACCESS_TEAM": "your-team-name",
+		"INSTANCE_TYPE": "standard-1",
+		"SLEEP_AFTER_MINUTES": "30",
+	},
+	// Secrets (never in this file): npx wrangler secret put <NAME>
+	//   SECRETARY_ACCESS_AUD     the Access application's AUD tag
+	//   CLAUDE_CODE_OAUTH_TOKEN  from `claude setup-token` (no Remote Control or claude.ai connectors with it)
+	//   VAULT_GIT_URL            https URL of your vault repo with a token that can push, e.g. a
+	//                            fine-grained GitHub token limited to that one repo
+	//   CLOUDFLARE_API_TOKEN     optional: lets `sec ics publish` upload your calendar to R2
+}
