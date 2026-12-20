@@ -245,6 +245,23 @@ h2.plabel, h3.plabel { font-weight: 400; }
 .rows a { text-decoration: none; }
 .rows a:hover b, .rows a:hover { text-decoration: underline; }
 
+/* ---------- Less on the page (#103): quiet lines and folded panels ---------- */
+/* An empty state outside any panel: one muted line, so nothing empty takes a whole panel. */
+.quiet { padding: 0 4px; font-size: 14px; max-width: 72ch; }
+.quiet a { color: var(--accent); }
+/* A panel folded to its label row: the summary is the panel's label, the chevron sits at its end. */
+details.panel > summary { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+details.panel > summary::before { content: none; }
+details.panel > summary::after {
+  content: ''; flex: none; width: 12px; height: 12px; background: var(--muted);
+  -webkit-mask: var(--chevron) center / contain no-repeat; mask: var(--chevron) center / contain no-repeat;
+  transition: transform 200ms var(--ease), background-color 160ms var(--ease);
+}
+details.panel > summary:hover::after { background: var(--headline); }
+details.panel[open] > summary::after { transform: rotate(90deg); }
+details.panel > summary > .plabel { flex: 1 1 auto; min-width: 0; }
+details.panel[open] > summary { margin-bottom: 8px; }
+
 /* Page frame shared by every view. */
 .frame { max-width: var(--frame); margin: 0 auto; padding: 24px var(--gutter) 112px; }
 .page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px 20px; margin: 8px 4px 24px; }
