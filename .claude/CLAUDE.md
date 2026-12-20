@@ -289,7 +289,9 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   5. Reading aloud (`POST /api/tts`, `lib/tts.mjs` via server.mjs, 16 KB body, `{text}` only, 4000 characters,
      3 at once): returns an MP3 from Kokoro or ElevenLabs, 409 `browser` when only the page's own voice is left
      (the page then speaks it), and writes nothing but a `tts_fallback` Log.md row. `voice/key` (dashboard-actions)
-     stores the ElevenLabs key like `email/key`. Read view `GET /api/tts` (key state only). Tests: `test/tts.test.mjs`
+     stores the ElevenLabs key like `email/key`. Read view `GET /api/tts` (key state only). The page side is
+     `web/lib/speech.ts` (`Reader`: fetches pieces ahead, plays with Web Audio, switches to `speechSynthesis` on 409);
+     the chat's `Speaker` (`web/lib/voice.ts`) speaks replies through it, and `ReadAloud` buttons sit on the brief and triage. Tests: `test/tts.test.mjs`
      (Kokoro and ElevenLabs mocked on 127.0.0.1; never a real key).
   Never add an endpoint that sends email, sends invites or messages anyone, or edits the calendar
   without `checkGate()`. Secrets (Plaid keys, Resend keys) go in through `bank/keys` / `email/key`

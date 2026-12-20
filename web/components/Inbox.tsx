@@ -6,6 +6,7 @@ import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { clockAmPm, fromCreated, minutesOf, relativeDay, shortDate, unlink } from '@/lib/time';
 import type { InboxData, Level, LogRow, MailFollowup, TriageBucket } from '@/lib/types';
+import { ReadAloud } from './ReadAloud';
 import s from './Inbox.module.css';
 
 type Tone = 'alert' | 'hold' | 'ok' | 'due';
@@ -181,6 +182,7 @@ export function Inbox() {
             <div className={s.part}>
               <h2 className={s.h2}>{triage.date === today ? 'Today’s triage' : `Triage, ${shortDate(triage.date)}`} <a className={s.total} href={obsidian(vault, triage.path)}>Open in Obsidian</a></h2>
               {triage.summary && <p className={s.lead}>{triage.summary}</p>}
+              {triage.spoken && <ReadAloud text={triage.spoken} label="Read the triage aloud" />}
               {buckets.length > 0 ? (
                 <ul className={s.counts} aria-label="Mail by bucket">
                   {buckets.map((b) => (

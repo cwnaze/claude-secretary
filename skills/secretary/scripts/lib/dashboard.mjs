@@ -427,7 +427,7 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   let triage = null;
   if (head) {
     const body = noteBody(cfg, head.n);
-    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [] };
+    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [], spoken: body ? speakable(body).slice(0, MAX_SPOKEN) || null : null };
   }
   const history = older.slice(0, 10).map(({ n, d }) => {
     const body = noteBody(cfg, n);

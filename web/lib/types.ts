@@ -153,7 +153,7 @@ export interface InboxData {
   today: string; vault: string; root: string; days: number;
   permissions: { send_email: Level; contact_people: Level };
   inboxes: InboxInfo[];
-  triage: { title: string; date: string; created: string | null; path: string; summary: string | null; buckets: TriageBucket[] } | null;
+  triage: { title: string; date: string; created: string | null; path: string; summary: string | null; buckets: TriageBucket[]; spoken?: string | null } | null;
   history: { title: string; date: string; created: string | null; path: string; counts: { name: string; count: number }[] }[];
   drafts: InboxDraft[];
   followups: { owe: MailFollowup[]; waiting: MailFollowup[] };

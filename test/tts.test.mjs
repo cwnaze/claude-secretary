@@ -397,3 +397,18 @@ test('dashboard: home briefing carries the spoken text', async (t) => {
   const home = await d.get(`/api/home?date=${today}`);
   assert.equal(home.briefing.spoken, 'Today.\n\nJust one thing.\n\nSchedule. 09:00 to 10:00, Standup.');
 });
+
+test('dashboard: the latest triage carries the spoken text for Read aloud', async (t) => {
+  const d = await dashboard(t, {});
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: defaultSettings().timezone }).format(new Date());
+  await d.sb.run(['note', 'new', '--type', 'triage', '--title', `Triage ${today}`, '--field', `date=${today}`, '--body', '# Inbox triage\n\nTwo need a reply.\n\n## Reply (2)\n- **Jane Doe**: Q3 sign-off\n- **Sam**: [[Lease]] renewal']);
+  const inbox = await d.get('/api/inbox');
+  assert.equal(inbox.triage.spoken, 'Inbox triage.\n\nTwo need a reply.\n\nReply (2). Jane Doe: Q3 sign-off. Sam: Lease renewal.');
+});
+
+test('skills: the core skill reads aloud with sec speak, never in scheduled runs', () => {
+  const core = fs.readFileSync(path.join(here, '..', 'skills', 'secretary', 'SKILL.md'), 'utf8');
+  assert.match(core, /## Reading aloud[\s\S]*sec speak --briefing[\s\S]*Never in scheduled runs/);
+  const brief = fs.readFileSync(path.join(here, '..', 'skills', 'briefing', 'SKILL.md'), 'utf8');
+  assert.match(brief, /tts_read_briefings[\s\S]*isn't `scheduled`[\s\S]*sec speak --note/);
+});

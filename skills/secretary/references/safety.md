@@ -100,7 +100,10 @@ credits), so only read aloud what the user asked to hear. Kokoro runs on the
 user's own computer. The ElevenLabs key is handled like the Resend keys below
 (`ELEVENLABS_API_KEY` or `elevenlabs_api_key` in the pointer file; printed
 redacted at most, scrubbed from errors and Log.md). The dashboard caps it at
-4000 characters a request and 3 requests at once.
+4000 characters a request and 3 requests at once. In the dashboard chat, spoken replies
+use the same voice (so with ElevenLabs the reply text goes to ElevenLabs); the
+Read aloud buttons on the brief, the triage and each chat reply send text only
+when pressed.
 
 On exit 4, show the user the exact email (`--dry-run` prints it) and add
 `--confirmed` only after an explicit yes. Never add `--confirmed` on your own,
