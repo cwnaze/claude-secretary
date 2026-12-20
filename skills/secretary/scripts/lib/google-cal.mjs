@@ -10,7 +10,7 @@
 //   pointer file (machine-only, not secret)  google_calendar (off|api), google_client_id, google_calendar_ids
 //   OS secret store (lib/secrets.mjs)        the refresh token and the client secret
 //   ~/.cache/claude-secretary/google-events.json (600)  events and sync tokens, never the vault
-// Sync: a full sync of today −30 days to +1 year (singleEvents, every page, nextSyncToken), then
+// Sync: a full sync of today −30 days to +1 year, widened to an older or later asked range (singleEvents, every page, nextSyncToken), then
 // events.list?syncToken=… with nothing else (Google returns 400 if time filters are added).
 // Cancelled events are removed; 410 Gone clears that calendar and syncs it again in full.
 
@@ -192,9 +192,15 @@ async function apiGet(pathname, query, { fetchImpl = globalThis.fetch, tries = 4
 }
 
 // Full or incremental sync of one calendar into the cache entry `c`.
-async function syncOne(id, c, { now, fetchImpl, baseDelay }) {
+// A full sync covers today −30 days to +1 year, widened to the asked range plus 30 days of slack
+// (so paging back day by day doesn't start over every day) and to the window it replaces.
+async function syncOne(id, c, { now, fetchImpl, baseDelay, fromMs = now, toMs = now, prev = null }) {
   const full = !c?.sync_token;
-  const entry = full ? { events: {}, window: { min: now - 30 * DAY, max: now + 365 * DAY } } : c;
+  const window = {
+    min: Math.min(now - 30 * DAY, fromMs - 30 * DAY, prev?.min ?? Infinity),
+    max: Math.max(now + 365 * DAY, toMs + 30 * DAY, prev?.max ?? -Infinity),
+  };
+  const entry = full ? { events: {}, window } : c;
   let pageToken; let next = null;
   do {
     const q = full
@@ -227,13 +233,17 @@ export async function syncGoogle({ fromMs = Date.now(), toMs = Date.now(), now =
   const cfg = googleConfig();
   const cache = readCache();
   const out = { synced: [], errors: [] };
+  cache.calendars ||= {};
+  // Calendars taken off the list leave the cache, so their last-synced events don't linger.
+  for (const id of Object.keys(cache.calendars)) if (!cfg.calendar_ids.includes(id)) delete cache.calendars[id];
   for (const id of cfg.calendar_ids) {
     let c = cache.calendars[id];
+    const prev = c?.window || null;
     if (c && (fromMs < c.window.min || toMs > c.window.max)) c = null;
     try {
-      try { c = await syncOne(id, c, { now, fetchImpl, baseDelay }); } catch (e) {
+      try { c = await syncOne(id, c, { now, fetchImpl, baseDelay, fromMs, toMs, prev }); } catch (e) {
         if (!(e instanceof GoogleError && e.code === 'gone')) throw e;
-        c = await syncOne(id, null, { now, fetchImpl, baseDelay });
+        c = await syncOne(id, null, { now, fetchImpl, baseDelay, fromMs, toMs, prev });
         c.recovered = true;
       }
       cache.calendars[id] = c;
@@ -250,8 +260,9 @@ export async function syncGoogle({ fromMs = Date.now(), toMs = Date.now(), now =
 
 // Cached events overlapping [fromMs, toMs) as the occurrences collectEvents() merges.
 export function cachedOccurrences(fromMs, toMs, tz) {
-  const cache = readCache(); const out = [];
+  const cache = readCache(); const out = []; const ids = googleConfig().calendar_ids;
   for (const [id, c] of Object.entries(cache.calendars || {})) {
+    if (!ids.includes(id)) continue; // taken off the list: never shown, even before the next sync
     for (const ev of Object.values(c.events || {})) {
       const start = ev.all_day ? dateMs(ev.start, tz) : Date.parse(ev.start);
       const end = ev.all_day ? dateMs(ev.end, tz) : Date.parse(ev.end);

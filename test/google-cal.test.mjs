@@ -23,6 +23,8 @@ function google() {
     a: { id: 'a', iCalUID: 'uid-a@google.com', summary: 'Standup', status: 'confirmed', start: { dateTime: iso(0, '14') }, end: { dateTime: iso(0, '15') } },
     b: { id: 'b', iCalUID: 'uid-b@google.com', summary: 'Dentist', status: 'confirmed', location: 'Main St', start: { dateTime: iso(1, '16') }, end: { dateTime: iso(1, '17') } },
   };
+  // Only in a full sync whose window reaches back 60 days.
+  st.old = { id: 'old', iCalUID: 'uid-old@google.com', summary: 'Old review', status: 'confirmed', start: { dateTime: iso(-60, '14') }, end: { dateTime: iso(-60, '15') } };
   const srv = http.createServer((req, res) => {
     let body = ''; req.on('data', (c) => { body += c; });
     req.on('end', () => {
@@ -47,7 +49,8 @@ function google() {
         if (!sync) {
           // full sync in two pages
           if (!u.searchParams.get('pageToken')) return res.end(JSON.stringify({ items: [st.items.a], nextPageToken: 'p2' }));
-          return res.end(JSON.stringify({ items: [st.items.b], nextSyncToken: st.nextSync || 's1' }));
+          const reach = Date.parse(u.searchParams.get('timeMin')) <= Date.parse(st.old.start.dateTime);
+          return res.end(JSON.stringify({ items: [st.items.b, ...(reach ? [st.old] : [])], nextSyncToken: st.nextSync || 's1' }));
         }
         return res.end(JSON.stringify({ items: st.delta || [], nextSyncToken: 's2' }));
       }
@@ -155,6 +158,40 @@ test('google calendar: full then incremental sync, cancellations, 410, rate limi
   const chk = await run(['check']);
   assert.equal(chk.json.google_calendar.token, 'needs sign-in again');
   assert.ok(!chk.out.includes('1//revoked'));
+});
+
+test('google calendar: an older day widens the full sync once; removed calendars stop showing (#78 review)', async (t) => {
+  const { home, run, g } = await setup(t);
+  const { setSecret } = await import('../skills/secretary/scripts/lib/secrets.mjs');
+  await run(['cal', 'google', 'setup', '--client-id', CLIENT, '--secret-stdin'], SECRET);
+  setSecret('google_refresh_token', REFRESH);
+  assert.equal((await run(['cal', 'google', 'on'])).code, 0);
+  g.st.limited = 0;
+  assert.equal((await run(['ics', 'list', '--from', 'today', '--to', '+1d'])).code, 0);
+  const cache = path.join(home, '.cache', 'claude-secretary', 'google-events.json');
+
+  // A day 60 days back: one full sync whose window reaches it, then incremental reads.
+  const day = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+  for (let i = 0; i < 2; i++) {
+    g.st.calls.length = 0;
+    const r = await run(['ics', 'list', '--from', day(-60), '--to', day(-59)]);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(r.json.events.map((e) => e.summary), ['Old review'], `read ${i + 1}`);
+    const fulls = g.st.calls.filter((c) => /events\?/.test(c) && /timeMin=/.test(c));
+    assert.equal(fulls.length, i === 0 ? 2 : 0, i === 0 ? 'one full sync (two pages)' : 'no second full sync');
+  }
+  // The window still covers today, so today reads incrementally too.
+  g.st.calls.length = 0;
+  assert.deepEqual((await run(['ics', 'list', '--from', 'today', '--to', '+3d'])).json.events.map((e) => e.summary), ['Standup', 'Dentist']);
+  assert.ok(!g.st.calls.some((c) => /timeMin=/.test(c)));
+
+  // A calendar taken off the list: hidden at once, and pruned from the cache on the next sync.
+  const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
+  c.calendars.work = { events: { w: { id: 'w', summary: 'Work offsite', status: 'confirmed', start: new Date(Date.now() + 3600000).toISOString(), end: new Date(Date.now() + 7200000).toISOString() } }, window: c.calendars.primary.window, sync_token: 'w1' };
+  fs.writeFileSync(cache, JSON.stringify(c));
+  const r = await run(['ics', 'list', '--from', 'today', '--to', '+3d']);
+  assert.ok(!r.json.events.some((e) => e.summary === 'Work offsite'), 'work is not in google_calendar_ids');
+  assert.ok(!('work' in JSON.parse(fs.readFileSync(cache, 'utf8')).calendars), 'pruned on sync');
 });
 
 test('google calendar: a feed of the same calendar is skipped, and duplicates go by iCal UID', async (t) => {
