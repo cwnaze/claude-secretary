@@ -404,3 +404,94 @@ export function patchEventLines(ev, patch, now = Date.now()) {
   if (patch.description !== undefined && patch.description !== '') add.push(`DESCRIPTION:${escapeText(patch.description)}`);
   return ['BEGIN:VEVENT', ...[...kept.slice(0, 1), ...add, ...kept.slice(1)].flatMap(fold), 'END:VEVENT'];
 }
+
+// ---------- merging back-to-back blocks (#72) ----------
+
+// Runs of timed, single-instance events with exactly the same title where each one ends
+// when the next starts (a block that was moved or resized and now touches another block of
+// the same task). Blocks separated by any gap stay separate. Recurring events, overrides,
+// all-day and cancelled events are never merged. Events not made by the secretary are only
+// merged with `force`; a touching pair that needs it is listed in `skipped`.
+// Only events overlapping [fromMs, toMs) are considered, and `only` (a UID) limits the
+// result to runs that contain that event.
+export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = 'UTC', force = false, only = null, keepUid = null, running = [] } = {}) {
+  const warnings = [];
+  const uidCount = new Map();
+  for (const ev of cal.events) if (ev.uid) uidCount.set(ev.uid, (uidCount.get(ev.uid) || 0) + 1);
+  const cands = [];
+  for (const ev of cal.events) {
+    if (!ev.uid || uidCount.get(ev.uid) > 1 || ev.rrule || ev.recurrenceId || ev.status === 'CANCELLED') continue;
+    const st = parseDateProp(ev.dtstart, tz, warnings);
+    if (!st || st.allDay) continue;
+    const en = parseDateProp(ev.dtend, tz, warnings);
+    const end = en ? en.ms : ev.duration ? st.ms + (parseDuration(ev.duration) ?? 0) : st.ms;
+    if (!(end > st.ms) || st.ms >= toMs || end <= fromMs) continue;
+    cands.push({ ev, start: st.ms, end });
+  }
+  cands.sort((a, b) => a.start - b.start || a.end - b.end);
+  const runs = []; const skipped = [];
+  const used = new Set(); const runningSet = new Set(running);
+  const fmtHm = (ms, z) => new Intl.DateTimeFormat('en-GB', { timeZone: z, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ms);
+  for (const first of cands) {
+    if (used.has(first)) continue;
+    const run = [first];
+    for (;;) {
+      const last = run[run.length - 1];
+      const next = cands.find((c) => !used.has(c) && !run.includes(c) && c.start === last.end && c.ev.summary === first.ev.summary);
+      if (!next) break;
+      if (!force && !(last.ev.ours && next.ev.ours)) {
+        skipped.push({ summary: first.ev.summary, uids: [last.ev.uid, next.ev.uid], reason: 'not created by the secretary (use --force)' });
+        break;
+      }
+      // Two different places can't become one block: leave them for the user to decide.
+      const where = run.map((r) => r.ev.location.trim()).find(Boolean);
+      if (where && next.ev.location.trim() && next.ev.location.trim() !== where) {
+        skipped.push({ summary: first.ev.summary, uids: [last.ev.uid, next.ev.uid], reason: `different locations ("${where}" and "${next.ev.location.trim()}")` });
+        break;
+      }
+      run.push(next);
+    }
+    if (run.length < 2) continue;
+    for (const r of run) used.add(r);
+    // A block with a running timer (a time-log start, keyed by its UID and start) can't change its
+    // UID or start, or the dashboard couldn't finish it: merge after it's finished.
+    const timed = run.filter((r) => runningSet.has(r.ev.uid));
+    if (timed.length) {
+      skipped.push({ summary: first.ev.summary, uids: run.map((r) => r.ev.uid), reason: `a timer is running on the ${fmtHm(timed[0].start, tz)} block (finish it, then merge)` });
+      continue;
+    }
+    if (only && !run.some((r) => r.ev.uid === only)) continue;
+    // The survivor is the first block, or `keepUid` when it is in the run (the block just added or
+    // edited keeps its UID, so what the command reports still exists).
+    const keeper = (keepUid && run.find((r) => r.ev.uid === keepUid)) || first;
+    // Nothing the user wrote on a dropped block is lost: its description is added to the kept
+    // block's (each distinct text once), and its location fills in a kept block that has none.
+    const descs = [...new Set(run.map((r) => r.ev.description.trim()).filter(Boolean))]; // in time order
+    const location = [keeper, ...run].map((r) => r.ev.location.trim()).find(Boolean) || '';
+    const fold = {};
+    if (descs.join('\n\n') !== keeper.ev.description.trim()) fold.description = descs.join('\n\n');
+    if (location !== keeper.ev.location.trim()) fold.location = location;
+    runs.push({
+      fold,
+      summary: first.ev.summary,
+      keep: keeper.ev.uid,
+      drop: run.filter((r) => r !== keeper).map((r) => r.ev.uid),
+      start: first.start,
+      end: run[run.length - 1].end,
+      before: run.map((r) => ({ uid: r.ev.uid, start: r.start, end: r.end })),
+    });
+  }
+  return { runs, skipped: only ? skipped.filter((s) => s.uids.includes(only)) : skipped, warnings: [...new Set(warnings)] };
+}
+
+// Apply runs from mergeableRuns(): the kept block of each run is stretched over the whole run and
+// takes the others' descriptions (and a location if it had none); the rest are deleted. Its other
+// properties stay. Surgical like every edit.
+export function applyMerges(text, runs, now = Date.now()) {
+  let next = text;
+  for (const run of runs) {
+    next = rewriteEvent(next, run.keep, (ev) => patchEventLines(ev, { startMs: run.start, endMs: run.end, ...(run.fold || {}) }, now));
+    for (const uid of run.drop) next = rewriteEvent(next, uid, () => []);
+  }
+  return next;
+}

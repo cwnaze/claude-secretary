@@ -117,6 +117,30 @@ them only through the normal steps below, with the user's yes.
    the fix (e.g. `npx wrangler login`). The local change is saved and backed up;
    `sec ics publish` retries the upload.
 
+### Merging back-to-back blocks of the same task
+
+After a move or resize, two blocks of the same task can end up touching
+(`Task 12:25–3:30` then `Task 3:30–5:30`). They should be one block. Blocks of
+the same task with any gap between them (lunch, another event) stay separate
+and keep their times: never shrink or split them.
+
+- **remote-ics**: `sec ics add` and `sec ics update` already merge touching
+  blocks with exactly the same title on that day (secretary-made only) and list
+  them under `merged` (before → after; `kept_from_removed` says the kept block
+  took their description or location). The added or edited block keeps its
+  UID, so the `added`/`updated` UID is the merged block. Blocks with different
+  locations, and a run with a block whose timer is running (merge it once it's
+  finished), are never merged and show under `skipped`. Include that in your report.
+  `sec ics merge --date <day> --dry-run` shows what else would merge; run it
+  with `--confirmed --publish` after the user's yes under `ask` (it deletes
+  events). Events made elsewhere need `--force`, after confirming.
+- **connector**: after any add or update through the calendar tools, list that
+  day and look for events with exactly the same title where one ends when the
+  next starts. Show the user before → after, then extend the first, add the
+  others' descriptions to it (and their location if it has none) and delete
+  the rest. Blocks in different locations stay separate. This deletes an event, so it follows
+  `manage_calendar` like any other change.
+
 ## Scheduling with other people
 
 Inviting people is `send_invites`; emailing them is `send_email`. Both default off.

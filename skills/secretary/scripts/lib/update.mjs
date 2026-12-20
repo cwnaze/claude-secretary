@@ -9,7 +9,7 @@
 //   - the user's state, which is never replaced: ~/.claude-secretary.json (vault path, keys,
 //     feeds) and <vault>/<root>/Settings.md plus the notes. Migrations bring these forward in
 //     place. Each one detects for itself whether it is needed, so running them twice is harmless
-//   - scheduled jobs (legacy launchd/cron) and Claude Duet routines: these call `claude` or the
+//   - scheduled jobs (`sec schedule`, launchd/cron): these call `claude` or the
 //     global `sec`, never a path inside the plugin cache, so an update doesn't break them; when
 //     they would now be written differently, the report says how to refresh them
 //
@@ -26,7 +26,7 @@ import { updatePointer } from './pointer.mjs';
 import { readNoteText, setNoteFields } from './yaml.mjs';
 import { ensureLayout, logAction } from './vault.mjs';
 import { installedJobs, installSchedule, findClaude, findSec } from './schedule.mjs';
-import { pluginState } from './duet.mjs';
+import { pluginState } from './unattended.mjs';
 
 export const PACKAGE = 'claude-secretary';
 export const MARKETPLACE = 'cwnaze';
@@ -342,12 +342,9 @@ export function advisories({ versionChanged = false, load = () => loadConfig({ r
       const want = installSchedule({ settings: cfg.settings, cwd: cfg.rootDir, claude: findClaude(), sec: findSec(), dryRun: true });
       const have = installed.map((j) => (j.line ?? (fs.existsSync(j.file) ? fs.readFileSync(j.file, 'utf8') : ''))).sort();
       const next = (want.lines ?? (want.files || []).map((f) => f.content)).sort();
-      if (JSON.stringify(have) !== JSON.stringify(next)) notes.push('Your legacy scheduled jobs differ from what this version would write. Refresh them with `sec schedule install` (or move to Claude Duet: `sec duet setup`).');
+      if (JSON.stringify(have) !== JSON.stringify(next)) notes.push('Your scheduled jobs differ from what this version would write. Refresh them with `sec schedule install`.');
     }
   } catch { /* no scheduler here, or claude not found: nothing to compare */ }
-  if (versionChanged && ['on', 'true', 'yes'].includes(String(cfg.settings.duet ?? '').toLowerCase())) {
-    notes.push('Claude Duet routines are generated from your settings and this version. Compare them with `sec duet setup --text` and paste any that changed into Duet.');
-  }
   return notes;
 }
 
@@ -445,7 +442,7 @@ export function applyUpdate(report, { root = PKG_ROOT, stdio = 'pipe', run = run
     migrations,
     notes: [...report.notes],
   };
-  if (ran.some((s) => s.id === 'plugin' && s.ok)) result.notes.push('Run /reload-plugins in any Claude Code session that is open (restart a Remote Control session used by Claude Duet) to load the new version.');
+  if (ran.some((s) => s.id === 'plugin' && s.ok)) result.notes.push('Run /reload-plugins in any Claude Code session that is open to load the new version.');
   if (!ok) result.notes.push('Something didn\'t finish. Fix what the output above says and run the update again: finished steps are skipped.');
   return result;
 }
