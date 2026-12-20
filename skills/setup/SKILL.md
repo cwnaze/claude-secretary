@@ -46,6 +46,12 @@ otherwise. Keep it to as few rounds as possible:
    or `connector` (Google Calendar / Outlook through Claude's connectors).
    For remote-ics: local master file path, public subscription URL, R2 bucket
    and object key, and whether to use the default wrangler upload command.
+   For Google Calendar with `connector`: offer the optional Google Calendar API
+   read (live, instead of the secret iCal link, which can lag by hours):
+   `sec cal google setup` prints the steps for their own OAuth client; then
+   they run `sec cal google login` in a terminal (it opens a browser) and
+   `sec cal google on`. Never ask them to paste the client secret into chat:
+   they pipe it into `sec cal google setup --secret-stdin` themselves.
 5. **Apple Calendar** — ask whether they use it. Don't assume a Mac: go by
    `sec apple status`.
    - `supported: true` (macOS): offer `calendar_apple=macos` to read

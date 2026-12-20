@@ -56,6 +56,7 @@ export interface HomeData {
   events: CalEvent[];
   calendar_warnings: string[];
   calendar_as_of: string | null; // when the oldest calendar feed copy shown was downloaded, local "YYYY-MM-DDTHH:MM"
+  google_calendar?: { synced_at: string | null; reauth: boolean }; // only with the Google Calendar API on (#78); synced_at is local
   // calendar_backend: connector (#64): the local copy of the connector's events. null otherwise.
   connector?: { label: string; server: string; as_of: string | null; events: number; error: string | null; error_text: string | null; stale: boolean; cache_minutes: number } | null;
   timelog: Timelog;

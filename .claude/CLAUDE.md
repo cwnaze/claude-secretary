@@ -53,6 +53,8 @@ skills/secretary/scripts/lib/
   resend.mjs    Resend client (global fetch): send / listReceived / getReceived / listSent / getSent, key lookup (env > pointer), redactKey/scrub
   replied.mjs   which inbound threads the user already answered (#75): threadStates (sent mail by headers or recipient+subject,
                 Log.md sends, copies from their own address), inboxThreads/sentMail for `sec email threads|sent` and briefing-data
+  google-cal.mjs  Google Calendar through the API (#78): loopback+PKCE login, refresh in memory, full/incremental sync (syncToken, 410 → full, backoff), cache ~/.cache/claude-secretary/google-events.json, googleEvents() merged in collectEvents; config in the pointer (google_calendar, google_client_id, google_calendar_ids)
+  secrets.mjs   OS secret store for tokens (Keychain via `security -i`, secret-tool, else <pointer>.secrets.json 600); SECRETARY_SECRET_STORE=file in tests
   plaid.mjs     bank sync (#7): Plaid client (global fetch, host fixed per plaid_env), creds (env > pointer), machine-local
                 store of access tokens + cursors (<pointer>.plaid.json, 600), category mapping, transaction → expense note
                 (idempotent by plaid_id; pending→posted updates in place; removed → status: removed), syncAll, completeLink

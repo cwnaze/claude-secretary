@@ -51,7 +51,7 @@ export const DENIED_SEC = [
   'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec time reflow *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
   // Keys, settings, the log and the schedulers are never touched from chat.
-  'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)',
+  'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec cal google *)', 'Bash(sec log *)',
   'Bash(sec schedule *)', 'Bash(sec init *)', 'Bash(sec config *)', 'Bash(sec ui *)', 'Bash(sec uninstall *)', 'Bash(sec hosting *)',
   'Bash(sec update)', 'Bash(sec update *)',
   'Bash(claude-secretary *)', 'Bash(npx claude-secretary *)',

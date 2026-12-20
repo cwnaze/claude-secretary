@@ -248,6 +248,7 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     timelog: dashboardTimelog(cfg, now),
     calendar_warnings: cal.warnings,
     calendar_as_of: cal.feeds_as_of ? formatLocal(cal.feeds_as_of, tz) : null,
+    ...(cal.google ? { google_calendar: { synced_at: cal.google.synced_at ? formatLocal(cal.google.synced_at, tz) : null, reauth: !!cal.google.reauth } } : {}),
     connector: connectorStatus(st, now), // calendar_backend: connector (#64): cache age, error, stale
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
