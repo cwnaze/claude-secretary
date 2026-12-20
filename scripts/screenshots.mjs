@@ -229,8 +229,8 @@ mkdirSync(OUT, { recursive: true });
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: MODE === 'light' ? 'light' : 'dark', timezoneId: TZ });
 const shots = [
-  ['today', '/'], ['expenses', '/expenses/'], ['inbox', '/inbox/'], ['contacts', '/contacts/'],
-  ['study', '/study/'], ['time', '/time/'], ['settings', '/settings/'],
+  ['today', '/'], ['expenses', '/expenses'], ['inbox', '/inbox'], ['contacts', '/contacts'],
+  ['study', '/study'], ['time', '/time'], ['settings', '/settings'],
 ];
 for (const [name, path] of shots.filter(([n]) => !ONLY.length || ONLY.includes(n))) {
   await page.goto(base + path, { waitUntil: 'networkidle' });
