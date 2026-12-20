@@ -9,7 +9,7 @@
   },
   "homepage": "https://github.com/cwnaze/claude-secretary",
   "repository": "https://github.com/cwnaze/claude-secretary",
-  "license": "MIT",
+  "license": "(MIT AND CC-BY-NC-4.0)",
   "keywords": [
     "secretary",
     "assistant",
