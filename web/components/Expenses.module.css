@@ -70,6 +70,7 @@ p.sub { margin-top: 8px; }
 .fill { height: 100%; border-radius: 3px; background: var(--headline); }
 .meter[data-tone='due'] .fill { background: var(--accent); }
 .meter[data-tone='alert'] .fill { background: var(--alert); }
+.meter[data-tone='ok'] .fill { background: var(--ok); }
 .meterStatus { display: block; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
 .meter[data-tone='due'] .meterStatus { color: var(--accent); font-weight: 600; }
 .meter[data-tone='alert'] .meterStatus { color: var(--alert); font-weight: 600; }

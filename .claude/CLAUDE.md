@@ -56,6 +56,7 @@ skills/secretary/scripts/lib/
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
+  goals.mjs     savings goals (#71): readGoals (`goals:` list, or legacy goal_* keys via legacyGoals), goalView (monthly needed, pace, state), goalsSummary for expenseSummary; new/set/add/migrate for `sec goals`
   timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
   duet.mjs      Claude Duet (#48): duetRoutines() from settings, duetSetup() (`sec duet setup`: checks, Remote Control command,

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { findNotes } from './vault.mjs';
+import { goalsSummary } from './goals.mjs';
 import { todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 
 // `allDayIsBusy` mirrors the all_day_is_busy setting. Without it, every
@@ -82,8 +83,13 @@ export function invoicesDue(cfg, days, today = todayIn(cfg.settings.timezone)) {
 // with `status: removed` (notes are never deleted) and counts nowhere.
 export const isRemovedExpense = (e) => String(e.status || '').toLowerCase() === 'removed';
 
-export function expenseSummary(cfg, month) {
-  const exps = findNotes(cfg, { type: 'expense' }).filter((e) => !isRemovedExpense(e) && String(e.date || '').startsWith(month));
+// Money put toward a savings goal (category: savings) is not spending (#71).
+export const isSavings = (e) => String(e.category || '').toLowerCase() === 'savings';
+
+export function expenseSummary(cfg, month, { today } = {}) {
+  const live = findNotes(cfg, { type: 'expense' }).filter((e) => !isRemovedExpense(e));
+  const exps = live.filter((e) => !isSavings(e) && String(e.date || '').startsWith(month));
+  const goals = goalsSummary(cfg, live, ...(today ? [today] : []));
   const budget = findNotes(cfg, { type: 'budget' })[0] || {};
   const cats = {}; const byCurrency = {}; let reimbursable = 0; const bad = [];
   for (const e of exps) {
@@ -103,6 +109,9 @@ export function expenseSummary(cfg, month) {
     totals_by_currency: Object.fromEntries(Object.entries(byCurrency).map(([k, v]) => [k, r2(v)])),
     categories: [...names].map((n) => ({ category: n, spent: r2(cats[n] || 0), limit: limits[n] || null, remaining: limits[n] ? r2(limits[n] - (cats[n] || 0)) : null })).sort((a, b) => b.spent - a.spent),
     reimbursable_outstanding: r2(reimbursable),
+    goals: goals.goals,
+    goals_total_saved: goals.goals_total_saved,
+    ...(goals.goal_warnings.length ? { goal_warnings: goals.goal_warnings } : {}),
     unreadable_amounts: bad,
     note: Object.keys(byCurrency).length > 1 ? 'Multiple currencies: category totals only include the default currency.' : undefined,
   };

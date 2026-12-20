@@ -110,6 +110,14 @@ export interface Invoice {
   path: string; title: string; direction: 'payable' | 'receivable'; counterparty?: string; number?: string;
   amount: number | null; currency: string; issued: string | null; due: string | null; status: string; overdue: boolean; days: number | null;
 }
+// A savings goal (#71): goalView() in lib/goals.mjs.
+export interface GoalPayment { label: string; due: string | null; amount: number | null }
+export interface Goal {
+  name: string; target: number | null; saved: number; remaining: number | null; priority: number | null;
+  status: 'active' | 'planned' | 'paused' | 'done'; due: string | null; start: string | null; note?: string;
+  payments?: GoalPayment[]; next_payment: GoalPayment | null; monthly_needed: number | null; pace: number | null;
+  state: 'on_track' | 'behind' | 'past_due' | 'reached' | 'no_target';
+}
 export interface ExpensesData {
   today: string; month: string; current_month: string; months: string[]; currency: string; vault: string; root: string;
   total: number; totals_by_currency: Record<string, number>;
@@ -120,6 +128,7 @@ export interface ExpensesData {
   unreadable: string[];
   reimbursements: { items: Expense[]; totals_by_currency: Record<string, number> };
   invoices: Invoice[];
+  goals: Goal[]; goals_total_saved: number; goal_warnings: string[];
   bank_sync: BankSync | null;
 }
 
