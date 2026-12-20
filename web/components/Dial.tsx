@@ -4,11 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Day, Placed } from '@/lib/day';
 import { hhmm } from '@/lib/day';
 import { minutesOf } from '@/lib/time';
+import { TONES } from '@/lib/tone';
 import s from './Dial.module.css';
 
-// The day as a sky: 24 hours around, six rings of 48 points (one per half hour). Events light the
-// three inner rings, the current block in the accent, deadlines sit on the fifth ring, the longest
-// free stretch on the fourth, work hours brighten the outer ring, and now is a pulsing dot.
+// The day as a sky: 24 hours around, six rings of 48 points (one per half hour). Work blocks light
+// the three inner rings, each in its own hue (lib/tone.ts) so back-to-back blocks stay apart; the
+// current block keeps its hue under an accent ring. Meals and breaks sit on the fourth ring with the
+// longest free stretch, set apart from work. Deadlines sit on the fifth ring, work hours brighten the
+// outer ring, and now is a pulsing dot.
 // Drawn on a canvas; the agenda list beside it is the accessible version of the same day.
 
 const RINGS = 6;
@@ -18,7 +21,8 @@ const SETTLE_MS = 1600;
 const REST_MS = 45_000; // twinkle this long after the last pointer move or key, then hold still
 
 type RGB = [number, number, number];
-type Palette = Record<'headline' | 'body' | 'muted' | 'accent' | 'alert' | 'ok' | 'panel', RGB>;
+type Palette = Record<'headline' | 'body' | 'muted' | 'accent' | 'alert' | 'ok' | 'panel', RGB> & { tones: RGB[] };
+const MEAL_RING = 3;
 
 function hex(v: string): RGB {
   const m = v.trim().match(/^#?([0-9a-f]{6})$/i);
@@ -32,11 +36,16 @@ const ease = (p: number) => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
 function readPalette(): Palette {
   const cs = getComputedStyle(document.documentElement);
   const g = (k: string) => hex(cs.getPropertyValue(`--${k}`));
-  return { headline: g('headline'), body: g('body'), muted: g('muted'), accent: g('accent'), alert: g('alert'), ok: g('ok'), panel: g('panel') };
+  return {
+    headline: g('headline'), body: g('body'), muted: g('muted'), accent: g('accent'), alert: g('alert'), ok: g('ok'), panel: g('panel'),
+    tones: Array.from({ length: TONES }, (_, i) => g(`tone-${i + 1}`)),
+  };
 }
 
-// Rings an event lights: with overlaps, each lane takes its share of the three inner rings.
+// Rings an event lights: a meal or break takes the fourth ring; with overlaps, each lane of work
+// takes its share of the three inner rings.
 function ringsOf(p: Placed): number[] {
+  if (p.meal) return [MEAL_RING];
   const n = Math.min(p.lanes, 3); const l = Math.min(p.lane, n - 1);
   const a = Math.floor((l * 3) / n); const b = Math.max(a + 1, Math.floor(((l + 1) * 3) / n));
   return Array.from({ length: b - a }, (_, i) => a + i);
@@ -131,14 +140,14 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
         for (let i = 0; i < POINTS; i++) {
           const a0 = i * 30; const a1 = a0 + 30;
           const ang = ((i + 0.5) / POINTS) * Math.PI * 2 - Math.PI / 2;
-          let col: string; let r = 2.1 * k; let off = 0; let hollow = false; let sx = 0; let sy = 0;
+          let col: string; let r = 2.1 * k; let off = 0; let hollow = false; let sx = 0; let sy = 0; let ring2: string | null = null;
           const tw = still ? 0.5 : 0.5 + 0.5 * Math.sin((t / 1000) * ((Math.PI * 2) / (7 + ((i * 7 + ring * 3) % 6))) + i * 1.7 + ring * 2.3);
           // Luminance falls off from the core rings outward.
           let base = (0.08 + tw * 0.09) * (1.3 - ring * 0.13) * introP;
           if (ring === 5 && a0 >= d.workStart && a1 <= d.workEnd) base += 0.1 * introP;
           col = rgba(pal.headline, base);
 
-          if (ring < 3) {
+          if (ring < 3 || ring === MEAL_RING) {
             for (const { p, rings } of lit.values()) {
               if (!rings.includes(ring) || !(p.start < a1 && p.end > a0)) continue;
               const born = st.born.get(p.key) ?? 0;
@@ -155,15 +164,20 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
               const mix = (a: number, z: number) => a + (z - a) * b;
               const cancelled = p.e.status === 'CANCELLED';
               const isCur = d.current?.key === p.key;
+              // Work blocks keep their own hue in every state; state is brightness, size and the
+              // accent ring. Meals and breaks are drawn small in the headline tone, a step back.
+              const hue = p.meal ? pal.headline : pal.tones[p.tone] ?? pal.body;
+              const z = p.meal ? 0.72 : 1;
               if (cancelled) { col = rgba(pal.muted, 0.35 * prog); r = 2.2 * k; }
-              else if (isCur) { col = rgba(pal.accent, 0.95 * prog); r = mix(4, 5.2) * k; }
-              else if (d.gone(p.end)) { col = rgba(pal.headline, mix(0.55, 0.9) * prog); r = mix(3.4, 4.4) * k; }
-              else { col = rgba(pal.body, mix(0.82, 1) * prog); r = mix(3.7, 4.8) * k; }
-              if (b > 0.5 && !cancelled && !isCur) col = rgba(pal.accent, 0.9 * prog * Math.min(1, b * 1.4));
+              else if (isCur) { col = rgba(hue, 0.95 * prog); r = mix(4, 5.2) * k * z; ring2 = rgba(pal.accent, 0.95 * prog); }
+              else if (d.gone(p.end)) { col = rgba(hue, mix(p.meal ? 0.3 : 0.38, 0.8) * prog); r = mix(3.4, 4.4) * k * z; }
+              else { col = rgba(hue, mix(p.meal ? 0.62 : 0.9, 1) * prog); r = mix(3.7, 4.8) * k * z; }
+              if (b > 0.5 && !cancelled && !isCur) ring2 = rgba(pal.accent, 0.9 * prog * Math.min(1, b * 1.4));
               hollow = !p.e.busy && !cancelled;
               break;
             }
-          } else if (ring === 3 && d.free && a0 >= d.free.start && a1 <= d.free.end) {
+          }
+          if (ring === MEAL_RING && r <= 2.1 * k && d.free && a0 >= d.free.start && a1 <= d.free.end) {
             col = rgba(pal.ok, 0.55 * introP); r = 2.6 * k;
           }
           const R2 = R + off;
@@ -171,6 +185,7 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
           ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
           if (hollow) { ctx.strokeStyle = col; ctx.lineWidth = 1.2 * k; ctx.stroke(); }
           else { ctx.fillStyle = col; ctx.fill(); }
+          if (ring2) { ctx.beginPath(); ctx.arc(x, y, r + 1.8 * k, 0, Math.PI * 2); ctx.strokeStyle = ring2; ctx.lineWidth = 1.3 * k; ctx.stroke(); }
         }
       }
 
@@ -265,11 +280,14 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
     const b = c.getBoundingClientRect();
     const x = ev.clientX - b.left - size / 2; const y = ev.clientY - b.top - size / 2;
     const r = Math.hypot(x, y);
-    if (r < size * 0.13 || r > size * 0.3) return null;
+    if (r < size * 0.13 || r > size * 0.345) return null;
     const m = (((Math.atan2(y, x) + Math.PI / 2) / (Math.PI * 2)) * 1440 + 1440) % 1440;
-    const ring = Math.max(0, Math.min(2, Math.round((r / size - 0.165) / 0.052)));
+    const ring = Math.max(0, Math.min(MEAL_RING, Math.round((r / size - 0.165) / 0.052)));
     const at = day.placed.filter((p) => p.start <= m + 10 && p.end >= m - 10);
-    return at.find((p) => ringsOf(p).includes(ring)) ?? at[0] ?? null;
+    const exact = at.find((p) => ringsOf(p).includes(ring));
+    if (exact) return exact;
+    // Off the lit rings: the nearest block of the same kind (meal ring vs work rings), else none.
+    return at.find((p) => p.meal === (ring === MEAL_RING)) ?? (ring < MEAL_RING ? at[0] ?? null : null);
   }, [day.placed, size]);
 
   const order = day.placed;

@@ -1,6 +1,6 @@
 'use client';
 
-import { DuetNote } from './Duet';
+import { ScheduleNote } from './ScheduleNote';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Busy, Confirm, Outcome, RunButton, useAction } from './Action';
 import { shortDate } from '@/lib/time';
@@ -116,7 +116,7 @@ function Banks({ d, reload, onSynced }: { d: BankData; reload: () => void; onSyn
         <RunButton small busy={sync.busy} onClick={() => sync.run()}>{sync.busy ? 'Syncing' : 'Sync now'}</RunButton>
         {d.sync_on_briefing && <span className="sub">Also syncs before each briefing.</span>}
       </div>
-      <DuetNote job="bank">Automatic sync every few hours needs it; Sync now works any time.</DuetNote>
+      <ScheduleNote>Sync now works any time.</ScheduleNote>
       {r && (r.ok ? <Outcome tone="ok">{r.data.items.map((x) => `${x.institution}: ${x.created} new, ${x.updated} updated${x.removed ? `, ${x.removed} removed` : ''}${x.note ? ` (${x.note})` : ''}`).join('. ')}.</Outcome> : <Outcome tone="alert">{r.message}</Outcome>)}
     </>
   );

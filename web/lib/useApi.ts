@@ -34,10 +34,14 @@ export function useApi<T>(url: string | null, refresh = 0): ApiState<T> {
 
   useEffect(() => {
     load();
-    const t = setInterval(load, REFRESH_MS);
+    // About once a minute, jittered ±25% so polls (and the Google Calendar sync behind /api/home,
+    // #78) don't line up, as Google's quota guide suggests.
+    let t: ReturnType<typeof setTimeout>;
+    const next = () => { t = setTimeout(() => { load(); next(); }, REFRESH_MS * (0.75 + Math.random() * 0.5)); };
+    next();
     const onFocus = () => { if (document.visibilityState === 'visible') load(); };
     document.addEventListener('visibilitychange', onFocus);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onFocus); };
+    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', onFocus); };
   }, [load, refresh]);
 
   return state;

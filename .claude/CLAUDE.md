@@ -31,9 +31,9 @@ the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 .claude-plugin/plugin.json       plugin manifest (name MUST stay "secretary", see Invariants)
 .claude-plugin/marketplace.json  marketplace "cwnaze", one plugin, source "./" (repo root)
 bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs; on Claude's PATH while the plugin is enabled
-hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
+hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*", "Read|Edit|Write|MultiEdit|NotebookEdit|Grep" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
-cli/claude-secretary.mjs         npm bin: init | install | config | check | uninstall (shells out to `claude plugin ...`)
+cli/claude-secretary.mjs         npm bin: init | install | update | config | check | uninstall (shells out to `claude plugin ...`)
 skills/<name>/SKILL.md           10 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses, study
 skills/secretary/references/     settings.md (every setting), vault.md (note schemas), safety.md (permission model)
 skills/secretary/scripts/sec.mjs the helper CLI (arg parsing, commands, views, ics subcommands)
@@ -45,10 +45,16 @@ skills/secretary/scripts/lib/
   tz.mjs        Intl-based zone math: zonedToUtc, partsInTz, parseWhen ("today", "+3d", "2026-11-10T14:00")
   ics.mjs       RFC 5545 parse, RRULE expansion, freeSlots, byte-preserving add/rewrite/patch of VEVENTs
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
+  connector-cal.mjs  connector calendar (#64): read-only `claude -p` fetch of the connector's events into
+                ~/.cache/claude-secretary/connector-events.json (600), `sec ics connector status|sync|store`, merged in collectEvents
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
   email.mjs     inboxes(): email_inboxes + inbox_<name>_<field> keys (or legacy email_backend → one "default" inbox),
                 pickInbox/defaultInbox/ownAddresses, per-inbox key lookup, API_BACKENDS registry (resend today)
-  resend.mjs    Resend client (global fetch): send / listReceived / getReceived, key lookup (env > pointer), redactKey/scrub
+  resend.mjs    Resend client (global fetch): send / listReceived / getReceived / listSent / getSent, key lookup (env > pointer), redactKey/scrub
+  replied.mjs   which inbound threads the user already answered (#75): threadStates (sent mail by headers or recipient+subject,
+                Log.md sends, copies from their own address), inboxThreads/sentMail for `sec email threads|sent` and briefing-data
+  google-cal.mjs  Google Calendar through the API (#78): loopback+PKCE login, refresh in memory, full/incremental sync (syncToken, 410 → full, backoff), cache ~/.cache/claude-secretary/google-events.json, googleEvents() merged in collectEvents; config in the pointer (google_calendar, google_client_id, google_calendar_ids)
+  secrets.mjs   OS secret store for tokens (Keychain via `security -i`, secret-tool, else <pointer>.secrets.json 600); SECRETARY_SECRET_STORE=file in tests
   plaid.mjs     bank sync (#7): Plaid client (global fetch, host fixed per plaid_env), creds (env > pointer), machine-local
                 store of access tokens + cursors (<pointer>.plaid.json, 600), category mapping, transaction → expense note
                 (idempotent by plaid_id; pending→posted updates in place; removed → status: removed), syncAll, completeLink
@@ -56,13 +62,19 @@ skills/secretary/scripts/lib/
   guard.mjs     pure classify(toolName, toolInput) → gated action, decide(action, level) → hook decision
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
+  goals.mjs     savings goals (#71): readGoals (`goals:` list, or legacy goal_* keys via legacyGoals), goalView (monthly needed, pace, state), goalsSummary for expenseSummary; new/set/add/migrate for `sec goals`
+  dayplan.mjs   optional day plan (#70, day_planning): parseRoutine, planFromEvents (events → travel → routines → free), planDay for `sec day plan`/briefing-data/GET /api/home, routineBusy for `ics free` and study busyFor
   timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
+  reflow.mjs    after an early Finish (#73): reflowPlan/reflow trim the block and pull the next work block in or leave the gap free (`sec time reflow`, POST /api/time/reflow); isBreak()
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
-  duet.mjs      Claude Duet (#48): duetRoutines() from settings, duetSetup() (`sec duet setup`: checks, Remote Control command,
-                standing rule, routine texts), duetStatus() + duet_run rows from Log.md (`sec duet status`), validateDuetSettings()
-  schedule.mjs  LEGACY local scheduler: launchd plists / crontab lines running `claude -p "/secretary:briefing <kind> scheduled"`
+  unattended.mjs  scheduled runs (#66): sessionTools()/unattendedTools() (sec + connector read/draft tools, never gated ones),
+                triageTimes(), bankTimes(), pluginState(), RETIRED_SETTINGS (old Duet keys: read and ignored)
+  schedule.mjs  the local scheduler: launchd plists / crontab lines for morning, evening, triage, bank, study jobs
   study.mjs     study support (study_support: on): exam detection, scan, courses, plan placement, sync, reschedule, studyData() for `sec study status`, briefing-data and GET /api/study
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
+  news.mjs      news recap (1.2.0): GDELT DOC 2.0 fetch per topic (5 s spacing, retries, deadline, 60-min cache, stale fallback),
+                story grouping, AllSides lean tags from news-ratings.json (CC BY-NC 4.0, not MIT), `sec news`. Tests mock GDELT
+                ($SECRETARY_GDELT_API_URL, loopback only; SECRETARY_NEWS_FAST=1 drops the waits) in test/news.test.mjs
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
   tts.mjs       reading aloud (1.2.0): providers kokoro (local Kokoro-FastAPI, POST /v1/audio/speech) and elevenlabs
@@ -70,10 +82,18 @@ skills/secretary/scripts/lib/
                 chunks(), synthesize() with the fallback chain (elevenlabs → kokoro → browser, tts_fallback), ElevenLabs key
                 (env ELEVENLABS_API_KEY > pointer elevenlabs_api_key), logFallback() → Log.md tts_fallback rows
   audio.mjs     plays an MP3 for `sec speak` (afplay / mpg123 / ffplay / mpv / cvlc, argv only; $SECRETARY_AUDIO_PLAYER in tests)
-  server.mjs    `sec ui`: 127.0.0.1-only http server, Host check, GET/HEAD except POST /api/settings and POST /api/timelog (localhost Origin + JSON + size cap), serves ui/ + /api/*
+  chat-files.mjs  dashboard chat only (SECRETARY_CHAT_SESSION): the guard's real-path, case-folded checks on file tools and the shell (protected files, sec-only shell)
+  server.mjs    `sec ui`: http server (127.0.0.1 unless hosting auth is on), Host check, GET/HEAD except POST /api/settings and POST /api/timelog (allowed Origin + JSON + size cap), serves ui/ + /api/*
+  hosting.mjs   cloud hosting: hostingConfig() (pointer/env: dashboard_auth, dashboard_public_url, access_team/aud, dashboard_hosts, password hash),
+                checkServe() (refuses a public URL or non-loopback bind with auth off), Cloudflare Access JWT verifier, scrypt passphrase + sessions,
+                systemd units and Caddyfile. Docs in docs/hosting.md, deploy files in deploy/ (not shipped to npm)
   dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
   study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
   pointer.mjs   atomic read-modify-write of ~/.claude-secretary.json (mode 600)
+  update.mjs    `claude-secretary update` / `sec update`: npm `latest` vs the installed plugin (installed_plugins.json),
+                release notes from CHANGELOG.md at the tag, plan (claude plugin update, npm install -g when a global copy
+                exists), MIGRATIONS (idempotent, check/apply, dry run without --confirmed), then hands the migrations to
+                the newest copy on disk (`sec update --migrate-only`). Tests: test/update.test.mjs (fake registry + fake claude/npm)
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
 test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; dashboard-actions.test.mjs for the POST endpoints); test/study.test.mjs for study support;
@@ -116,7 +136,12 @@ test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; das
   there with no Secretary type counts as the folder's type (`type_from_folder: true`), so notes
   from before Secretary are seen. Duplicate titles get ` 2`, ` 3`.
 - **Permissions**: `permission_{send_email,send_invites,contact_people,manage_calendar}` ∈ `off|ask|auto`.
-  Defaults off/off/off/ask. Unknown values → `off`. Enforced in three places:
+  Defaults off/off/off/ask. Unknown values → `off`. `email_mode: draft_only` (any value but `normal`)
+  makes `permission()` return `off` for `send_email` whatever its level, `checkGate()` throw code
+  `draft_only`, and the Resend client's `send()` refuse (`assertCanSendEmail`, email.mjs), so every
+  send path below refuses. Only the user lifts it: `sec init` refuses to without a TTY (`refuseUnlock`), and
+  the guard classifies `sec init` that sets `email_mode`/`--vault`/`--root` (deny while locked) or turns a
+  `permission_*` up (ask) as `change_settings`. `sec email draft` writes a `draft` note and never sends. Enforced in three places:
   1. `sec ics add|update|delete|publish` and `sec email send` → `gate()` in sec.mjs (exit 3/4).
   2. `hooks/guard.mjs` on every MCP tool call: deny (off), Claude Code approval prompt (ask),
      no output (auto / unclassified / secretary not set up). Unreadable config → deny gated calls.
@@ -199,19 +224,20 @@ false negatives over blocking read-only tools.
 **Change a permission default**: don't loosen `off` defaults for send_email / send_invites /
 contact_people. That is the product's core promise. Update README, safety.md, settings.md and tests together.
 
-## Claude Duet (always-on scheduler)
+## Scheduled runs (unattended mode)
 
-- Secretary hosts nothing. Claude Duet routines message the user's own Claude Code Remote Control
-  session (`claude remote-control --name "<duet_session_name>"` in the vault folder) with one slash
-  command ending in `duet` (`/secretary:briefing morning duet`, `/secretary:inbox triage duet`,
-  `/secretary:expenses sync duet`, `/secretary:study scan duet`).
-- Duet mode (core skill, "Duet mode"): no questions, drafts only at every permission level, never
-  `--confirmed`, no calendar/settings changes; finishes with `sec duet log <job>` (Log.md action
-  `duet_run`) and a ≤5-line plain summary. Keep this when editing those skills.
-- Routines are generated, never hard-coded: only for enabled features, from the user's settings
-  (`briefing_*`, `work_*`, `hard_stop`, `duet_*`, `study_scan_time`, Plaid linked). `sec duet setup`
-  and `sec duet status` are read-only.
-- `sec schedule` (launchd/cron) is the legacy fallback: keep it working, but point users to Duet.
+- `sec schedule install` writes launchd agents (macOS) or crontab lines (Linux) for the jobs
+  Settings.md asks for: `morning`/`evening` (`briefing_*` on `briefing_days`), `triage` (every
+  `triage_every_hours` in work hours on `work_days`, while an inbox is set up), `bank` (every 4 h
+  while a bank is linked), `study` (`study_scan_time`). Jobs are generated, never hard-coded.
+  Each runs `claude -p "/secretary:<skill> … scheduled" --permission-mode dontAsk --allowedTools …`
+  (`unattendedTools()`), or a global `sec` for `bank`/`study`.
+- Unattended mode (core skill): no questions, drafts only at every permission level, never
+  `--confirmed`, no calendar/settings changes, connectors needing a new sign-in go under Heads-up,
+  ≤5-line plain summary. A trailing `duet` is accepted as `scheduled`. Keep this when editing skills.
+- The Claude Duet integration was removed in 1.2.0 (#66). `duet`, `duet_session_name`,
+  `duet_triage_every_hours` in an old Settings.md are ignored (`RETIRED_SETTINGS`), `sec duet`
+  says it's gone.
 
 ## Dashboard
 
@@ -220,8 +246,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
   tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
   never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
-- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|duet|chat`, all
-  read-only; `/api/duet` is `duetView()` in `lib/duet.mjs` and carries no secrets); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
+- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|chat`, all
+  read-only); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
   (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
   capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must
   be no others:
@@ -232,7 +258,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      only appends one row to that day's `timelog` note. Body `action`, `uid`, `summary`, `start`;
      must name a timed block on today's calendar; the time is the server's clock.
   3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
-     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `schedule`.
+     scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
+     `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault).
      Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
      e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same
      gate: `checkGate()` for calendar writes (`off` → 403, `ask` → 428 until `confirmed: true`),
@@ -240,14 +267,25 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      The page sends `confirmed: true` only from its explicit confirm step, never on its own.
   4. Chat and voice (`POST /api/chat/message`, `POST /api/chat/reset`, `lib/chat.mjs`, 8 KB cap;
      read view `GET /api/chat`): runs the user's own `claude -p` (stream-json in/out, one process
-     per tab, resumed by session id) with only `Bash(sec *)` + connector read/draft tools allowed and
-     the gated `sec` commands denied (`DENIED_SEC`), and streams NDJSON back. Calendar changes come
+     per tab, resumed by session id) with `Bash(sec *)` + connector read/draft tools + vault file tools
+     (`vaultRules()`: scoped to the vault, Settings.md/Log.md/.obsidian/.git/.claude/.mcp.json/CLAUDE.md
+     write-denied, Settings.md and key files read-denied; the cwd is the vault and never falls back;
+     the rules match by spelling, so the guard also checks those files by real, case-folded path in
+     chat sessions and lets the shell run only `sec`, with its file options kept to plain vault paths:
+     `lib/chat-files.mjs`; a new sec option that reads a file goes in `SEC_PATH_FLAGS`)
+     allowed and `DENIED_SEC` denied, and streams NDJSON back. Calendar and study changes come
      back as a `<proposal>` that `checkProposal()` validates strictly; the server applies
      `permission_manage_calendar` (off refuses, ask holds it until the page sends
      `confirm: {id, answer: "yes"}` from its Confirm button or a spoken yes, auto runs it) and runs
-     `sec ics … --confirmed --publish` itself, never `--force`. Caps: reply time, messages, session
+     `sec ics|study … --confirmed --publish` itself, never `--force`. With a connector calendar,
+     auto allows the connector's write tools; ask gives one resumed turn that one tool plus a
+     one-time pass (`lib/chat-confirm.mjs`, `SECRETARY_CHAT_CONFIRM`) the guard spends on the
+     matching call. Caps: reply time, messages, session
      age, sessions at once; the child dies on disconnect, timeout and reset. Tests in
      `test/chat.test.mjs` (fake stream-json `claude`).
+     Email drafts: on request the session saves one with a connector create-draft tool or `sec email
+     draft`; `draftCall()`/`draftSaved()` turn the tool result into an `action` event ("Draft saved,
+     not sent"). `draftPrompt()` adds the lock when `email_mode` is `draft_only`.
   5. Reading aloud (`POST /api/tts`, `lib/tts.mjs` via server.mjs, 16 KB body, `{text}` only, 4000 characters,
      3 at once): returns an MP3 from Kokoro or ElevenLabs, 409 `browser` when only the page's own voice is left
      (the page then speaks it), and writes nothing but a `tts_fallback` Log.md row. `voice/key` (dashboard-actions)
@@ -274,8 +312,16 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 3. Open a PR and merge it to `main`. `.github/workflows/release.yml` runs the tests and, if
    that version isn't on npm yet, runs `npm publish --provenance` (trusted publishing, no
    token) and creates the `vX.Y.Z` tag and GitHub release. Merges without a bump only test.
-4. Plugin users update with `/plugin marketplace update cwnaze`, then
-   `/plugin update secretary@cwnaze` (or `claude plugin update ...`).
+4. Users update with `npx claude-secretary@latest update` (or `sec update` from Claude), which runs
+   `claude plugin marketplace update cwnaze` + `claude plugin update secretary@cwnaze`, updates a global
+   npm copy and runs the migrations. By hand: `/plugin marketplace update cwnaze`, then
+   `/plugin update secretary@cwnaze`.
+
+**Add a migration** (when a release changes how settings or notes are stored): add an entry to
+`MIGRATIONS` in `lib/update.mjs` with `check(cfg)` → `{ needed, items }` and `apply(cfg)`. It must
+detect for itself whether it's needed (no version bookkeeping), be safe to run twice, only add or
+move values (never change or drop what the user set, never touch keys or move/rename notes), and
+re-read files rather than trust `cfg`. Test the dry run, the apply and the second run.
 
 ## Testing locally end to end
 

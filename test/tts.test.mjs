@@ -406,9 +406,9 @@ test('dashboard: the latest triage carries the spoken text for Read aloud', asyn
   assert.equal(inbox.triage.spoken, 'Inbox triage.\n\nTwo need a reply.\n\nReply (2). Jane Doe: Q3 sign-off. Sam: Lease renewal.');
 });
 
-test('skills: the core skill reads aloud with sec speak, never in Duet mode or scheduled runs', () => {
+test('skills: the core skill reads aloud with sec speak, never in scheduled runs', () => {
   const core = fs.readFileSync(path.join(here, '..', 'skills', 'secretary', 'SKILL.md'), 'utf8');
-  assert.match(core, /## Reading aloud[\s\S]*sec speak --briefing[\s\S]*Never in Duet mode or scheduled runs/);
+  assert.match(core, /## Reading aloud[\s\S]*sec speak --briefing[\s\S]*Never in scheduled runs/);
   const brief = fs.readFileSync(path.join(here, '..', 'skills', 'briefing', 'SKILL.md'), 'utf8');
-  assert.match(brief, /tts_read_briefings[\s\S]*isn't `duet` or `scheduled`[\s\S]*sec speak --note/);
+  assert.match(brief, /tts_read_briefings[\s\S]*isn't `scheduled`[\s\S]*sec speak --note/);
 });

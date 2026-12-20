@@ -1,6 +1,8 @@
 'use client';
 
 import Link from 'next/link';
+import { useState } from 'react';
+import { burst, pressed } from '@/lib/sky';
 import type { CalEvent, Followup, HomeData, Level } from '@/lib/types';
 import type { StudyData } from '@/lib/study';
 import { type Day, type Placed, type TrackAction, duration, hhmm, trackFor } from '@/lib/day';
@@ -9,7 +11,6 @@ import { obsidian } from '@/lib/obsidian';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
 import { ReadAloud } from './ReadAloud';
-import { when } from './Duet';
 import s from './Today.module.css';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -93,6 +94,132 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
         {e.meeting ? <a className="btn" href={obsidian(data.vault, e.meeting.path)}>Open note</a> : null}
         <button type="button" className="btn" onClick={() => onOpen(e)} aria-haspopup="dialog">Details</button>
       </div>
+    </section>
+  );
+}
+
+/* ---------- Day plan (#70) ---------- */
+
+const PLAN_TAG: Record<string, string> = { routine: 'routine', travel: 'travel', free: 'free', event: 'calendar' };
+
+// Wake to bed to the minute, with day_planning on: routines in a quieter style than calendar
+// events, free time as slack, conflicts the planner couldn't solve on top.
+export function DayPlanPanel({ data, nowMin }: { data: HomeData; nowMin: number }) {
+  const plan = data.day_plan;
+  if (!plan?.enabled) return null;
+  const items = plan.items.filter((x) => x.kind !== 'sleep');
+  const mins = (t: string) => minutesOf(t);
+  return (
+    <section className="panel" aria-labelledby="plan-h">
+      <h2 id="plan-h" className="plabel"><span>the day, to the minute</span><b>{plan.wake?.slice(11)}–{plan.bed?.slice(11)}{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
+      {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
+      {plan.incomplete && <p className={s.notice}>Your calendar comes from a connector, so its meetings aren&apos;t in this plan. Time shown as free may not be.</p>}
+      {plan.conflicts.map((c) => <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}</p>)}
+      <ul className={`rows ${s.gapTop}`} data-rows>
+        {items.map((x) => {
+          const now = data.date === data.now.slice(0, 10) && mins(x.start) <= nowMin && nowMin < (x.end.slice(0, 10) > x.start.slice(0, 10) ? 1440 : mins(x.end));
+          return (
+            <li key={`${x.kind}-${x.start}-${x.title}`} className={s.planRow} data-kind={x.kind} data-now={now || undefined}>
+              <span><b>{x.kind === 'free' ? 'Free' : x.title}</b><span className="sub">{x.start.slice(11)}–{x.end.slice(11)} · {duration(x.minutes)}{x.location ? ` · ${x.location}` : ''}</span></span>
+              <span className="tag" data-tone={x.kind === 'event' ? 'accent' : 'muted'}>{now ? 'now' : PLAN_TAG[x.kind] ?? x.kind}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/* ---------- Finished early (#73) ---------- */
+
+export interface Early { done: Placed; next: Placed; at: number }
+// POST /api/time/reflow's plan (lib/reflow.mjs): local "YYYY-MM-DDTHH:MM" times.
+interface Span { start: string; end: string }
+interface ReflowPlan {
+  choice: Choice; at: string; free_until?: string;
+  next: { uid?: string; summary?: string } & Span;
+  changes: { uid: string; summary: string; from: Span; to: Span }[];
+}
+type Choice = 'pull' | 'free';
+
+// After Finish on a block that had time left: start the next work block now, take the time off
+// until it, or leave the calendar as it is. Follows permission_manage_calendar: off shows the
+// choices disabled with the reason, ask confirms first, auto applies at once.
+export function EarlyPanel({ data, early, onDone }: { data: HomeData; early: Early; onDone: (changed: boolean) => void }) {
+  // The confirm step shows the server's own plan (a dry run), and the yes carries that plan's minute:
+  // if the server's clock has moved on by then it refuses, and the new times are shown instead.
+  const [confirm, setConfirm] = useState<{ choice: Choice; plan: ReflowPlan; moved?: boolean } | null>(null);
+  const [busy, setBusy] = useState<Choice | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const { done, next, at } = early;
+  const level = data.permissions.manage_calendar;
+  const name = (p: Placed) => p.e.summary || 'Untitled';
+  const locked = data.calendar_backend === 'connector' ? 'Your calendar is a connected calendar, so ask Claude to move these blocks.'
+    : level === 'off' ? 'Changing your calendar is off in Settings, so the calendar stays as it is.'
+      : !done.e.ours || done.e.source !== 'main' || done.e.recurring ? `${name(done)} wasn't made by the secretary, so it isn't changed from here.` : null;
+  const pullLocked = locked ?? (next.e.source !== 'main' || !next.e.ours || next.e.recurring ? `${name(next)} can't be moved from here, so only the free time is offered.` : null);
+  const t = (local: string) => local.slice(11, 16);
+  const describe = (choice: Choice, plan: ReflowPlan) => {
+    const [fin, pulled] = plan.changes;
+    return choice === 'pull' && pulled
+      ? `${fin.summary || 'Untitled'} ends at ${t(fin.to.end)}, and ${pulled.summary || 'Untitled'} moves to ${t(pulled.to.start)}–${t(pulled.to.end)} (was ${t(pulled.from.start)}–${t(pulled.from.end)}).${plan.changes.length > 2 ? ` ${plan.changes.length - 2} more ${plan.changes.length === 3 ? 'block moves' : 'blocks move'} up with it.` : ''}`
+      : `${fin.summary || 'Untitled'} ends at ${t(fin.to.end)}, and you're free until ${t(plan.free_until ?? plan.next.start)}.`;
+  };
+  const post = async (choice: Choice, extra: Record<string, unknown>) => {
+    const res = await fetch('/api/time/reflow', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+      body: JSON.stringify({ uid: done.e.uid ?? '', choice, ...(choice === 'pull' ? { next_uid: next.e.uid ?? '' } : {}), ...extra }),
+    });
+    return { res, body: await res.json().catch(() => null) };
+  };
+  const preview = async (choice: Choice, moved = false) => {
+    const { res, body } = await post(choice, { dry_run: true });
+    if (!res.ok) throw new Error(body?.message || 'The calendar was not changed.');
+    setConfirm({ choice, plan: body as ReflowPlan, moved });
+  };
+  const run = async (choice: Choice, fn: () => Promise<void>) => {
+    setBusy(choice); setError(null);
+    try { await fn(); } catch (err) {
+      setError(err instanceof Error ? err.message : 'The calendar was not changed.');
+    } finally { setBusy(null); }
+  };
+  const apply = (choice: Choice, plan: ReflowPlan | null) => run(choice, async () => {
+    const { res, body } = await post(choice, plan ? { at: plan.at, confirmed: true } : {});
+    if (res.status === 409 && body?.error === 'stale') { await preview(choice, true); return; }
+    if (res.status === 428) { await preview(choice); return; }
+    if (!res.ok) throw new Error(body?.message || 'The calendar was not changed.');
+    burst(pressed(), 'ok');
+    onDone(true);
+  });
+  const choose = (c: Choice) => (level === 'auto' ? apply(c, null) : run(c, () => preview(c)));
+  return (
+    <section className={`panel ${s.early}`} aria-labelledby="early-h" role="region">
+      <div className="plabel"><span>finished early</span><b>{hhmm(at)}</b></div>
+      <h2 id="early-h" className={s.earlyH}><Titled text={name(next)} tail={`is next, at ${hhmm(next.start)}.`} /></h2>
+      {confirm ? (
+        <>
+          <p className={s.nowSub}>{confirm.moved ? 'The time moved on, so here are the new times. ' : ''}{describe(confirm.choice, confirm.plan)}</p>
+          <div className={s.actions}>
+            <button type="button" className="btn" data-primary disabled={!!busy} aria-busy={!!busy || undefined} onClick={() => apply(confirm.choice, confirm.plan)}>{busy ? 'Saving…' : 'Confirm'}</button>
+            <button type="button" className="btn" disabled={!!busy} onClick={() => setConfirm(null)}>Back</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className={s.nowSub}>{locked ?? `You have ${duration(next.start - at)} before it. The time log has your finish either way.`}</p>
+          <div className={s.actions}>
+            <button type="button" className="btn" data-primary disabled={!!pullLocked || !!busy} title={pullLocked ?? undefined} onClick={() => choose('pull')}>
+              {busy === 'pull' ? 'Saving…' : 'Start the next task now'}
+            </button>
+            <button type="button" className="btn" disabled={!!locked || !!busy} title={locked ?? undefined} onClick={() => choose('free')}>
+              {busy === 'free' ? 'Saving…' : `Take free time until ${hhmm(next.start)}`}
+            </button>
+            <button type="button" className="btn" disabled={!!busy} onClick={() => onDone(false)}>Dismiss</button>
+          </div>
+          {!locked && pullLocked && <p className={s.more}>{pullLocked}</p>}
+        </>
+      )}
+      {error && <p className={s.notice} role="alert">{error}</p>}
     </section>
   );
 }
@@ -256,6 +383,21 @@ export function InboxLine({ data, today }: { data: HomeData; today: string }) {
 
 /* ---------- Agenda: the dial's accessible twin ---------- */
 
+// "Google Calendar · updated 3 min ago", or why it can't be read (#64).
+function ConnectorLine({ c, now, onRefresh, refreshing }: { c: NonNullable<HomeData['connector']>; now: string; onRefresh?: () => void; refreshing?: boolean }) {
+  const ago = c.as_of ? Math.max(0, Math.round((Date.parse(`${now}:00Z`) - Date.parse(`${c.as_of}:00Z`)) / 60000)) : null;
+  const when = ago === null ? 'not read yet' : ago < 1 ? 'updated just now' : ago < 60 ? `updated ${ago} min ago` : ago < 1440 ? `updated ${Math.round(ago / 60)} h ago` : `updated ${shortDate(c.as_of!.slice(0, 10))}`;
+  return (
+    <>
+      {c.error_text && <p className={s.notice} role="alert">{c.error_text}</p>}
+      <p className={s.asOf}>
+        <span>{c.label} · {refreshing ? 'reading…' : when}</span>
+        {onRefresh && <button type="button" className="btn" data-small disabled={refreshing} aria-busy={refreshing || undefined} onClick={onRefresh}>Refresh</button>}
+      </p>
+    </>
+  );
+}
+
 export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, trackError, onRefresh, refreshing }: {
   data: HomeData; day: Day; hover: string | null; onHover: (k: string | null) => void;
   onOpen: (e: CalEvent) => void; onTrack: (p: Placed, a: TrackAction) => void; pending: string | null; trackError: string | null;
@@ -273,12 +415,13 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
     const sub = [
       t?.open ? `started ${t.open.start.slice(11, 16)} · ${duration(Math.max(0, t.open.elapsed_min))} so far` : t?.done ? `done in ${duration(t.done.actual_min)}` : null,
       usually && `usually ${duration(usually)}`,
-      e.location, e.source && e.source !== 'main' && 'feed', !e.busy && 'free', e.status === 'CANCELLED' && 'cancelled',
+      e.location, e.source && e.source !== 'main' && !e.source.startsWith('connector:') && 'feed', !e.busy && 'free', e.status === 'CANCELLED' && 'cancelled',
     ].filter(Boolean).join(' · ');
     items.push({
       at: p.start,
       node: (
         <li key={p.key} className={s.ev} data-state={state} data-hover={hover === p.key || undefined}
+          data-break={p.meal || undefined} style={p.meal ? undefined : ({ '--tone': `var(--tone-${p.tone + 1})` } as React.CSSProperties)}
           onMouseEnter={() => onHover(p.key)} onMouseLeave={() => onHover(null)}>
           <button type="button" className={s.evBtn} onClick={() => onOpen(e)} onFocus={() => onHover(p.key)} onBlur={() => onHover(null)} aria-haspopup="dialog">
             <span className={s.time}>{hhmm(p.start)}–{hhmm(p.end)}</span>
@@ -331,12 +474,15 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
         <span>agenda</span>
         <b>week {isoWeek(data.date)} · {count === 0 ? 'nothing scheduled' : plural(count, 'event')}{day.free ? ` · ${duration(day.free.end - day.free.start)} open` : ''}</b>
       </h2>
-      {data.calendar_backend === 'connector' && <p className={s.notice}>Your main calendar is a connector, so only your read-only feeds show here. Ask Claude for the full day.</p>}
+      {data.google_calendar && (data.google_calendar.reauth
+        ? <p className={s.notice} role="alert">Google Calendar needs you to sign in again: run <code>sec cal google login</code>. This day may be missing events.</p>
+        : <p className={s.asOf}><span>Google Calendar · synced {data.google_calendar.synced_at ? hhmm(minutesOf(data.google_calendar.synced_at)) : 'not yet'}</span></p>)}
+      {data.connector && <ConnectorLine c={data.connector} now={data.now} onRefresh={onRefresh} refreshing={refreshing} />}
       {trackError && <p className={s.notice} role="alert">{trackError}</p>}
       {data.calendar_as_of && (
         <p className={s.asOf}>
           <span>Calendar feeds as of {data.calendar_as_of.slice(0, 10) === data.now.slice(0, 10) ? '' : `${shortDate(data.calendar_as_of.slice(0, 10))}, `}{hhmm(minutesOf(data.calendar_as_of))}</span>
-          {onRefresh && <button type="button" className="btn" data-small disabled={refreshing} aria-busy={refreshing || undefined} onClick={onRefresh}>Refresh</button>}
+          {onRefresh && !data.connector && <button type="button" className="btn" data-small disabled={refreshing} aria-busy={refreshing || undefined} onClick={onRefresh}>Refresh</button>}
         </p>
       )}
       {data.calendar_warnings.length > 0 && <ul className={s.notice}>{data.calendar_warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
@@ -403,21 +549,10 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
           {b && <> The latest is from {shortDate(b.date)}: <a href={obsidian(data.vault, b.path)}>open it in Obsidian</a>.</>}
         </p>
       )}
-      {data.duet?.on && <DuetLine duet={data.duet} now={data.now} />}
     </section>
   );
 }
 
-// Read-only: Duet is on, and when it last ran a brief. Quiet unless a routine needs a look.
-function DuetLine({ duet, now }: { duet: NonNullable<HomeData['duet']>; now: string }) {
-  const last = duet.last_brief ? `last ${duet.last_brief.job === 'evening' ? 'wrap' : 'brief'} ${when(duet.last_brief.when, now)}` : 'no brief run yet';
-  return (
-    <p className={s.duet}>
-      <a href="/settings#duet"><span className="spark" aria-hidden="true" />Duet</a> · {last}
-      {duet.health === 'stale' && <> · <span className="tag" data-tone="alert">needs a look</span></>}
-    </p>
-  );
-}
 
 export function PeoplePanel({ data }: { data: HomeData }) {
   const people = [

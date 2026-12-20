@@ -10,6 +10,10 @@
 .now[data-live] .nowH em { color: var(--accent); }
 .nowSub { margin-top: 12px; color: var(--muted); max-width: 70ch; }
 
+/* Finished early (#73): a quieter Now, with the three choices. */
+.early { padding-bottom: 24px; }
+.earlyH { margin-top: 4px; font: 900 clamp(26px, 2.6vw, 36px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); text-wrap: balance; overflow-wrap: anywhere; }
+
 
 /* Ledger: a figure, a ten-step budget strip, then the few lines that matter. */
 .fig { margin-top: 16px; font: 900 clamp(40px, 3.6vw, 56px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); overflow-wrap: anywhere; }
@@ -59,6 +63,16 @@ span.evBtn { cursor: default; }
 .ev[data-state='due'] .time { color: var(--alert); }
 .ev[data-state='free'] .time, .ev[data-state='free'] .what b { color: var(--ok); }
 .ev[data-hover] .what b { text-decoration: underline; text-decoration-color: var(--accent); }
+/* Each block's hue as a bar on its left edge, matching its dots on the dial (#69). Meals and
+   breaks get a quiet dotted mark and lighter text, like their place on the dial's outer ring. */
+.ev[style]::after { content: ''; position: absolute; left: 1px; top: 12px; bottom: 12px; width: 3px; border-radius: 2px; background: var(--tone); }
+.ev[style][data-state='past']::after { opacity: 0.45; }
+.ev[style][data-state='cancelled']::after { opacity: 0.25; }
+.ev[data-break]::after { content: ''; position: absolute; left: 1px; top: 12px; bottom: 12px; width: 0; border-left: 2px dotted var(--line); }
+/* Only the weight for every state; the color only for upcoming meals, so the past, cancelled and
+   now colors above still apply to meal rows. */
+.ev[data-break] .what b { font-weight: 500; }
+.ev[data-break][data-state='later'] .what b { color: var(--headline); }
 .notice { margin-top: 12px; color: var(--alert); font-size: 13.5px; }
 ul.notice li + li { margin-top: 4px; }
 .asOf { margin-top: 12px; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
@@ -78,7 +92,7 @@ ul.notice li + li { margin-top: 4px; }
 }
 .timeLink { margin-top: 14px; font-size: 13px; }
 .timeLink a { color: var(--accent); }
-/* Duet is on: a quiet, read-only line at the foot of the briefing panel. */
-.duet { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--seam); font: 400 11px/1.5 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
-.duet a { color: var(--headline); text-decoration: none; }
-.duet a:hover { color: var(--accent); }
+/* Day plan (#70): routines, travel and free time quieter than calendar events. */
+.planRow[data-kind='routine'] b, .planRow[data-kind='travel'] b { font-weight: 500; color: var(--body); }
+.planRow[data-kind='free'] b { font-weight: 400; color: var(--muted); }
+.planRow[data-now] b { color: var(--accent); }
