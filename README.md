@@ -385,4 +385,8 @@ with Node's `http` module, so the plugin still needs no `npm install`.
 
 ## License
 
-MIT
+MIT, except `skills/secretary/scripts/lib/news-ratings.json`, which is AllSides' work under
+CC BY-NC 4.0: AllSides Media Bias Ratings™ by AllSides.com are licensed under a
+[Creative Commons Attribution-NonCommercial 4.0 International License](https://creativecommons.org/licenses/by-nc/4.0/)
+([ratings](https://www.allsides.com/media-bias/ratings)). Commercial use of that file needs
+AllSides' written consent.

@@ -14,7 +14,8 @@ type Option = { value: string; label: string; hint?: string; swatch?: readonly [
 type Field =
   | { key: string; label: string; hint?: string; kind: 'text' | 'time' | 'tz' | 'list' | 'days' | 'bool' | 'voice' | 'rate'; placeholder?: string; clearable?: boolean }
   | { key: string; label: string; hint?: string; kind: 'number'; unit: string }
-  | { key: string; label: string; hint?: string; kind: 'choice'; options: Option[] };
+  | { key: string; label: string; hint?: string; kind: 'choice'; options: Option[] }
+  | { key: string; label: string; hint?: string; kind: 'multi'; options: Option[] };
 
 const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DAY_LABEL: Record<string, string> = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
@@ -145,7 +146,27 @@ const VOICE_MORE: Field[] = [
   { key: 'voice_handsfree', label: 'Hands-free', hint: 'Keeps listening after each reply, so you can just keep talking.', kind: 'bool' },
 ];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const NEWS: Field = {
+  key: 'news', label: 'News in the morning brief', kind: 'choice', options: [
+    { value: 'off', label: 'Off' },
+    { value: 'on', label: 'On', hint: 'The last 24 hours per topic from the GDELT Project, with each outlet marked left, center or right by AllSides ratings, so stories covered across the spectrum come first.' },
+  ],
+};
+// Same keys as PRESETS in lib/news.mjs.
+const NEWS_MORE: Field[] = [
+  {
+    key: 'news_topics', label: 'Topics', hint: 'Up to 8 topics in all, with your own below.', kind: 'multi', options: [
+      { value: 'us', label: 'US news' }, { value: 'world', label: 'Breaking world news' }, { value: 'politics', label: 'US politics' },
+      { value: 'ai', label: 'AI' }, { value: 'tech', label: 'Technology' }, { value: 'security', label: 'Cybersecurity' },
+      { value: 'trade', label: 'Global trade' }, { value: 'business', label: 'Business and markets' }, { value: 'science', label: 'Science' },
+      { value: 'health', label: 'Health' }, { value: 'climate', label: 'Climate' },
+    ],
+  },
+  { key: 'news_custom_topics', label: 'Your own topics', hint: 'Each is searched as one phrase, such as global supply chain. Separate with commas.', kind: 'list' },
+  { key: 'news_stories_per_topic', label: 'Stories per topic', kind: 'number', unit: 'stories' },
+];
+
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, NEWS, ...NEWS_MORE, ...TIME, VOICE, ...VOICE_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 // Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
 const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
@@ -377,6 +398,10 @@ export function SettingsForm() {
             </ReadOnly>
           </Section>
 
+          <Section id="news" title="News" aside="A balanced look at the last 24 hours">
+            {rows([NEWS])}
+            {String(draft.news) === 'on' && rows(NEWS_MORE)}
+          </Section>
 
           <Section id="voice" title="Voice" aside="Talk with the secretary from the chat button">
             {rows([VOICE])}
@@ -578,6 +603,21 @@ function Row({ f, value, text, errors, changed, onValue, onText }: {
       );
       break;
     }
+    case 'multi': {
+      const picked = (value as string[]) ?? [];
+      control = (
+        <div className={s.days} role="group" aria-labelledby={`${id}-l`} aria-describedby={hintId}>
+          {f.options.map((o) => (
+            <label key={o.value} className={s.day}>
+              <input type="checkbox" checked={picked.includes(o.value)}
+                onChange={(e) => onValue(f.key, e.target.checked ? [...picked, o.value] : picked.filter((x) => x !== o.value))} />
+              <span>{o.label}</span>
+            </label>
+          ))}
+        </div>
+      );
+      break;
+    }
     case 'bool':
       control = (
         <label className={s.check}>
@@ -634,7 +674,7 @@ function Row({ f, value, text, errors, changed, onValue, onText }: {
         value={String(value ?? '')} onChange={(e) => onValue(f.key, e.target.value)} />;
   }
 
-  const groupLike = f.kind === 'choice' || f.kind === 'days';
+  const groupLike = f.kind === 'choice' || f.kind === 'days' || f.kind === 'multi';
   return (
     <div className={s.row} data-changed={changed || undefined}>
       <div className={s.label}>

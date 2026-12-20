@@ -67,6 +67,9 @@ skills/secretary/scripts/lib/
   schedule.mjs  the local scheduler: launchd plists / crontab lines for morning, evening, triage, bank, study jobs
   study.mjs     study support (study_support: on): exam detection, scan, courses, plan placement, sync, reschedule, studyData() for `sec study status`, briefing-data and GET /api/study
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
+  news.mjs      news recap (1.2.0): GDELT DOC 2.0 fetch per topic (5 s spacing, retries, deadline, 60-min cache, stale fallback),
+                story grouping, AllSides lean tags from news-ratings.json (CC BY-NC 4.0, not MIT), `sec news`. Tests mock GDELT
+                ($SECRETARY_GDELT_API_URL, loopback only; SECRETARY_NEWS_FAST=1 drops the waits) in test/news.test.mjs
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
   server.mjs    `sec ui`: http server (127.0.0.1 unless hosting auth is on), Host check, GET/HEAD except POST /api/settings and POST /api/timelog (allowed Origin + JSON + size cap), serves ui/ + /api/*

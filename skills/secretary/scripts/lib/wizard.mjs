@@ -12,6 +12,7 @@ import {
   expandHome, ACTIONS, LEVELS, DEFAULT_PUBLISH_COMMAND, studyOn, isPointerOnly,
 } from './config.mjs';
 import { readNoteText, parseInlineList } from './yaml.mjs';
+import { validateNewsSettings } from './news.mjs';
 import { isValidTz } from './tz.mjs';
 import { OFFICE_MODES } from './study.mjs';
 import { ensureLayout, isFolderKey, folderSettingError } from './vault.mjs';
@@ -141,6 +142,7 @@ export function validateSettings(s) {
   errs.push(...validatePlaidSettings(s));
   errs.push(...validateUnattendedSettings(s));
   errs.push(...validateVoiceSettings(s));
+  errs.push(...validateNewsSettings(s));
   return errs;
 }
 

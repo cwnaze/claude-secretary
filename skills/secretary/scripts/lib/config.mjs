@@ -87,6 +87,11 @@ export function defaultSettings() {
     voice_name: '',
     voice_rate: 1,
     voice_handsfree: false,
+    // 24-hour news recap in the briefs (1.2.0): GDELT stories, balanced with AllSides ratings. See news.mjs.
+    news: 'on',
+    news_topics: ['us', 'world'],
+    news_custom_topics: [],
+    news_stories_per_topic: 4,
     // Student support (off unless the user says they're a student). See references/settings.md.
     study_support: 'off',
     school: '',

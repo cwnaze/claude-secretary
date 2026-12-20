@@ -33,6 +33,7 @@ import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
 import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
+import { newsRecap, newsTopics, newsOn, validateNewsSettings, PRESETS as NEWS_PRESETS } from './lib/news.mjs';
 import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
@@ -74,6 +75,11 @@ Savings goals (a goals: list in the budget note)
   goals migrate --dry-run|--confirmed   Rewrite old goal_* keys into the goals: list (backup first)
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
                                  --recap adds what got done that day (log, completed follow-ups, new notes)
+  news [--topic T] [--stories N] [--refresh] [--timeout SEC]
+                                 Last 24 hours per news topic (news_topics, news_custom_topics) from GDELT, outlets
+                                 tagged left/center/right by AllSides ratings; cached 60 min, last good result if
+                                 GDELT is slow or down. --topic: one preset key or your own phrase
+  news topics                     The preset topics and the ones you picked
 Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
                                  Log a start; --event fills the task and planned length from today's calendar
@@ -628,8 +634,31 @@ async function main() {
         email_note: emailNote(s),
         recap: flags.recap ? dayRecap(cfg, date) : undefined,
         study: studyOn(s) ? briefingBlock(await studyData(cfg)) : undefined,
+        news: newsOn(s) ? { topics: newsTopics(s).map((t) => t.label), run: 'sec news' } : undefined,
         bank_sync: (() => { const p = plaidSummary(); return p ? { linked: p.linked, last_sync: p.last_sync, sync_on_briefing: s.plaid_sync_on_briefing !== false } : undefined; })(),
       });
+      return;
+    }
+
+    case 'news': {
+      if (sub === 'topics') {
+        out({ enabled: newsOn(s), presets: Object.entries(NEWS_PRESETS).map(([key, p]) => ({ key, label: p.label })), picked: newsTopics(s).map(({ key, label, custom }) => ({ key, label, custom })) });
+        return;
+      }
+      if (sub) throw new Error('Usage: news [--topic T] [--stories N] [--refresh] [--timeout SEC] | news topics');
+      let ns = s;
+      if (flags.topic && flags.topic !== true) {
+        const t = String(flags.topic).trim();
+        const preset = NEWS_PRESETS[t.toLowerCase()];
+        ns = { ...s, news: 'on', news_topics: preset ? [t.toLowerCase()] : [], news_custom_topics: preset ? [] : [t] };
+      }
+      if (flags.stories !== undefined) ns = { ...ns, news_stories_per_topic: Number(flags.stories) };
+      const errs = validateNewsSettings(ns);
+      if (errs.length) throw new Error(errs.join('; '));
+      const timeout = flags.timeout !== undefined ? Number(flags.timeout) : 90;
+      if (!Number.isFinite(timeout) || timeout < 5 || timeout > 600) throw new Error('--timeout must be 5 to 600 seconds');
+      const fast = process.env.SECRETARY_GDELT_API_URL && process.env.SECRETARY_NEWS_FAST === '1'; // tests: no 5 s spacing
+      out(await newsRecap(ns, { refresh: !!flags.refresh, deadlineMs: timeout * 1000, ...(fast ? { spacingMs: 0, sleep: async () => {}, timeoutMs: 3000 } : {}) }));
       return;
     }
 

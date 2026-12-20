@@ -121,6 +121,12 @@ otherwise. Keep it to as few rounds as possible:
    computer's scheduler (launchd on macOS, crontab on Linux) for the briefs,
    inbox triage, bank sync (once a bank is linked) and the study scan. If no,
    they ask in Claude Code ("brief me", "triage my inbox").
+   **News:** the morning brief ends with the last 24 hours of news, balanced
+   across left, center and right outlets (default topics: US news and breaking
+   world news). Ask which topics they want: presets `us`, `world`, `politics`,
+   `ai`, `tech`, `security`, `trade`, `business`, `science`, `health`,
+   `climate` (`news_topics`), plus their own phrases (`news_custom_topics`,
+   e.g. `global supply chain`); 8 at most. `news=off` if they don't want it.
 11. **Time tracking** — on by default: the dashboard shows Start and Finish on
    the block they're in, and Claude learns how long each kind of task really
    takes to size new blocks. Mention it in one line; ask only if they want it
