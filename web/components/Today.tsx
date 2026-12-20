@@ -278,6 +278,7 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
       at: p.start,
       node: (
         <li key={p.key} className={s.ev} data-state={state} data-hover={hover === p.key || undefined}
+          data-break={p.meal || undefined} style={p.meal ? undefined : ({ '--tone': `var(--tone-${p.tone + 1})` } as React.CSSProperties)}
           onMouseEnter={() => onHover(p.key)} onMouseLeave={() => onHover(null)}>
           <button type="button" className={s.evBtn} onClick={() => onOpen(e)} onFocus={() => onHover(p.key)} onBlur={() => onHover(null)} aria-haspopup="dialog">
             <span className={s.time}>{hhmm(p.start)}–{hhmm(p.end)}</span>

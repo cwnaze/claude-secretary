@@ -130,6 +130,7 @@ const VAULT: Field[] = [
 const LOOK: Field[] = [
   { key: 'ui_theme', label: 'Palette', hint: 'Also on the dots in the top bar.', kind: 'choice', options: THEMES.map((t) => ({ value: t.id, label: t.label.split(' and ')[0], swatch: t.swatch })) },
   { key: 'ui_mode', label: 'Light or dark', kind: 'choice', options: MODES.map((m) => ({ value: m.id, label: m.id === 'system' ? 'System' : m.label, hint: m.id === 'system' ? 'Follows your computer’s light or dark setting.' : undefined })) },
+  { key: 'dial_break_words', label: 'Meals and breaks', hint: 'Title words that mark a meal or break. Those blocks sit on the day dial’s outer ring. Separate with commas.', kind: 'list' },
 ];
 
 const VOICE: Field = {
