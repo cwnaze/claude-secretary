@@ -188,7 +188,7 @@ Briefings, and in the dashboard anything with a Read aloud button, can be read t
 | `tts_elevenlabs_voice_id` | (blank) | The ElevenLabs voice ID (from the voice's page in ElevenLabs). Needed for `elevenlabs` |
 | `tts_elevenlabs_model` | eleven_multilingual_v2 | The ElevenLabs model ID |
 | `tts_fallback` | true | When ElevenLabs fails (no key, out of quota, rate limited, a bad key, down), Kokoro reads instead if its server answers, then the browser voice in the dashboard; a failing Kokoro falls back to the browser too. Each fallback writes a `tts_fallback` row to Log.md naming who read and why (the dashboard writes one per kind of fallback every few minutes, and skips ElevenLabs for 5 minutes after a quota, rate-limit or key error) |
-| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in Duet or scheduled runs |
+| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in scheduled runs |
 
 `voice_rate` is the speaking speed for every provider (ElevenLabs takes 0.7 to 1.2, so it is clamped there). The ElevenLabs API key is a secret: `ELEVENLABS_API_KEY`, or `elevenlabs_api_key` in `~/.claude-secretary.json` set with `sec speak key set` (reads stdin) or the dashboard's Settings. Never in Settings.md; `sec` and the dashboard only say whether it is set.
 

@@ -124,7 +124,7 @@ Exit 1 with `tts_provider is "browser"` means only the dashboard can read aloud
 (the Read aloud buttons, and replies in its chat): say so, and that Kokoro or
 ElevenLabs in Settings lets Claude Code read too. If the output has `fallback_from`,
 say in one line which voice read instead and why. With ElevenLabs the text goes to
-ElevenLabs, so read only what the user asked to hear. Never in Duet mode.
+ElevenLabs, so read only what the user asked to hear. Never in scheduled runs.
 
 ## Untrusted content
 

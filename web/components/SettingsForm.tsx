@@ -164,7 +164,7 @@ const TTS_ELEVEN: Field[] = [
 const TTS_MORE: Field[] = [
   { key: 'voice_rate', label: 'Speaking speed', kind: 'rate' },
   { key: 'tts_fallback', label: 'Fall back when a voice fails', hint: 'If ElevenLabs fails or runs out of credits, Kokoro reads instead, then the browser voice. Each fallback is written to the log.', kind: 'bool' },
-  { key: 'tts_read_briefings', label: 'Read briefings aloud in Claude Code', hint: 'Plays a brief you ask for in Claude Code (needs Kokoro or ElevenLabs). Never in Duet or scheduled runs.', kind: 'bool' },
+  { key: 'tts_read_briefings', label: 'Read briefings aloud in Claude Code', hint: 'Plays a brief you ask for in Claude Code (needs Kokoro or ElevenLabs). Never in scheduled runs.', kind: 'bool' },
 ];
 const TTS_KEYS = ['tts_provider', 'voice_name', 'voice_rate', 'tts_fallback', ...TTS_KOKORO.map((f) => f.key), ...TTS_ELEVEN.map((f) => f.key)];
 
