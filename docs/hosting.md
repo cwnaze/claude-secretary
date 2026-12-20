@@ -1,11 +1,12 @@
 # Hosting the secretary in the cloud
 
-Run the secretary on a server so the dashboard works from your phone at an address like
-`https://secretary.example.com`, and Claude Duet routines keep running while your computer is off.
+Run the secretary on a server so you can use it from your phone or any device while your computer is
+off: the dashboard, with its voice and typed chat, at an address like `https://secretary.example.com`,
+and Claude Code's Remote Control session on the server from the Claude app.
 
 Four setups. The first is the default: it is free and keeps every feature.
 
-| Setup | Monthly cost | Dashboard + chat | Remote Control (Claude app, Duet) | claude.ai connectors | Disk |
+| Setup | Monthly cost | Dashboard + chat | Remote Control (Claude app) | claude.ai connectors | Disk |
 |---|---|---|---|---|---|
 | **A. Oracle VM + Cloudflare Tunnel + Access** (default) | $0 | Yes | Yes | Yes | Persistent |
 | B. All Oracle: VM + Caddy + passphrase | $0 | Yes | Yes | Yes | Persistent |
@@ -88,8 +89,9 @@ Assumes your domain's DNS is on Cloudflare.
    (`claude remote-control` in tmux, as the Claude Code docs advise on a remote machine; systemd
    restarts it if it exits after a long network outage) and a timer that commits, pulls and pushes the
    vault every 5 minutes.
-9. **Duet.** Point your Duet routines at the server's Remote Control session name and run
-   `sec duet test` once.
+9. **Phone.** Open `https://secretary.example.com` and sign in through Access: the dashboard's chat
+   takes voice and typing. Or open the server's Remote Control session (named `Secretary`; change it
+   with `sec hosting systemd --name`) in the Claude app.
 
 Upkeep: `claude auth status --text` shows when the Claude login ends; sign in again before then or
 Remote Control disconnects. Editing the same note on your Mac and the server between syncs can conflict
@@ -145,7 +147,7 @@ is lost. Containers are a beta API: check the code against the docs before deplo
    (Zero Trust > Access controls > Applications, self-hosted, your email only). The Worker refuses any
    request without an Access token, and the secretary verifies the token again.
 
-Duet routines can't reach this setup (no Remote Control), so use it for the dashboard and its chat.
+There is no Remote Control session in this setup, so use the dashboard and its chat from your phone.
 
 ## D. All Vercel: not possible
 

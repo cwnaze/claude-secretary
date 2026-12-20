@@ -276,16 +276,16 @@ if(r.ok){location.reload();return}const j=await r.json().catch(()=>({}));m.textC
 // --- systemd units for a Linux server (Oracle VM) -----------------------------------------------
 
 const unitSafe = (s) => /^[^\s'"`$\\%;&|<>]+$/.test(String(s));
-const sessionName = (s) => String(s || 'Secretary').replace(/[^A-Za-z0-9 _.-]/g, '').trim() || 'Secretary';
+const cleanName = (s) => String(s || 'Secretary').replace(/[^A-Za-z0-9 _.-]/g, '').trim() || 'Secretary';
 
 // paths: { node, sec, claude, tmux, git, sh }, all absolute. Returns { name: text }.
-export function systemdUnits({ user, home, vault, port = 7410, duetName = 'Secretary', paths }) {
+export function systemdUnits({ user, home, vault, port = 7410, sessionName = 'Secretary', paths }) {
   for (const [k, v] of Object.entries({ user, home, vault, ...paths })) {
     if (!v || !unitSafe(v)) throw new Error(`Can't write a unit for ${k} "${v}": use a path or name without spaces or shell characters`);
   }
   if (!path.isAbsolute(home) || !path.isAbsolute(vault)) throw new Error('home and vault must be absolute paths');
   const env = [`Environment=HOME=${home}`, `Environment=PATH=${home}/.local/bin:/usr/local/bin:/usr/bin:/bin`];
-  const name = sessionName(duetName);
+  const name = cleanName(sessionName);
   return {
     'secretary-ui.service': [
       '[Unit]', 'Description=Secretary dashboard (sec ui, 127.0.0.1 only)', 'After=network-online.target', 'Wants=network-online.target', '',

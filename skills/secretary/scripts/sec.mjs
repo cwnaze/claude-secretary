@@ -111,7 +111,7 @@ Cloud hosting (settings on this computer only; never in the vault or the Setting
               [--access-aud AUD] [--hosts h1,h2]   Save hosting settings ('' clears one)
   hosting password                Set the dashboard passphrase (asked twice; or one line on stdin)
   hosting check                   Fetch your Cloudflare Access team's signing keys to test the team name
-  hosting systemd [--unit NAME] [--out DIR] [--port N]   Print (or write to DIR) systemd units for a Linux server: secretary-ui,
+  hosting systemd [--unit NAME] [--out DIR] [--port N] [--name Secretary]   Print (or write to DIR) systemd units for a Linux server: secretary-ui,
                                  secretary-remote-control (in tmux), secretary-vault-sync (+ .timer)
   hosting caddy [--port N]        Print a Caddyfile for dashboard_public_url (Oracle-only setup)
 Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
@@ -289,7 +289,7 @@ async function hostingCommand(sub, flags) {
     const which = (c) => { const r = spawnSync('sh', ['-c', `command -v ${c}`], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : ''; };
     const os = await import('node:os');
     const units = systemdUnits({
-      user: os.userInfo().username, home: os.homedir(), vault: cfg.vault, port: Number(flags.port || DEFAULT_PORT), duetName: cfg.settings.duet_session_name,
+      user: os.userInfo().username, home: os.homedir(), vault: cfg.vault, port: Number(flags.port || DEFAULT_PORT), sessionName: typeof flags.name === 'string' ? flags.name : 'Secretary',
       paths: { node: process.execPath, sec: fs.realpathSync(process.argv[1]), claude: findClaude() || `${os.homedir()}/.local/bin/claude`, tmux: which('tmux') || '/usr/bin/tmux', git: which('git') || '/usr/bin/git', sh: '/bin/sh' },
     });
     if (flags.unit) {

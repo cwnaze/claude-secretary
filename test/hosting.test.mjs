@@ -226,7 +226,7 @@ test('dashboard with a passphrase: login page, limited tries, session cookie, lo
 
 test('hosting: systemd units and Caddyfile', () => {
   const paths = { node: '/usr/bin/node', sec: '/usr/lib/node_modules/claude-secretary/skills/secretary/scripts/sec.mjs', claude: '/home/ubuntu/.local/bin/claude', tmux: '/usr/bin/tmux', git: '/usr/bin/git', sh: '/bin/sh' };
-  const u = systemdUnits({ user: 'ubuntu', home: '/home/ubuntu', vault: '/home/ubuntu/vault', duetName: 'Secretary "x"; rm', paths });
+  const u = systemdUnits({ user: 'ubuntu', home: '/home/ubuntu', vault: '/home/ubuntu/vault', sessionName: 'Secretary "x"; rm', paths });
   assert.deepEqual(Object.keys(u), ['secretary-ui.service', 'secretary-remote-control.service', 'secretary-vault-sync.service', 'secretary-vault-sync.timer']);
   assert.match(u['secretary-ui.service'], /ExecStart=\/usr\/bin\/node \S+sec\.mjs ui --port 7410\n/);
   assert.doesNotMatch(u['secretary-ui.service'], /--host/, 'the service listens on 127.0.0.1');
