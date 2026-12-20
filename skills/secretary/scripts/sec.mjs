@@ -10,7 +10,7 @@ import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-b
 import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
-import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
+import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots, mergeableRuns, applyMerges, parseDateProp } from './lib/ics.mjs';
 import { readMain, writeMain, backup, collectEvents, refreshFeeds, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
 import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
 import { parseInlineList } from './lib/yaml.mjs';
@@ -123,7 +123,12 @@ Calendar (remote-ics backend; feeds and Apple Calendar are read with both backen
   ics add --summary S (--start T --end T | --start T --duration MIN | --all-day --date D [--end-date D])
           [--location L] [--description D] [--confirmed] [--publish]
   ics update <uid> [--start T --end T] [--summary S] [--location L] [--description D] [--confirmed] [--force] [--publish]
+                                 add and update also merge blocks of the same task that now touch (secretary-made only;
+                                 --no-merge skips it); the result lists them under "merged"
   ics delete <uid> [--confirmed] [--force] [--publish]
+  ics merge [--date today] [--dry-run] [--confirmed] [--force] [--publish]
+                                 Merge back-to-back blocks with the same title on that day into one (extend the first,
+                                 delete the rest). Gaps are kept. Events made elsewhere need --force
   ics publish [--dry-run]
   ics pull                        Download calendar_public_url into calendar_file (backs up first)
 
@@ -188,6 +193,42 @@ function eventTimes(flags, tz) {
   else throw new Error('Give --end or --duration');
   if (!(endMs > startMs)) throw new Error('End must be after start');
   return { startMs, endMs };
+}
+
+// Back-to-back blocks of the same task (#72). Day bounds in the user's zone.
+function dayRange(date, tz) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(date)) ? String(date) : formatLocal(parseWhen(String(date), tz), tz).slice(0, 10);
+  return { date: d, fromMs: parseWhen(d, tz), toMs: parseWhen(addDays(d, 1), tz) };
+}
+const fmtSpan = (a, b, tz) => `${formatLocal(a, tz)} → ${formatLocal(b, tz).slice(11)}`;
+const fmtMerge = (run, tz) => ({
+  summary: run.summary, kept: run.keep, removed: run.drop,
+  before: run.before.map((b) => fmtSpan(b.start, b.end, tz)),
+  after: fmtSpan(run.start, run.end, tz),
+  ...(run.fold && Object.keys(run.fold).length ? { kept_from_removed: Object.keys(run.fold) } : {}),
+});
+// After add/update: merge only runs that contain the event just written, and only
+// secretary-made blocks (a --force given for that edit doesn't widen the merge).
+// Blocks with a running timer (an open, not stale, time-log start) aren't merged away.
+function runningUids(cfg) {
+  try { return timeStatus(cfg).open.filter((o) => !o.stale && o.uid).map((o) => o.uid); } catch { return []; }
+}
+
+// After ics add/update: merge the edited block with touching blocks of the same task. The edited
+// block survives (its UID is what the command reports), and what couldn't merge is returned too.
+function mergeAfterEdit(cfg, text, uid, startMs, tz, flags) {
+  if (flags['no-merge'] || startMs === undefined || startMs === null) return { text, runs: [], skipped: [] };
+  const { fromMs, toMs } = dayRange(formatLocal(startMs, tz).slice(0, 10), tz);
+  const { runs, skipped } = mergeableRuns(parseCalendar(text), { fromMs, toMs, tz, only: uid, keepUid: uid, running: runningUids(cfg) });
+  return { text: runs.length ? applyMerges(text, runs) : text, runs, skipped };
+}
+const mergeOut = (merged, tz) => ({
+  ...(merged.runs.length ? { merged: merged.runs.map((r) => fmtMerge(r, tz)) } : {}),
+  ...(merged.skipped.length ? { skipped: merged.skipped } : {}),
+});
+
+function logMerges(cfg, runs, tz) {
+  for (const r of runs) logAction(cfg, { action: 'calendar_merge', target: r.summary, summary: `${r.before.map((b) => fmtSpan(b.start, b.end, tz)).join(' + ')} → ${fmtSpan(r.start, r.end, tz)}` });
 }
 
 function afterWrite(cfg, flags, summary) {
@@ -705,13 +746,15 @@ async function icsCommand(cfg, sub, rest, flags) {
       gate(cfg, 'manage_calendar', flags);
       const { file, text } = readMain(s, { create: true });
       const uid = newUid();
-      const next = addEvent(text, { uid, ...times, summary: String(flags.summary), location: flags.location || '', description: flags.description || '' });
+      const added = addEvent(text, { uid, ...times, summary: String(flags.summary), location: flags.location || '', description: flags.description || '' });
+      const merged = mergeAfterEdit(cfg, added, uid, times.startMs, tz, flags);
       const bak = backup(file);
-      writeMain(file, next);
+      writeMain(file, merged.text);
       const when = times.allDayStart ? `${times.allDayStart} (all day)` : `${formatLocal(times.startMs, tz)} → ${formatLocal(times.endMs, tz)}`;
       logAction(cfg, { action: 'calendar_add', target: String(flags.summary), summary: when });
+      logMerges(cfg, merged.runs, tz);
       const pub = afterWrite(cfg, flags, `add ${flags.summary}`);
-      out({ added: uid, when, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      out({ added: uid, when, ...mergeOut(merged, tz), file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
       return;
     }
     case 'update':
@@ -736,14 +779,36 @@ async function icsCommand(cfg, sub, rest, flags) {
         if (!Object.keys(patch).length) throw new Error('Nothing to update');
       }
       gate(cfg, 'manage_calendar', flags);
-      const next = sub === 'delete'
+      const edited = sub === 'delete'
         ? rewriteEvent(text, uid, () => [])
         : rewriteEvent(text, uid, (ev) => (ev.start === master.start ? patchEventLines(ev, patch) : ev.raw));
+      // A delete never makes two blocks touch, so only an update can leave something to merge.
+      let merged = { text: edited, runs: [], skipped: [] };
+      if (sub === 'update' && !master.rrule && matches.length === 1) {
+        const startMs = patch.startMs ?? parseCalendar(edited).events.filter((e) => e.uid === uid).map((e) => parseDateProp(e.dtstart, tz)?.ms)[0];
+        merged = mergeAfterEdit(cfg, edited, uid, startMs, tz, flags);
+      }
       const bak = backup(file);
-      writeMain(file, next);
+      writeMain(file, merged.text);
       logAction(cfg, { action: `calendar_${sub}`, target: master.summary, summary: sub === 'update' ? Object.keys(patch).join(', ') : 'removed' });
+      logMerges(cfg, merged.runs, tz);
       const pub = afterWrite(cfg, flags, `${sub} ${master.summary}`);
-      out({ [sub === 'delete' ? 'deleted' : 'updated']: uid, summary: master.summary, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      out({ [sub === 'delete' ? 'deleted' : 'updated']: uid, summary: master.summary, ...mergeOut(merged, tz), file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      return;
+    }
+    case 'merge': {
+      requireRemoteIcs(cfg);
+      const { date, fromMs, toMs } = dayRange(flags.date && flags.date !== true ? flags.date : 'today', tz);
+      const { file, text } = readMain(s);
+      const found = mergeableRuns(parseCalendar(text), { fromMs, toMs, tz, force: !!flags.force, running: runningUids(cfg) });
+      const report = { date, merges: found.runs.map((r) => fmtMerge(r, tz)), ...(found.skipped.length ? { skipped: found.skipped } : {}), warnings: found.warnings };
+      if (flags['dry-run'] || !found.runs.length) { out({ ...report, dry_run: !!flags['dry-run'] }); return; }
+      gate(cfg, 'manage_calendar', flags);
+      const bak = backup(file);
+      writeMain(file, applyMerges(text, found.runs));
+      logMerges(cfg, found.runs, tz);
+      const pub = afterWrite(cfg, flags, `merge ${date}`);
+      out({ ...report, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
       return;
     }
     case 'publish': {
@@ -763,7 +828,7 @@ async function icsCommand(cfg, sub, rest, flags) {
       if (feeds.some((f) => !f.ok)) process.exitCode = 1;
       return;
     }
-    default: throw new Error('Usage: ics list|free|refresh|show|add|update|delete|publish|pull');
+    default: throw new Error('Usage: ics list|free|refresh|show|add|update|delete|merge|publish|pull');
   }
 }
 

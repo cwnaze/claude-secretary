@@ -6,8 +6,8 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseCalendar, occurrences, addEvent, rewriteEvent, freeSlots } from '../skills/secretary/scripts/lib/ics.mjs';
-import { zonedToUtc, formatLocal } from '../skills/secretary/scripts/lib/tz.mjs';
+import { parseCalendar, occurrences, addEvent, rewriteEvent, freeSlots, mergeableRuns, applyMerges } from '../skills/secretary/scripts/lib/ics.mjs';
+import { zonedToUtc, formatLocal, todayIn } from '../skills/secretary/scripts/lib/tz.mjs';
 import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secretary/scripts/lib/yaml.mjs';
 import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
@@ -310,6 +310,8 @@ test('guard: classifies gated sec commands inside Bash command lines', () => {
     ['sec ics list; sec ics delete abc', [[C, false]]],
     ['sec ics update abc --summary Y --confirmed --force || true', [[C, true]]],
     ['sec ics publish', [[C, true]]],
+    ['sec ics merge --date today --confirmed', [[C, true]]],
+    ['sec ics merge', [[C, false]]],
     ['/opt/plugin/bin/sec email send --to a@b.co --stdin <<\'EOF\'\nHello\nEOF', [[S, false]]],
     ['bash -c "sec email send --to a@b.co --confirmed"', [[S, true]]],
     ['echo "$(sec ics delete abc --confirmed)"', [[C, true]]],
@@ -487,6 +489,8 @@ test('guard hook: gates sec email send and sec ics writes run through Bash', () 
   assert.equal(hook('sec ics add --summary X --start now --duration 30 --confirmed'), 'ask');
   assert.equal(hook('sec ics publish'), 'ask');
   assert.equal(hook('sec ics list'), null);
+  assert.equal(hook('sec ics merge --date today --confirmed'), 'ask', 'a merge deletes events');
+  assert.equal(hook('sec ics merge --dry-run'), null);
   // the strictest answer wins in a chain
   sec('init', '--non-interactive', '--set', 'permission_manage_calendar=off');
   assert.equal(hook(`sec ics publish && ${send} --confirmed`), 'deny');
@@ -2041,4 +2045,151 @@ test('CLI email: read and list respect each inbox\'s addresses when inboxes shar
     assert.deepEqual(ls.json.emails.map((e) => [e.id, e.inbox]), [['m3', 'sales'], ['m2', 'work'], ['m1', 'sales']], 'merged list is capped at --limit');
     assert.equal(ls.json.has_more, true);
   } finally { srv.close(); }
+});
+
+// ---------- #72: merge back-to-back blocks of the same task ----------
+const T = (h, m = 0) => zonedToUtc(2026, 11, 10, h, m, 0, NY);
+function blocksCal(extra = []) {
+  let text = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nEND:VCALENDAR\r\n';
+  const add = (uid, summary, a, b, opts = {}) => { text = addEvent(text, { uid, summary, startMs: a, endMs: b, description: opts.description || '' }); };
+  add('a1', 'Task', T(12, 25), T(15, 30), { description: 'first block notes' });
+  add('a2', 'Task', T(15, 30), T(17, 30));
+  add('a3', 'Task', T(17, 30), T(18, 0));
+  add('b1', 'Essay', T(9), T(10));
+  add('lunch', 'Lunch', T(10), T(11));
+  add('b2', 'Essay', T(11), T(12)); // same task after a gap (lunch): stays separate
+  add('c1', 'Other', T(18), T(19)); // touches Task but a different title
+  for (const e of extra) text = e(text);
+  return text;
+}
+
+test('ics: mergeableRuns joins touching blocks with the same title, keeps gaps (#72)', () => {
+  const text = blocksCal();
+  const day = { fromMs: T(0), toMs: zonedToUtc(2026, 11, 11, 0, 0, 0, NY), tz: NY };
+  const { runs, skipped } = mergeableRuns(parseCalendar(text), day);
+  assert.equal(runs.length, 1);
+  assert.deepEqual([runs[0].summary, runs[0].keep, runs[0].drop, runs[0].start, runs[0].end], ['Task', 'a1', ['a2', 'a3'], T(12, 25), T(18)]);
+  assert.deepEqual(skipped, []);
+  const merged = parseCalendar(applyMerges(text, runs));
+  const ev = merged.events.find((e) => e.uid === 'a1');
+  assert.equal(ev.description, 'first block notes', 'the first block keeps its description');
+  assert.ok(!merged.events.some((e) => e.uid === 'a2' || e.uid === 'a3'));
+  const { events } = occurrences(merged, day.fromMs, day.toMs, NY);
+  assert.deepEqual(events.filter((e) => e.summary === 'Task').map((e) => [e.start, e.end]), [[T(12, 25), T(18)]]);
+  assert.equal(events.filter((e) => e.summary === 'Essay').length, 2, 'gap kept');
+  // `only` limits it to the run with that event
+  assert.equal(mergeableRuns(parseCalendar(text), { ...day, only: 'b1' }).runs.length, 0);
+  assert.equal(mergeableRuns(parseCalendar(text), { ...day, only: 'a3' }).runs.length, 1);
+});
+
+test('ics: foreign touching blocks are skipped unless forced; recurring and all-day never merge (#72)', () => {
+  const foreign = (text) => text.replace('END:VCALENDAR', ['BEGIN:VEVENT', 'UID:f1', 'DTSTART:' + new Date(T(19)).toISOString().replace(/[-:]|\.\d+/g, ''), 'DTEND:' + new Date(T(20)).toISOString().replace(/[-:]|\.\d+/g, ''), 'SUMMARY:Other', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:r1', 'DTSTART;TZID=America/New_York:20261110T200000', 'DTEND;TZID=America/New_York:20261110T210000', 'RRULE:FREQ=DAILY;COUNT=2', 'SUMMARY:Other', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'));
+  const text = blocksCal([foreign]);
+  const day = { fromMs: T(0), toMs: zonedToUtc(2026, 11, 11, 0, 0, 0, NY), tz: NY };
+  const plain = mergeableRuns(parseCalendar(text), day);
+  assert.ok(!plain.runs.some((r) => r.summary === 'Other'));
+  assert.deepEqual(plain.skipped.map((x) => x.uids), [['c1', 'f1']]);
+  const forced = mergeableRuns(parseCalendar(text), { ...day, force: true });
+  assert.deepEqual(forced.runs.find((r) => r.summary === 'Other').drop, ['f1'], 'the recurring event is never part of a run');
+});
+
+test('CLI: ics merge, and add/update merge blocks that now touch (#72)', () => {
+  const { home, run } = sandbox();
+  const ics = path.join(home, 'cal.ics');
+  fs.writeFileSync(ics, blocksCal());
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `calendar_file=${ics}`, '--set', `timezone=${NY}`).code, 0);
+  // dry run: shows the change, writes nothing, needs no yes
+  let r = run('ics', 'merge', '--date', '2026-11-10', '--dry-run');
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.merges.map((m) => [m.summary, m.before, m.after]), [['Task', ['2026-11-10T12:25 → 15:30', '2026-11-10T15:30 → 17:30', '2026-11-10T17:30 → 18:00'], '2026-11-10T12:25 → 18:00']]);
+  assert.ok(fs.readFileSync(ics, 'utf8').includes('UID:a2'));
+  // ask (default): the merge deletes events, so it needs --confirmed
+  assert.equal(run('ics', 'merge', '--date', '2026-11-10').code, 4);
+  r = run('ics', 'merge', '--date', '2026-11-10', '--confirmed');
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!fs.readFileSync(ics, 'utf8').includes('UID:a2'));
+  assert.match(fs.readFileSync(path.join(home, 'V', 'Secretary', 'Log.md'), 'utf8'), /calendar_merge \| Task/);
+  // nothing left: no write, no gate
+  r = run('ics', 'merge', '--date', '2026-11-10');
+  assert.equal(r.code, 0); assert.deepEqual(r.json.merges, []);
+
+  // update: moving the second Essay block up against the first merges them
+  r = run('ics', 'update', 'b2', '--start', '2026-11-10T10:00', '--end', '2026-11-10T11:00', '--confirmed');
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.merged.map((m) => [m.summary, m.after]), [['Essay', '2026-11-10T09:00 → 11:00']]);
+  let cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
+  assert.equal(r.json.updated, 'b2');
+  assert.ok(cal.events.some((e) => e.uid === 'b2') && !cal.events.some((e) => e.uid === 'b1'), 'the edited block survives, so `updated` names a real event');
+  // add: a block that touches an existing block of the same task becomes part of it
+  r = run('ics', 'add', '--summary', 'Task', '--start', '2026-11-10T18:00', '--duration', '30', '--confirmed', '--no-merge');
+  assert.equal(r.code, 0, r.err); assert.equal(r.json.merged, undefined, '--no-merge');
+  r = run('ics', 'add', '--summary', 'Other', '--start', '2026-11-10T17:00', '--end', '2026-11-10T18:00', '--confirmed');
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.merged.map((m) => [m.summary, m.after]), [['Other', '2026-11-10T17:00 → 19:00']]);
+  cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
+  assert.equal(cal.events.filter((e) => e.summary === 'Other').length, 1);
+  assert.equal(cal.events.filter((e) => e.summary === 'Task').length, 2, 'the --no-merge block is still separate');
+});
+
+test('merge keeps what the user wrote on every block; different locations stay apart (#72 review)', () => {
+  const { home, run } = sandbox();
+  const ics = path.join(home, 'cal.ics');
+  let text = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nEND:VCALENDAR\r\n';
+  text = addEvent(text, { uid: 'k1', summary: 'Task', startMs: T(9), endMs: T(10), description: 'first' });
+  text = addEvent(text, { uid: 'g1', summary: 'Gym', startMs: T(12), endMs: T(13), location: 'North gym' });
+  fs.writeFileSync(ics, text);
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `calendar_file=${ics}`, '--set', `timezone=${NY}`, '--set', 'permission_manage_calendar=auto').code, 0);
+  // The reviewer's case: the new block's description and location are not lost.
+  let r = run('ics', 'add', '--summary', 'Task', '--start', '2026-11-10T10:00', '--end', '2026-11-10T11:00', '--description', 'chapter 3 notes', '--location', 'Library');
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.merged[0].kept_from_removed, ['description']);
+  let cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
+  const task = cal.events.filter((e) => e.summary === 'Task');
+  assert.equal(task.length, 1);
+  assert.equal(task[0].uid, r.json.added, 'added names the merged block (#72 review)');
+  assert.ok(run('ics', 'show', r.json.added).code === 0);
+  assert.equal(task[0].description, 'first\n\nchapter 3 notes');
+  assert.equal(task[0].location, 'Library');
+  // Same title, different places: not merged, reported as skipped.
+  r = run('ics', 'add', '--summary', 'Gym', '--start', '2026-11-10T13:00', '--end', '2026-11-10T14:00', '--location', 'South gym');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.merged, undefined);
+  assert.match(r.json.skipped?.[0]?.reason || '', /different locations/, 'add reports what it left apart (#72 review)');
+  cal = parseCalendar(fs.readFileSync(ics, 'utf8'));
+  assert.equal(cal.events.filter((e) => e.summary === 'Gym').length, 2);
+  const m = run('ics', 'merge', '--date', '2026-11-10', '--dry-run');
+  assert.match(m.json.skipped[0].reason, /different locations/);
+});
+
+test('merge leaves a block with a running timer alone; added/updated always name a real event (#72 review)', () => {
+  const { home, run } = sandbox();
+  const ics = path.join(home, 'cal.ics');
+  // Today, so the time log counts the start as running (an older start is stale).
+  const today = todayIn(NY);
+  const [y, mo, d] = today.split('-').map(Number);
+  const at = (h, m = 0) => zonedToUtc(y, mo, d, h, m, 0, NY);
+  let text = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nEND:VCALENDAR\r\n';
+  text = addEvent(text, { uid: 'early', summary: 'Task', startMs: at(10), endMs: at(11) });
+  text = addEvent(text, { uid: 'late', summary: 'Task', startMs: at(13, 30), endMs: at(15) });
+  fs.writeFileSync(ics, text);
+  assert.equal(run('init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', `calendar_file=${ics}`, '--set', `timezone=${NY}`, '--set', 'permission_manage_calendar=auto').code, 0);
+  // Adding after an existing block: the new block survives and `added` is that block.
+  let r = run('ics', 'add', '--summary', 'Task', '--start', `${today}T11:00`, '--end', `${today}T12:00`);
+  assert.equal(r.code, 0, r.err);
+  const cal = () => parseCalendar(fs.readFileSync(ics, 'utf8'));
+  assert.deepEqual(r.json.merged[0].removed, ['early']);
+  assert.ok(cal().events.some((e) => e.uid === r.json.added));
+  assert.equal(run('ics', 'show', r.json.added).code, 0);
+  // Start pressed on the 13:30 block; moving the other block to touch it doesn't merge them.
+  const st = run('time', 'start', '--event', 'late');
+  assert.equal(st.code, 0, st.err);
+  r = run('ics', 'update', r.json.added, '--start', `${today}T12:30`, '--end', `${today}T13:30`);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.merged, undefined);
+  assert.match(r.json.skipped[0].reason, /timer is running on the 13:30 block/);
+  assert.deepEqual(cal().events.map((e) => e.uid).sort(), [r.json.updated, 'late'].sort());
+  assert.match(run('ics', 'merge', '--date', today, '--dry-run').json.skipped[0].reason, /timer is running/);
+  // Finished: now it merges.
+  assert.equal(run('time', 'finish', '--event', 'late').code, 0);
+  assert.equal(run('ics', 'merge', '--date', today).json.merges.length, 1);
 });
