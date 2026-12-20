@@ -25,6 +25,7 @@ import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey,
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
+import { reflow, ReflowError } from './lib/reflow.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
@@ -70,6 +71,11 @@ Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time status                     Open starts and today's finished blocks
   time stats [--days N]           Per kind of task: typical actual vs planned length
   time estimate "<task>" [--duration MIN]   Suggested length for a new block (never edits the calendar)
+  time reflow <uid> pull|free [--next UID] [--at YYYY-MM-DDTHH:MM] [--dry-run] [--confirmed] [--publish]
+                                 After finishing block <uid> early (remote-ics): trim it to end now, and either start
+                                 the next work block now (pull; time_pull_next decides its end) or leave the gap free.
+                                 Breaks and meals are skipped as "next". Gated by permission_manage_calendar.
+                                 --at: the time the dry run showed; refuses (nothing written) once the minute moved
 Scheduled jobs, run unattended (briefing_*, triage_every_hours, work hours, study_scan_time in Settings)
   schedule [show]                 What Settings asks for and what is installed
   schedule install [--claude PATH] [--sec PATH | --no-sec] [--dry-run]
@@ -845,11 +851,25 @@ async function timeCommand(cfg, sub, rest, flags) {
     }
     case 'status': case undefined: out(timeStatus(cfg)); return;
     case 'stats': out(timeStats(cfg, { days: Number(flags.days || 0) })); return;
+    case 'reflow': {
+      const [uid, choice] = rest;
+      if (!uid || !['pull', 'free'].includes(choice)) throw new Error('Usage: time reflow <uid> pull|free [--next UID] [--dry-run] [--confirmed] [--publish]');
+      let r;
+      try {
+        r = await reflow(cfg, { uid, choice, nextUid: str(flags.next) || null, at: str(flags.at) || null, confirmed: !!flags.confirmed, dryRun: !!flags['dry-run'] });
+      } catch (e) {
+        if (e instanceof ReflowError) throw new Exit(1, e.message);
+        throw gateExit(e);
+      }
+      const pub = r.dry_run ? null : afterWrite(cfg, flags, `reflow ${r.finished.summary}`);
+      out({ ...r, ...(r.dry_run ? {} : { published: pub ? pub.status === 0 : false, publish: pub || undefined }) });
+      return;
+    }
     case 'estimate': {
       if (!task) throw new Error('Usage: time estimate "<task>" [--duration MIN]');
       out(timeEstimate(cfg, task, { duration: flags.duration ? Number(flags.duration) : null })); return;
     }
-    default: throw new Error('Usage: time start|finish|status|stats|estimate');
+    default: throw new Error('Usage: time start|finish|status|stats|estimate|reflow');
   }
 }
 

@@ -45,7 +45,7 @@ export const LIMITS = {
 // them; calendar changes come back as proposals. (The guard hook and sec's own gate stop them
 // too; this keeps the session from even trying.)
 export const DENIED_SEC = [
-  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
+  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec time reflow *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
   // Keys, settings, the log and the schedulers are never touched from chat.
   'Bash(sec plaid *)', 'Bash(sec email key *)', 'Bash(sec log *)',

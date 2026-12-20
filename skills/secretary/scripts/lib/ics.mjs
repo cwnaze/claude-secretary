@@ -462,7 +462,8 @@ export function mergeableRuns(cal, { fromMs = -Infinity, toMs = Infinity, tz = '
     }
     if (only && !run.some((r) => r.ev.uid === only)) continue;
     // The survivor is the first block, or `keepUid` when it is in the run (the block just added or
-    // edited keeps its UID, so what the command reports still exists).
+    // edited keeps its UID, so what the command reports still exists; a reflow keeps the pulled-in
+    // block, so the finished block's time-log rows don't mark the merged block done).
     const keeper = (keepUid && run.find((r) => r.ev.uid === keepUid)) || first;
     // Nothing the user wrote on a dropped block is lost: its description is added to the kept
     // block's (each distinct text once), and its location fills in a kept block that has none.

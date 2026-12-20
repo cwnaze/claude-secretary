@@ -72,6 +72,9 @@ export function defaultSettings() {
     time_tracking: true,
     time_group_by: 'summary',
     time_min_samples: 3,
+    // Finish early, then "Start the next task now" (#73): keep the next block's end time, or keep
+    // its length and move the blocks right after it up too.
+    time_pull_next: 'keep_end',
     // Dashboard look (#11): one of four palettes, and light/dark or follow the system.
     ui_theme: 'bronze',
     ui_mode: 'system',
@@ -316,6 +319,9 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
   numbers, so "Homework 4" and "Homework 5" match), **prefix** (the part before ":" or " - "),
   **code** (a course-style code like PHY2048), or **tag** (a #tag in the title).
 - **time_min_samples** — finished blocks of a kind needed before estimates change anything.
+- **time_pull_next** — when you finish a block early and choose "Start the next task now":
+  **keep_end** (the next block starts now and ends when it was going to) or **keep_length**
+  (it keeps its length, and the blocks right after it move up too).
 
 ## Dashboard
 - **ui_theme** — the dashboard's palette: **bronze**, **midnight**, **aubergine** or **deepsea**.
