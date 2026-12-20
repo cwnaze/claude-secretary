@@ -33,7 +33,7 @@ the real pointer file. Tests use `homeEnv()`/`withHome()` for this.)
 bin/sec                          sh wrapper → skills/secretary/scripts/sec.mjs; on Claude's PATH while the plugin is enabled
 hooks/hooks.json                 PreToolUse hooks on matchers "mcp__.*" and "Bash" → hooks/guard.mjs (exec form, ${CLAUDE_PLUGIN_ROOT})
 hooks/guard.mjs                  hook entrypoint: stdin JSON → classify → decide → hookSpecificOutput JSON
-cli/claude-secretary.mjs         npm bin: init | install | config | check | uninstall (shells out to `claude plugin ...`)
+cli/claude-secretary.mjs         npm bin: init | install | update | config | check | uninstall (shells out to `claude plugin ...`)
 skills/<name>/SKILL.md           10 skills: setup, secretary (core), briefing, inbox, calendar, meetings, followups, contacts, expenses, study
 skills/secretary/references/     settings.md (every setting), vault.md (note schemas), safety.md (permission model)
 skills/secretary/scripts/sec.mjs the helper CLI (arg parsing, commands, views, ics subcommands)
@@ -58,9 +58,9 @@ skills/secretary/scripts/lib/
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
   timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
-  duet.mjs      Claude Duet (#48): duetRoutines() from settings, duetSetup() (`sec duet setup`: checks, Remote Control command,
-                standing rule, routine texts), duetStatus() + duet_run rows from Log.md (`sec duet status`), validateDuetSettings()
-  schedule.mjs  LEGACY local scheduler: launchd plists / crontab lines running `claude -p "/secretary:briefing <kind> scheduled"`
+  unattended.mjs  scheduled runs (#66): sessionTools()/unattendedTools() (sec + connector read/draft tools, never gated ones),
+                triageTimes(), bankTimes(), pluginState(), RETIRED_SETTINGS (old Duet keys: read and ignored)
+  schedule.mjs  the local scheduler: launchd plists / crontab lines for morning, evening, triage, bank, study jobs
   study.mjs     study support (study_support: on): exam detection, scan, courses, plan placement, sync, reschedule, studyData() for `sec study status`, briefing-data and GET /api/study
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
@@ -69,6 +69,10 @@ skills/secretary/scripts/lib/
   dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
   study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
   pointer.mjs   atomic read-modify-write of ~/.claude-secretary.json (mode 600)
+  update.mjs    `claude-secretary update` / `sec update`: npm `latest` vs the installed plugin (installed_plugins.json),
+                release notes from CHANGELOG.md at the tag, plan (claude plugin update, npm install -g when a global copy
+                exists), MIGRATIONS (idempotent, check/apply, dry run without --confirmed), then hands the migrations to
+                the newest copy on disk (`sec update --migrate-only`). Tests: test/update.test.mjs (fake registry + fake claude/npm)
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
 test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; dashboard-actions.test.mjs for the POST endpoints); test/study.test.mjs for study support;
@@ -194,19 +198,20 @@ false negatives over blocking read-only tools.
 **Change a permission default**: don't loosen `off` defaults for send_email / send_invites /
 contact_people. That is the product's core promise. Update README, safety.md, settings.md and tests together.
 
-## Claude Duet (always-on scheduler)
+## Scheduled runs (unattended mode)
 
-- Secretary hosts nothing. Claude Duet routines message the user's own Claude Code Remote Control
-  session (`claude remote-control --name "<duet_session_name>"` in the vault folder) with one slash
-  command ending in `duet` (`/secretary:briefing morning duet`, `/secretary:inbox triage duet`,
-  `/secretary:expenses sync duet`, `/secretary:study scan duet`).
-- Duet mode (core skill, "Duet mode"): no questions, drafts only at every permission level, never
-  `--confirmed`, no calendar/settings changes; finishes with `sec duet log <job>` (Log.md action
-  `duet_run`) and a ≤5-line plain summary. Keep this when editing those skills.
-- Routines are generated, never hard-coded: only for enabled features, from the user's settings
-  (`briefing_*`, `work_*`, `hard_stop`, `duet_*`, `study_scan_time`, Plaid linked). `sec duet setup`
-  and `sec duet status` are read-only.
-- `sec schedule` (launchd/cron) is the legacy fallback: keep it working, but point users to Duet.
+- `sec schedule install` writes launchd agents (macOS) or crontab lines (Linux) for the jobs
+  Settings.md asks for: `morning`/`evening` (`briefing_*` on `briefing_days`), `triage` (every
+  `triage_every_hours` in work hours on `work_days`, while an inbox is set up), `bank` (every 4 h
+  while a bank is linked), `study` (`study_scan_time`). Jobs are generated, never hard-coded.
+  Each runs `claude -p "/secretary:<skill> … scheduled" --permission-mode dontAsk --allowedTools …`
+  (`unattendedTools()`), or a global `sec` for `bank`/`study`.
+- Unattended mode (core skill): no questions, drafts only at every permission level, never
+  `--confirmed`, no calendar/settings changes, connectors needing a new sign-in go under Heads-up,
+  ≤5-line plain summary. A trailing `duet` is accepted as `scheduled`. Keep this when editing skills.
+- The Claude Duet integration was removed in 1.2.0 (#66). `duet`, `duet_session_name`,
+  `duet_triage_every_hours` in an old Settings.md are ignored (`RETIRED_SETTINGS`), `sec duet`
+  says it's gone.
 
 ## Dashboard
 
@@ -215,8 +220,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
   tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
   never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
-- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|duet|chat`, all
-  read-only; `/api/duet` is `duetView()` in `lib/duet.mjs` and carries no secrets); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
+- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|chat`, all
+  read-only); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
   (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
   capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must
   be no others:
@@ -262,8 +267,16 @@ contact_people. That is the product's core promise. Update README, safety.md, se
 3. Open a PR and merge it to `main`. `.github/workflows/release.yml` runs the tests and, if
    that version isn't on npm yet, runs `npm publish --provenance` (trusted publishing, no
    token) and creates the `vX.Y.Z` tag and GitHub release. Merges without a bump only test.
-4. Plugin users update with `/plugin marketplace update cwnaze`, then
-   `/plugin update secretary@cwnaze` (or `claude plugin update ...`).
+4. Users update with `npx claude-secretary@latest update` (or `sec update` from Claude), which runs
+   `claude plugin marketplace update cwnaze` + `claude plugin update secretary@cwnaze`, updates a global
+   npm copy and runs the migrations. By hand: `/plugin marketplace update cwnaze`, then
+   `/plugin update secretary@cwnaze`.
+
+**Add a migration** (when a release changes how settings or notes are stored): add an entry to
+`MIGRATIONS` in `lib/update.mjs` with `check(cfg)` → `{ needed, items }` and `apply(cfg)`. It must
+detect for itself whether it's needed (no version bookkeeping), be safe to run twice, only add or
+move values (never change or drop what the user set, never touch keys or move/rename notes), and
+re-read files rather than trust `cfg`. Test the dry run, the apply and the second run.
 
 ## Testing locally end to end
 

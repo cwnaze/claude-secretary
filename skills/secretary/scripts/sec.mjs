@@ -10,7 +10,7 @@ import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-b
 import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
-import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots } from './lib/ics.mjs';
+import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots, mergeableRuns, applyMerges, parseDateProp } from './lib/ics.mjs';
 import { readMain, writeMain, backup, collectEvents, refreshFeeds, appleEnabled, publish, pull, redact } from './lib/calendar.mjs';
 import { runWizard, discoverVaults, isICloudPath } from './lib/wizard.mjs';
 import { parseInlineList } from './lib/yaml.mjs';
@@ -22,13 +22,13 @@ import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeIn
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
-import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec } from './lib/schedule.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
-import { duetSetup, duetStatus, duetTest, pluginState, DUET_ACTION, JOBS as DUET_JOBS } from './lib/duet.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
+import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
 import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
 const HELP = `claude-secretary — helper for the secretary skills
@@ -39,6 +39,12 @@ Setup
   check                          Health check: vault, settings, calendar, feeds, Apple Calendar, uploader
   vaults                         Obsidian vaults on this machine, including iCloud Drive
   apple status|access|calendars  Apple Calendar on macOS: access state, ask for access, list calendars
+  update [--check] [--dry-run] [--confirmed] [--text]
+                                 Update to the newest release: the plugin, the global npm package if you have
+                                 one, then Settings.md/vault migrations (notes and keys are kept). Shows the
+                                 release notes in between. --check / --dry-run only report; without
+                                 --confirmed it reports the plan and exits 4
+  update --migrate-only [--confirmed]   Only the Settings.md/vault migrations (a dry run without --confirmed)
   can <action>                   Permission level: off | ask | auto  (exit 0 allowed, 3 off)
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
@@ -63,18 +69,12 @@ Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time status                     Open starts and today's finished blocks
   time stats [--days N]           Per kind of task: typical actual vs planned length
   time estimate "<task>" [--duration MIN]   Suggested length for a new block (never edits the calendar)
-Claude Duet, the always-on scheduler (duet / duet_session_name / duet_triage_every_hours in Settings)
-  duet setup [--text]             Checks, the Remote Control session to start, the standing rule and the
-                                 routines to paste into Duet, from your settings (--text: just the steps)
-  duet status                     Duet on/off, the routines, recent Duet-triggered runs from the Log
-  duet test [--text]              The one-off check after setup: a message to send from Duet once (ping)
-  duet log <job> [--summary S] [--status S]   Record a Duet-triggered run (skills do this in duet mode)
-                                 jobs: ${DUET_JOBS.join(', ')}
-Legacy local scheduler (prefer Claude Duet; briefing_* and study_scan_time in Settings)
+Scheduled jobs, run unattended (briefing_*, triage_every_hours, work hours, study_scan_time in Settings)
   schedule [show]                 What Settings asks for and what is installed
   schedule install [--claude PATH] [--sec PATH | --no-sec] [--dry-run]
-                                 (Re)install the jobs (launchd on macOS, crontab on Linux): briefings, and the daily
-                                 study scan (study_scan_time) when study_support is on
+                                 (Re)install the jobs (launchd on macOS, crontab on Linux): morning and evening
+                                 briefs, inbox triage every triage_every_hours in work hours (with an inbox), bank
+                                 sync every 4 hours (with a linked bank), and the daily study scan (study_support)
   schedule remove [--dry-run]     Remove them
 Study (only with study_support: on)
   study status                    Exams, plans, today's sessions, assignments, courses, workload
@@ -130,7 +130,12 @@ Calendar (remote-ics backend; feeds and Apple Calendar are read with both backen
   ics add --summary S (--start T --end T | --start T --duration MIN | --all-day --date D [--end-date D])
           [--location L] [--description D] [--confirmed] [--publish]
   ics update <uid> [--start T --end T] [--summary S] [--location L] [--description D] [--confirmed] [--force] [--publish]
+                                 add and update also merge blocks of the same task that now touch (secretary-made only;
+                                 --no-merge skips it); the result lists them under "merged"
   ics delete <uid> [--confirmed] [--force] [--publish]
+  ics merge [--date today] [--dry-run] [--confirmed] [--force] [--publish]
+                                 Merge back-to-back blocks with the same title on that day into one (extend the first,
+                                 delete the rest). Gaps are kept. Events made elsewhere need --force
   ics publish [--dry-run]
   ics pull                        Download calendar_public_url into calendar_file (backs up first)
 
@@ -197,8 +202,71 @@ function eventTimes(flags, tz) {
   return { startMs, endMs };
 }
 
+// Back-to-back blocks of the same task (#72). Day bounds in the user's zone.
+function dayRange(date, tz) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(date)) ? String(date) : formatLocal(parseWhen(String(date), tz), tz).slice(0, 10);
+  return { date: d, fromMs: parseWhen(d, tz), toMs: parseWhen(addDays(d, 1), tz) };
+}
+const fmtSpan = (a, b, tz) => `${formatLocal(a, tz)} → ${formatLocal(b, tz).slice(11)}`;
+const fmtMerge = (run, tz) => ({
+  summary: run.summary, kept: run.keep, removed: run.drop,
+  before: run.before.map((b) => fmtSpan(b.start, b.end, tz)),
+  after: fmtSpan(run.start, run.end, tz),
+  ...(run.fold && Object.keys(run.fold).length ? { kept_from_removed: Object.keys(run.fold) } : {}),
+});
+// After add/update: merge only runs that contain the event just written, and only
+// secretary-made blocks (a --force given for that edit doesn't widen the merge).
+// Blocks with a running timer (an open, not stale, time-log start) aren't merged away.
+function runningUids(cfg) {
+  try { return timeStatus(cfg).open.filter((o) => !o.stale && o.uid).map((o) => o.uid); } catch { return []; }
+}
+
+// After ics add/update: merge the edited block with touching blocks of the same task. The edited
+// block survives (its UID is what the command reports), and what couldn't merge is returned too.
+function mergeAfterEdit(cfg, text, uid, startMs, tz, flags) {
+  if (flags['no-merge'] || startMs === undefined || startMs === null) return { text, runs: [], skipped: [] };
+  const { fromMs, toMs } = dayRange(formatLocal(startMs, tz).slice(0, 10), tz);
+  const { runs, skipped } = mergeableRuns(parseCalendar(text), { fromMs, toMs, tz, only: uid, keepUid: uid, running: runningUids(cfg) });
+  return { text: runs.length ? applyMerges(text, runs) : text, runs, skipped };
+}
+const mergeOut = (merged, tz) => ({
+  ...(merged.runs.length ? { merged: merged.runs.map((r) => fmtMerge(r, tz)) } : {}),
+  ...(merged.skipped.length ? { skipped: merged.skipped } : {}),
+});
+
+function logMerges(cfg, runs, tz) {
+  for (const r of runs) logAction(cfg, { action: 'calendar_merge', target: r.summary, summary: `${r.before.map((b) => fmtSpan(b.start, b.end, tz)).join(' + ')} → ${fmtSpan(r.start, r.end, tz)}` });
+}
+
 function afterWrite(cfg, flags, summary) {
   return flags.publish ? publishLogged(cfg, summary) : null;
+}
+
+// ---------- update ----------
+// Never run from scheduled runs or the dashboard chat (scheduled mode changes no settings; chat denies it).
+async function updateCommand(flags) {
+  const text = !!flags.text;
+  if (flags['migrate-only']) {
+    const r = runMigrations({ dryRun: !flags.confirmed });
+    if (flags.confirmed && !flags['no-log'] && (r.applied.length || r.failed)) {
+      logUpdate({ from: 'settings', to: 'settings', now: 'current', steps: [], migrations: r, ok: !r.failed });
+    }
+    if (text) console.log(formatResult({ ok: !r.failed, from: 'settings', now: 'current', steps: [], migrations: r, notes: [] }));
+    else out(r);
+    if (r.failed) throw new Exit(1, 'A migration failed; see "failed".');
+    return;
+  }
+  const report = await checkUpdate();
+  const show = (x) => (text ? console.log(formatReport(x)) : out(x));
+  if (flags.check || flags['dry-run'] || report.up_to_date) { show({ ...report, dry_run: flags['dry-run'] ? true : undefined }); return; }
+  if (!flags.confirmed) {
+    show({ ...report, needs_confirmation: true });
+    throw new Exit(4, 'Updating installs a new version and changes Settings.md: show the user the release notes, steps and migrations, get an explicit yes, then re-run with --confirmed.');
+  }
+  const res = applyUpdate(report);
+  if (!flags['no-log']) logUpdate(res);
+  if (text) console.log(formatResult(res)); else out(res);
+  if (!res.ok) throw new Exit(1, 'The update did not fully finish; see steps and migrations.');
 }
 
 // ---------- commands ----------
@@ -239,7 +307,9 @@ async function main() {
 
   if (cmd === 'schedule' && sub === 'remove') { out(removeSchedule({ dryRun: !!flags['dry-run'] })); return; }
 
-  if (cmd === 'duet' && sub !== 'log') return duetCommand(sub, flags);
+  if (cmd === 'duet') throw new Exit(1, 'The Claude Duet integration was removed in 1.2.0. Run jobs on a schedule with `sec schedule install` (briefs, inbox triage, bank sync, study scan).');
+
+  if (cmd === 'update') return updateCommand(flags);
 
   const cfg = loadConfig();
   const s = cfg.settings; const tz = s.timezone;
@@ -399,28 +469,25 @@ async function main() {
 
     case 'schedule': {
       if (!sub || sub === 'show') {
-        out({ scheduler: scheduler(), wanted: scheduledJobs(s), installed: installedJobs(), note: 'Legacy local scheduler: Claude Duet is the recommended way to run briefs, triage, bank sync and the study scan (`sec duet setup`). Run `sec schedule install` after changing briefing_* or study_scan_time settings.' });
+        const other = otherJobs();
+        out({
+          scheduler: scheduler(), wanted: scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 }), installed: installedJobs(),
+          ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. Once `sec schedule install` covers them, remove each with `launchctl bootout gui/$(id -u) <file>` and delete the file.' } : {}),
+          note: 'Run `sec schedule install` after changing briefing_*, triage_every_hours, work hours or study_scan_time, or linking a bank.',
+        });
         return;
       }
       if (sub === 'install') {
         if (!cfg.settingsFound) throw new Error('Run setup first: no Settings.md found.');
         const claude = flags.claude && flags.claude !== true ? path.resolve(String(flags.claude)) : findClaude();
         const sec = flags.sec && flags.sec !== true ? path.resolve(String(flags.sec)) : (flags['no-sec'] ? null : findSec());
-        const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'] });
-        if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.time}`).join(', ') || 'none' });
+        const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'], plaidLinked: plaidSummary()?.linked || 0 });
+        if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.times.map((t) => t.time).join('/')}`).join(', ') || 'none' });
         out(r); return;
       }
       throw new Error('Usage: schedule show|install|remove');
     }
 
-    case 'duet': {
-      // sub === 'log': one row per Duet-triggered run, read back by `sec duet status`.
-      const job = String(rest[0] ?? '');
-      if (!DUET_JOBS.includes(job)) throw new Error(`Usage: duet log <${DUET_JOBS.join('|')}> [--summary S] [--status S]`);
-      const str = (v) => (v && v !== true ? String(v) : '');
-      logAction(cfg, { action: DUET_ACTION, target: job, summary: str(flags.summary), status: str(flags.status) || 'done' });
-      out({ logged: true, job }); return;
-    }
     case 'ics': return icsCommand(cfg, sub, rest, flags);
     case 'email': return emailCommand(cfg, sub, rest, flags);
     case 'study': return studyCommand(cfg, sub, rest, flags);
@@ -715,13 +782,15 @@ async function icsCommand(cfg, sub, rest, flags) {
       gate(cfg, 'manage_calendar', flags);
       const { file, text } = readMain(s, { create: true });
       const uid = newUid();
-      const next = addEvent(text, { uid, ...times, summary: String(flags.summary), location: flags.location || '', description: flags.description || '' });
+      const added = addEvent(text, { uid, ...times, summary: String(flags.summary), location: flags.location || '', description: flags.description || '' });
+      const merged = mergeAfterEdit(cfg, added, uid, times.startMs, tz, flags);
       const bak = backup(file);
-      writeMain(file, next);
+      writeMain(file, merged.text);
       const when = times.allDayStart ? `${times.allDayStart} (all day)` : `${formatLocal(times.startMs, tz)} → ${formatLocal(times.endMs, tz)}`;
       logAction(cfg, { action: 'calendar_add', target: String(flags.summary), summary: when });
+      logMerges(cfg, merged.runs, tz);
       const pub = afterWrite(cfg, flags, `add ${flags.summary}`);
-      out({ added: uid, when, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      out({ added: uid, when, ...mergeOut(merged, tz), file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
       return;
     }
     case 'update':
@@ -746,14 +815,36 @@ async function icsCommand(cfg, sub, rest, flags) {
         if (!Object.keys(patch).length) throw new Error('Nothing to update');
       }
       gate(cfg, 'manage_calendar', flags);
-      const next = sub === 'delete'
+      const edited = sub === 'delete'
         ? rewriteEvent(text, uid, () => [])
         : rewriteEvent(text, uid, (ev) => (ev.start === master.start ? patchEventLines(ev, patch) : ev.raw));
+      // A delete never makes two blocks touch, so only an update can leave something to merge.
+      let merged = { text: edited, runs: [], skipped: [] };
+      if (sub === 'update' && !master.rrule && matches.length === 1) {
+        const startMs = patch.startMs ?? parseCalendar(edited).events.filter((e) => e.uid === uid).map((e) => parseDateProp(e.dtstart, tz)?.ms)[0];
+        merged = mergeAfterEdit(cfg, edited, uid, startMs, tz, flags);
+      }
       const bak = backup(file);
-      writeMain(file, next);
+      writeMain(file, merged.text);
       logAction(cfg, { action: `calendar_${sub}`, target: master.summary, summary: sub === 'update' ? Object.keys(patch).join(', ') : 'removed' });
+      logMerges(cfg, merged.runs, tz);
       const pub = afterWrite(cfg, flags, `${sub} ${master.summary}`);
-      out({ [sub === 'delete' ? 'deleted' : 'updated']: uid, summary: master.summary, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      out({ [sub === 'delete' ? 'deleted' : 'updated']: uid, summary: master.summary, ...mergeOut(merged, tz), file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
+      return;
+    }
+    case 'merge': {
+      requireRemoteIcs(cfg);
+      const { date, fromMs, toMs } = dayRange(flags.date && flags.date !== true ? flags.date : 'today', tz);
+      const { file, text } = readMain(s);
+      const found = mergeableRuns(parseCalendar(text), { fromMs, toMs, tz, force: !!flags.force, running: runningUids(cfg) });
+      const report = { date, merges: found.runs.map((r) => fmtMerge(r, tz)), ...(found.skipped.length ? { skipped: found.skipped } : {}), warnings: found.warnings };
+      if (flags['dry-run'] || !found.runs.length) { out({ ...report, dry_run: !!flags['dry-run'] }); return; }
+      gate(cfg, 'manage_calendar', flags);
+      const bak = backup(file);
+      writeMain(file, applyMerges(text, found.runs));
+      logMerges(cfg, found.runs, tz);
+      const pub = afterWrite(cfg, flags, `merge ${date}`);
+      out({ ...report, file, backup: bak, published: pub ? pub.status === 0 : false, publish: pub || undefined });
       return;
     }
     case 'publish': {
@@ -773,7 +864,7 @@ async function icsCommand(cfg, sub, rest, flags) {
       if (feeds.some((f) => !f.ok)) process.exitCode = 1;
       return;
     }
-    default: throw new Error('Usage: ics list|free|refresh|show|add|update|delete|publish|pull');
+    default: throw new Error('Usage: ics list|free|refresh|show|add|update|delete|merge|publish|pull');
   }
 }
 
@@ -920,26 +1011,6 @@ async function studyCommand(cfg, sub, rest, flags) {
   }
 }
 
-// Claude Duet (lib/duet.mjs). Read-only: prints what to set up; never changes Duet, the
-// session or the vault. Works before setup so it can say that setup comes first.
-function duetCommand(sub, flags) {
-  const cfg = loadConfig({ required: false });
-  if (!cfg) {
-    const msg = 'Secretary is not set up yet: run /secretary:setup (or `npx claude-secretary init`) first, then `sec duet setup`.';
-    if (sub === 'setup' && flags.text) { console.log(msg); return; }
-    out({ duet: 'off', ready: false, problems: [msg] }); return;
-  }
-  let plaid = null;
-  try { plaid = plaidSummary(); } catch { /* reported by sec plaid status */ }
-  if (sub === 'setup') {
-    const r = duetSetup(cfg, { plugin: pluginState(), plaid, timeTracking: cfg.settings.time_tracking !== false });
-    if (flags.text) console.log(r.text); else out(r);
-    return;
-  }
-  if (!sub || sub === 'status') { out(duetStatus(cfg, { plaid })); return; }
-  if (sub === 'test') { const r = duetTest(cfg); if (flags.text) console.log(r.text); else out(r); return; }
-  throw new Error('Usage: duet setup [--text] | duet test [--text] | duet status | duet log <job> [--summary S] [--status S]');
-}
 
 // Optional engram app (lib/engram.mjs). Read-only toward engram; the only writes are our own
 // calendar events (gated like any calendar write) and the plan note.
