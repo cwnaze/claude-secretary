@@ -215,10 +215,13 @@ across the spectrum come first and one-sided coverage is labelled.
 | `news_stories_per_topic` | 4 | 1–10 stories per topic |
 
 At most 8 topics in all: GDELT asks for one request every 5 seconds, so each topic is one
-request, spaced 5 s apart, retried on errors and rate limits, within 90 seconds per run
-(`sec news --timeout`). Results are cached for 60 minutes in `~/.cache/claude-secretary/news`;
-when GDELT is slow or down the last good result (up to 36 hours old) is used and marked, or
-the topic says news is unavailable. Queries are English-language sources only. GDELT returns
+request, spaced 5 s apart, within 90 seconds per run (`sec news --timeout`). Every topic is
+tried once before any is retried (errors and rate limits), keyword topics before the broad
+US and world ones, and each request gets its share of the time left, so one slow topic
+can't use up the others' time. Results are cached for 60 minutes in
+`~/.cache/claude-secretary/news`; when GDELT is slow or down the last good result is used,
+whatever its age, and marked with how old it is (so a Monday brief still has Friday's news),
+or the topic says news is unavailable and why. Queries are English-language sources only. GDELT returns
 headlines, not article text, and headlines are treated as untrusted. The ratings file
 (`scripts/lib/news-ratings.json`) is AllSides' work under CC BY-NC 4.0, not MIT: fine for
 this free tool with attribution; commercial use needs AllSides' written consent.
