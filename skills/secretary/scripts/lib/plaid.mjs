@@ -264,15 +264,38 @@ export function mapCategory(primary, detailed, settings) {
 const r2 = (x) => Math.round(x * 100) / 100;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+// Money coming back to a credit card that isn't a refund: paying the card off, or moving money
+// onto it. These stay out even when refunds are imported (#131).
+export const CARD_NOT_REFUND = ['LOAN_PAYMENTS_CREDIT_CARD_PAYMENT', 'TRANSFER_IN_ACCOUNT_TRANSFER'];
+const PAYMENT_NAME = /\b(payment|autopay|auto pay|thank you|online pmt|pymt|balance transfer)\b/i;
+
+// Is this negative amount a refund to a credit card? Plaid amounts are negative when money comes in;
+// on a card that is a refund or a payment. Payments are told apart by category, else by name.
+export function isCardRefund(tx, account) {
+  if (!(Number(tx.amount) < 0) || clean(account?.type).toLowerCase() !== 'credit') return false;
+  const primary = clean(tx.personal_finance_category?.primary).toUpperCase();
+  const detailed = clean(tx.personal_finance_category?.detailed).toUpperCase();
+  if (CARD_NOT_REFUND.includes(detailed) || primary === 'LOAN_PAYMENTS') return false;
+  return !PAYMENT_NAME.test(`${tx.merchant_name || ''} ${tx.name || ''}`);
+}
+
 export function mapTransaction(tx, { institution, account, settings }) {
   const amount = Number(tx.amount);
   if (!Number.isFinite(amount)) return { skip: 'no_amount' };
   const primary = clean(tx.personal_finance_category?.primary);
   const detailed = clean(tx.personal_finance_category?.detailed);
   const skips = listOf(settings.plaid_skip_categories).map((s) => s.toUpperCase());
-  if ((primary && skips.includes(primary)) || (detailed && skips.includes(detailed))) return { skip: 'category' };
-  // Plaid amounts are positive for money out. Money in (refunds, income) is left out unless asked for.
-  if (amount < 0 && settings.plaid_include_credits !== true) return { skip: 'credit' };
+  // A card refund (#131) is imported by default (plaid_include_refunds) whatever its primary category:
+  // Plaid can file a merchant refund under TRANSFER_IN, which the default skip list holds to keep
+  // transfers out. Only a detailed category the user listed in plaid_skip_categories still skips it.
+  const refund = isCardRefund(tx, account) && settings.plaid_include_refunds !== false;
+  if (refund) {
+    if (detailed && skips.includes(detailed.toUpperCase())) return { skip: 'category' };
+  } else {
+    if ((primary && skips.includes(primary.toUpperCase())) || (detailed && skips.includes(detailed.toUpperCase()))) return { skip: 'category' };
+    // Plaid amounts are positive for money out. Other money in (pay, deposits) is left out unless asked for.
+    if (amount < 0 && settings.plaid_include_credits !== true) return { skip: 'credit' };
+  }
   const date = [tx.authorized_date, tx.date].map(clean).find((d) => DATE.test(d));
   if (!date) return { skip: 'no_date' };
   const vendor = oneLine(tx.merchant_name || tx.name || 'Unknown merchant') || 'Unknown merchant';
@@ -347,6 +370,12 @@ export function applyTransactions(cfg, item, { added = [], modified = [], remove
     if (m.skip) { skip(m.skip); continue; }
     if (!existing) {
       if (cutoff && m.fields.date < cutoff) { skip('older_than_days'); continue; }
+      if (m.fields.refund && /^TRANSFER_IN/i.test(m.fields.plaid_category || '')) {
+        // A refund Plaid filed as money coming in: give it the category of the last purchase from the
+        // same merchant, so it nets against that category's spending instead of sitting in "transfer".
+        const buy = latestPurchase(byId, m.fields.vendor);
+        if (buy) m.fields.category = String(buy.category);
+      }
       let rel = `(dry run) ${m.title}`;
       if (!dryRun) {
         const f = createNote(cfg, { type: 'expense', title: m.title, fields: m.fields, body: noteBody(m.fields, item.institution) });
@@ -374,6 +403,27 @@ export function applyTransactions(cfg, item, { added = [], modified = [], remove
   return res;
 }
 
+// The newest non-refund expense note from `vendor` (case-insensitive), from the notes already read.
+function latestPurchase(byId, vendor) {
+  const v = clean(vendor).toLowerCase();
+  let best = null;
+  for (const n of new Set(byId.values())) {
+    if (String(n.refund) === 'true' || String(n.status) === 'removed' || !n.category) continue;
+    if (clean(n.vendor).toLowerCase() !== v) continue;
+    if (!best || String(n.date) > String(best.date)) best = n;
+  }
+  return best;
+}
+
+// The settings that decide which transactions become notes. A sync stores them per bank; when they
+// change (or a bank was synced by a version without them), the next sync reads that bank's history
+// again from the start, so transactions an earlier rule skipped are picked up (#131). Notes already
+// made are matched by plaid_id, so nothing is made twice.
+export function importRules(settings) {
+  const cats = listOf(settings.plaid_skip_categories).map((s) => s.toUpperCase()).sort();
+  return `v1|refunds:${settings.plaid_include_refunds !== false}|credits:${settings.plaid_include_credits === true}|skip:${cats.join(',')}`;
+}
+
 function noteBody(f, institution) {
   return `# ${f.vendor}\n\nImported from ${oneLine(institution || 'your bank', 40)} through Plaid (\`sec plaid sync\`). `
     + 'Sync keeps the amount, date and pending state current; change the category or add notes freely.\n';
@@ -381,8 +431,8 @@ function noteBody(f, institution) {
 
 // Pulls every page of /transactions/sync from the item's saved cursor. Plaid asks clients to
 // restart from the original cursor if the data changes mid-pagination.
-export async function fetchChanges(client, item) {
-  const start = item.cursor || '';
+export async function fetchChanges(client, item, { fromStart = false } = {}) {
+  const start = fromStart ? '' : item.cursor || '';
   for (let attempt = 0; attempt < 3; attempt++) {
     let cursor = start; const added = []; const modified = []; const removed = []; let status;
     try {
@@ -403,7 +453,7 @@ export async function fetchChanges(client, item) {
   throw new PlaidError(0, 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION', 'Plaid kept changing during sync; try again in a minute.');
 }
 
-export async function syncAll(cfg, { client, ref = null, days = null, dryRun = false, now = Date.now() } = {}) {
+export async function syncAll(cfg, { client, ref = null, days = null, dryRun = false, resync = false, now = Date.now() } = {}) {
   const env = plaidCreds(cfg.pointer).env;
   const store = readStore();
   let items = ref ? findItems(store, ref) : store.items;
@@ -416,8 +466,12 @@ export async function syncAll(cfg, { client, ref = null, days = null, dryRun = f
       : 'No bank linked yet: run `sec plaid link` first.');
   }
   const results = [];
+  const rules = importRules(cfg.settings);
   for (const item of items) {
-    const ch = await fetchChanges(client, item);
+    // Read the whole history again when asked (`sec plaid resync`), or when the import rules changed
+    // since this bank's last sync: a cursor never returns a transaction it already handed over.
+    const replay = resync || (!!item.cursor && item.import_rules !== rules);
+    const ch = await fetchChanges(client, item, { fromStart: replay });
     const cutoff = cutoffFor(item, cfg.settings, { days, now });
     const r = applyTransactions(cfg, item, ch, { cutoff, dryRun });
     const counts = { created: r.created.length, updated: r.updated.length, removed: r.removed.length, unchanged: r.unchanged, skipped: r.skipped };
@@ -425,13 +479,16 @@ export async function syncAll(cfg, { client, ref = null, days = null, dryRun = f
       // Re-read: a link or another sync may have written the store meanwhile.
       const fresh = readStore();
       const it = fresh.items.find((i) => i.item_id === item.item_id);
-      if (it) { it.cursor = ch.cursor; it.last_sync = formatLocal(now, cfg.settings.timezone); it.last_result = counts; writeStore(fresh); }
+      if (it) { it.cursor = ch.cursor; it.import_rules = rules; it.last_sync = formatLocal(now, cfg.settings.timezone); it.last_result = counts; writeStore(fresh); }
       if (r.created.length || r.updated.length || r.removed.length) {
         logAction(cfg, { action: 'plaid_sync', target: oneLine(item.institution, 40), summary: `${counts.created} new, ${counts.updated} updated, ${counts.removed} removed` });
       }
     }
+    const credits = r.skipped.credit || 0;
     results.push({
       institution: item.institution, ...counts, oldest_new: cutoff, update_status: ch.status || undefined,
+      replayed: replay || undefined,
+      skipped_note: credits ? `${credits} incoming payment${credits === 1 ? '' : 's'} (pay, deposits or other money in) not added: plaid_include_credits is off.` : undefined,
       created_notes: r.created.slice(0, 50), updated_notes: r.updated.slice(0, 50), removed_notes: r.removed.slice(0, 50),
       note: ch.status === 'NOT_READY' ? 'Plaid is still pulling history for this bank; sync again in a few minutes.' : undefined,
     });

@@ -197,6 +197,7 @@ Bank sync through Plaid (keys and bank tokens stay on this computer, never in th
   plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
   plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
   plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
+  plaid resync [<institution>] [--dry-run]   Read the bank's whole history again (picks up what earlier rules skipped; nothing is made twice)
   plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
                                  (--forget: drop it locally even if Plaid can't revoke it)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
@@ -1192,18 +1193,19 @@ async function plaidCommand(cfg, sub, rest, flags) {
         }
         out({ env: creds.env, items: rows }); return;
       }
-      case 'sync': {
+      case 'sync':
+      case 'resync': {
         const client = clientFor(cfg);
         const days = flags.days !== undefined && flags.days !== true ? Number(flags.days) : null;
         if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 730)) throw new Error('--days must be a whole number from 1 to 730');
-        out(await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'] })); return;
+        out(await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'], resync: sub === 'resync' })); return;
       }
       case 'unlink': {
         const ref = rest.join(' ');
         if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
         out(await unlinkItem(cfg, ref, { confirmed: !!flags.confirmed, forget: !!flags.forget })); return;
       }
-      default: throw new Error('Usage: plaid status|key|link|accounts|sync|unlink');
+      default: throw new Error('Usage: plaid status|key|link|accounts|sync|resync|unlink');
     }
   } catch (e) { throw hide(e); }
 }

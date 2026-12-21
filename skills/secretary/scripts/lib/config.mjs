@@ -60,6 +60,7 @@ export function defaultSettings() {
     // Bank sync through Plaid (#7). Credentials and tokens are never here: see plaid.mjs.
     plaid_category_map: [],
     plaid_skip_categories: ['TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'],
+    plaid_include_refunds: true,
     plaid_include_credits: false,
     plaid_sync_days: 30,
     plaid_country_codes: ['US'],
@@ -338,7 +339,8 @@ ones the bank drops \`status: removed\`. Your Plaid keys and bank tokens stay on
 - **plaid_category_map** — \`PLAID_CATEGORY=category\` pairs (e.g. \`FOOD_AND_DRINK_COFFEE=coffee\`)
   matching your \`limit_*\` budget categories. Detailed categories win over primary ones.
 - **plaid_skip_categories** — Plaid categories never imported (transfers and card payments by default).
-- **plaid_include_credits** — also import refunds as negative expenses (default false).
+- **plaid_include_refunds** — import refunds to a credit card as negative expenses (default true).
+- **plaid_include_credits** — also import other money coming in, like pay and deposits (default false).
 - **plaid_sync_days** — how far back the first sync of a bank goes.
 - **plaid_sync_on_briefing** — sync before each briefing when a bank is linked.
 
