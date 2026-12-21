@@ -1198,7 +1198,11 @@ async function plaidCommand(cfg, sub, rest, flags) {
         const client = clientFor(cfg);
         const days = flags.days !== undefined && flags.days !== true ? Number(flags.days) : null;
         if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 730)) throw new Error('--days must be a whole number from 1 to 730');
-        out(await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'], resync: sub === 'resync' })); return;
+        const res = await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'], resync: sub === 'resync' });
+        out(res);
+        // Some banks synced: exit 0, the failed ones are rows with `error`. None did: exit 1.
+        if (res.failed && res.failed === res.items.length) throw new Exit(1, `Bank sync failed: ${res.items.map((i) => `${i.institution}: ${i.error}`).join('; ')}`);
+        return;
       }
       case 'unlink': {
         const ref = rest.join(' ');

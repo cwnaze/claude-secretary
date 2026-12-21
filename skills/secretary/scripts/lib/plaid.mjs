@@ -90,8 +90,28 @@ export function clearPlaidKeys(cfg) {
 // ---------- API client ----------
 
 export class PlaidError extends Error {
-  constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+  constructor(status, code, message, type = '') { super(message); this.status = status; this.code = code; this.type = type; }
 }
+
+// Errors worth trying again (#127): no answer or a dropped connection, a rate limit, Plaid's own 5xx,
+// and Plaid errors of type API_ERROR, INSTITUTION_ERROR or RATE_LIMIT_EXCEEDED. Item errors
+// (ITEM_LOGIN_REQUIRED, ITEM_LOCKED…) and bad requests are not: they need the user or a code fix.
+export const RETRY_TYPES = ['API_ERROR', 'INSTITUTION_ERROR', 'RATE_LIMIT_EXCEEDED'];
+export function isTransient(e) {
+  if (!(e instanceof PlaidError)) return false;
+  if (e.code === 'NETWORK' || e.code === 'TIMEOUT') return true;
+  if (e.status === 429 || e.status >= 500) return true;
+  return RETRY_TYPES.includes(e.type);
+}
+// What the user can do about an error that isn't transient, if anything.
+export function errorFix(e) {
+  if (['ITEM_LOGIN_REQUIRED', 'ITEM_LOCKED', 'PENDING_DISCONNECT', 'ACCESS_NOT_GRANTED', 'INSUFFICIENT_CREDENTIALS'].includes(e?.code)) {
+    return 'The bank needs you to sign in again: run `sec plaid link` (and unlink the old one).';
+  }
+  return undefined;
+}
+
+const sleepReal = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // $SECRETARY_PLAID_API_URL points the client at a local mock (tests). Requests carry the secret,
 // so only http(s) on this machine is accepted; anything else is ignored with a warning.
@@ -108,35 +128,55 @@ export function apiBase(envName, env = process.env) {
   return HOSTS[envName];
 }
 
-export function createPlaid({ clientId, secret, env = 'sandbox', fetch: fetchImpl = globalThis.fetch, base = null, extraSecrets = [] } = {}) {
+// timeoutMs: one request's limit. retries / backoffMs: transient errors are tried again (#127).
+// deadline (ms since epoch, settable later on the client): no request or retry starts after it, and a
+// request never runs past it, so a whole sync can finish inside a caller's time budget.
+export function createPlaid({ clientId, secret, env = 'sandbox', fetch: fetchImpl = globalThis.fetch, base = null, extraSecrets = [], timeoutMs = 30000, retries = 3, backoffMs = [2000, 5000, 10000], sleep = sleepReal, now = Date.now } = {}) {
   if (!clientId || !secret) throw new Error('No Plaid client_id/secret');
   if (typeof fetchImpl !== 'function') throw new Error('This Node has no fetch; Node 18.17 or newer is needed');
   const root = String(base || apiBase(env)).replace(/\/+$/, '');
   const hide = (t, more = []) => scrub(t, [clientId, secret, ...extraSecrets, ...more]);
+  const client = { deadline: null };
+  const left = () => (client.deadline ? client.deadline - now() : Infinity);
 
-  async function call(pathname, body = {}) {
+  async function once(pathname, body) {
     let res;
+    const limit = Math.max(1000, Math.min(timeoutMs, left()));
     try {
       res = await fetchImpl(root + pathname, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'PLAID-CLIENT-ID': clientId, 'PLAID-SECRET': secret, 'User-Agent': 'claude-secretary' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(60000),
+        signal: AbortSignal.timeout(limit),
       });
     } catch (e) {
+      if (e?.name === 'TimeoutError') throw new PlaidError(0, 'TIMEOUT', `Plaid didn't answer within ${Math.round(limit / 1000)} s`);
       throw new PlaidError(0, 'NETWORK', hide(`Could not reach Plaid: ${e.message}`, [body.access_token]));
     }
-    const raw = await res.text();
+    let raw;
+    try { raw = await res.text(); } catch (e) { throw new PlaidError(0, 'NETWORK', hide(`Plaid stopped mid-answer: ${e.message}`, [body.access_token])); }
     let data = null; try { data = raw ? JSON.parse(raw) : null; } catch { /* not json */ }
     if (!res.ok) {
       const code = data?.error_code || 'HTTP_ERROR';
       const msg = data?.display_message || data?.error_message || raw.slice(0, 300) || res.statusText;
-      throw new PlaidError(res.status, code, hide(`Plaid ${res.status} ${code}: ${msg}`, [body.access_token, body.public_token]));
+      throw new PlaidError(res.status, code, hide(`Plaid ${res.status} ${code}: ${msg}`, [body.access_token, body.public_token]), String(data?.error_type || ''));
     }
     return data || {};
   }
 
-  return {
+  async function call(pathname, body = {}) {
+    for (let attempt = 0; ; attempt++) {
+      if (left() <= 0) throw new PlaidError(0, 'TIMEOUT', 'Ran out of time for the bank sync');
+      try { return await once(pathname, body); } catch (e) {
+        if (!isTransient(e) || attempt >= retries) throw e;
+        const wait = backoffMs[Math.min(attempt, backoffMs.length - 1)] ?? 0;
+        if (wait + 1000 > left()) throw e;
+        await sleep(wait);
+      }
+    }
+  }
+
+  return Object.assign(client, {
     call,
     linkToken: ({ userId, countryCodes = ['US'], daysRequested = 90, accessToken } = {}) => call('/link/token/create', {
       client_name: 'Claude Secretary', language: 'en', country_codes: countryCodes, user: { client_user_id: userId },
@@ -147,12 +187,14 @@ export function createPlaid({ clientId, secret, env = 'sandbox', fetch: fetchImp
     institution: (institutionId, countryCodes = ['US']) => call('/institutions/get_by_id', { institution_id: institutionId, country_codes: countryCodes }),
     sync: (accessToken, cursor, count = 500) => call('/transactions/sync', { access_token: accessToken, ...(cursor ? { cursor } : {}), count }),
     remove: (accessToken) => call('/item/remove', { access_token: accessToken }),
-  };
+  });
 }
 
 export function clientFor(cfg, opts = {}) {
   const c = requireCreds(cfg);
-  return createPlaid({ clientId: c.clientId, secret: c.secret, env: c.env, ...opts });
+  // Tests against the local mock (SECRETARY_PLAID_API_URL) skip the retry waits.
+  const fast = process.env.SECRETARY_PLAID_FAST === '1' && !!clean(process.env.SECRETARY_PLAID_API_URL) ? { backoffMs: [0], timeoutMs: 3000 } : {};
+  return createPlaid({ clientId: c.clientId, secret: c.secret, env: c.env, ...fast, ...opts });
 }
 
 // ---------- machine-local store (access tokens, cursors) ----------
@@ -453,7 +495,36 @@ export async function fetchChanges(client, item, { fromStart = false } = {}) {
   throw new PlaidError(0, 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION', 'Plaid kept changing during sync; try again in a minute.');
 }
 
-export async function syncAll(cfg, { client, ref = null, days = null, dryRun = false, resync = false, now = Date.now() } = {}) {
+// One sync at a time on this computer (#127): the bank job and a brief can both run `sec plaid sync`,
+// and two runs from the same cursor would make the same notes twice. A lock left by a run that died
+// (its pid gone, or older than 15 minutes) is taken over.
+export const LOCK_STALE_MS = 15 * 60000;
+export function lockPath() { return `${storePath()}.lock`; }
+function alive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }
+export function takeLock(now = Date.now()) {
+  const p = lockPath();
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = fs.openSync(p, 'wx', 0o600);
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: now }));
+      fs.closeSync(fd);
+      return () => { try { const h = JSON.parse(fs.readFileSync(p, 'utf8')); if (h.pid === process.pid) fs.rmSync(p, { force: true }); } catch { /* gone */ } };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let held = null; try { held = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { /* half-written or gone */ }
+      const stale = !held || !Number.isInteger(held.pid) || !alive(held.pid) || now - Number(held.at || 0) > LOCK_STALE_MS;
+      if (!stale) throw new PlaidError(0, 'SYNC_RUNNING', 'Another bank sync is running on this computer; this one was skipped.');
+      fs.rmSync(p, { force: true });
+    }
+  }
+  throw new PlaidError(0, 'SYNC_RUNNING', 'Another bank sync is running on this computer; this one was skipped.');
+}
+
+// budgetMs (#127): the whole sync, every bank, finishes inside this (it runs inside a Bash tool call
+// with a 2-minute limit). A bank that fails, or that the budget doesn't reach, is reported in its own
+// row with `error`, `transient` and `fix`; the other banks still sync. Throws only for setup problems.
+export const SYNC_BUDGET_MS = 90000;
+export async function syncAll(cfg, { client, ref = null, days = null, dryRun = false, resync = false, now = Date.now(), budgetMs = SYNC_BUDGET_MS } = {}) {
   const env = plaidCreds(cfg.pointer).env;
   const store = readStore();
   let items = ref ? findItems(store, ref) : store.items;
@@ -467,33 +538,46 @@ export async function syncAll(cfg, { client, ref = null, days = null, dryRun = f
   }
   const results = [];
   const rules = importRules(cfg.settings);
-  for (const item of items) {
-    // Read the whole history again when asked (`sec plaid resync`), or when the import rules changed
-    // since this bank's last sync: a cursor never returns a transaction it already handed over.
-    const replay = resync || (!!item.cursor && item.import_rules !== rules);
-    const ch = await fetchChanges(client, item, { fromStart: replay });
-    const cutoff = cutoffFor(item, cfg.settings, { days, now });
-    const r = applyTransactions(cfg, item, ch, { cutoff, dryRun });
-    const counts = { created: r.created.length, updated: r.updated.length, removed: r.removed.length, unchanged: r.unchanged, skipped: r.skipped };
-    if (!dryRun) {
-      // Re-read: a link or another sync may have written the store meanwhile.
-      const fresh = readStore();
-      const it = fresh.items.find((i) => i.item_id === item.item_id);
-      if (it) { it.cursor = ch.cursor; it.import_rules = rules; it.last_sync = formatLocal(now, cfg.settings.timezone); it.last_result = counts; writeStore(fresh); }
-      if (r.created.length || r.updated.length || r.removed.length) {
-        logAction(cfg, { action: 'plaid_sync', target: oneLine(item.institution, 40), summary: `${counts.created} new, ${counts.updated} updated, ${counts.removed} removed` });
+  const release = dryRun ? () => {} : takeLock();
+  if (client && budgetMs) client.deadline = Date.now() + budgetMs;
+  try {
+    for (const item of items) {
+      // Read the whole history again when asked (`sec plaid resync`), or when the import rules changed
+      // since this bank's last sync: a cursor never returns a transaction it already handed over.
+      const replay = resync || (!!item.cursor && item.import_rules !== rules);
+      let ch;
+      try { ch = await fetchChanges(client, item, { fromStart: replay }); } catch (e) {
+        const transient = isTransient(e);
+        results.push({
+          institution: item.institution, error: scrub(e.message, [item.access_token]), code: e.code || undefined, transient,
+          fix: errorFix(e) ?? (transient ? `Plaid was slow or unreachable; nothing changed for this bank (last sync: ${item.last_sync || 'never'}). The next sync tries again.` : undefined),
+        });
+        continue;
       }
+      const cutoff = cutoffFor(item, cfg.settings, { days, now });
+      const r = applyTransactions(cfg, item, ch, { cutoff, dryRun });
+      const counts = { created: r.created.length, updated: r.updated.length, removed: r.removed.length, unchanged: r.unchanged, skipped: r.skipped };
+      if (!dryRun) {
+        // Re-read: a link or another sync may have written the store meanwhile.
+        const fresh = readStore();
+        const it = fresh.items.find((i) => i.item_id === item.item_id);
+        if (it) { it.cursor = ch.cursor; it.import_rules = rules; it.last_sync = formatLocal(now, cfg.settings.timezone); it.last_result = counts; writeStore(fresh); }
+        if (r.created.length || r.updated.length || r.removed.length) {
+          logAction(cfg, { action: 'plaid_sync', target: oneLine(item.institution, 40), summary: `${counts.created} new, ${counts.updated} updated, ${counts.removed} removed` });
+        }
+      }
+      const credits = r.skipped.credit || 0;
+      results.push({
+        institution: item.institution, ...counts, oldest_new: cutoff, update_status: ch.status || undefined,
+        replayed: replay || undefined,
+        skipped_note: credits ? `${credits} incoming payment${credits === 1 ? '' : 's'} (pay, deposits or other money in) not added: plaid_include_credits is off.` : undefined,
+        created_notes: r.created.slice(0, 50), updated_notes: r.updated.slice(0, 50), removed_notes: r.removed.slice(0, 50),
+        note: ch.status === 'NOT_READY' ? 'Plaid is still pulling history for this bank; sync again in a few minutes.' : undefined,
+      });
     }
-    const credits = r.skipped.credit || 0;
-    results.push({
-      institution: item.institution, ...counts, oldest_new: cutoff, update_status: ch.status || undefined,
-      replayed: replay || undefined,
-      skipped_note: credits ? `${credits} incoming payment${credits === 1 ? '' : 's'} (pay, deposits or other money in) not added: plaid_include_credits is off.` : undefined,
-      created_notes: r.created.slice(0, 50), updated_notes: r.updated.slice(0, 50), removed_notes: r.removed.slice(0, 50),
-      note: ch.status === 'NOT_READY' ? 'Plaid is still pulling history for this bank; sync again in a few minutes.' : undefined,
-    });
-  }
-  return { dry_run: dryRun || undefined, env, items: results, other_env: other.length ? other.map((i) => i.institution) : undefined };
+  } finally { release(); }
+  const failed = results.filter((r) => r.error).length;
+  return { dry_run: dryRun || undefined, env, items: results, failed: failed || undefined, other_env: other.length ? other.map((i) => i.institution) : undefined };
 }
 
 // Revokes a linked bank at Plaid and forgets it here (expense notes stay). The access token is the

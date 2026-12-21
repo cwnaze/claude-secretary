@@ -32,8 +32,12 @@ below; the older `duet` means the same).
    - **Bank sync**: if `sec plaid status` lists linked `items` and
      `plaid_sync_on_briefing` is true (`sec config`), run `sec plaid sync` before
      `briefing-data` so budget alerts include today's card charges (scheduled runs
-     too). Mention new bank expenses in one line; on an error, say the bank needs
-     attention (expenses skill) and carry on.
+     too). Mention new bank expenses in one line. A bank row with `error` didn't
+     sync: when `transient` is true, Plaid was slow or unreachable (it already
+     retried), so say "Bank sync didn't finish (Plaid was slow); totals are from
+     <last sync>" and nothing about fixing it; otherwise give its `fix`, or say
+     the bank needs attention (expenses skill). "Another bank sync is running"
+     means another run is syncing: say nothing. Then carry on.
    - If `calendar_backend` is `connector`: fetch the same day's events from the
      calendar tool and merge with the feed events from `briefing-data` (which may
      already hold a cached copy of them: match by title and start). Then save what

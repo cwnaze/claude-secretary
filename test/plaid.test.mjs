@@ -8,7 +8,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { listen } from '../skills/secretary/scripts/lib/server.mjs';
-import { apiBase, applyTransactions, createPlaid, importRules, mapCategory, mapTransaction, maskDigits, paymentLabel, plaidCreds, scrub, HOSTS } from '../skills/secretary/scripts/lib/plaid.mjs';
+import { apiBase, applyTransactions, createPlaid, importRules, isTransient, PlaidError, mapCategory, mapTransaction, maskDigits, paymentLabel, plaidCreds, scrub, HOSTS } from '../skills/secretary/scripts/lib/plaid.mjs';
 import { createLinkServer, linkCsp, sameOrigin } from '../skills/secretary/scripts/lib/plaid-link.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
 import { defaultSettings, loadConfig } from '../skills/secretary/scripts/lib/config.mjs';
@@ -65,7 +65,7 @@ function mockPlaid() {
       const body = b ? JSON.parse(b) : {};
       got.push({ url: req.url, id: req.headers['plaid-client-id'], secret: req.headers['plaid-secret'], body });
       res.setHeader('content-type', 'application/json');
-      const fail = (status, code, msg) => { res.statusCode = status; res.end(JSON.stringify({ error_type: 'X', error_code: code, error_message: msg })); };
+      const fail = (status, code, msg, type = 'X') => { res.statusCode = status; res.end(JSON.stringify({ error_type: type, error_code: code, error_message: msg })); };
       if (req.headers['plaid-client-id'] !== CLIENT_ID || req.headers['plaid-secret'] !== SECRET) return fail(400, 'INVALID_API_KEYS', 'bad keys');
       switch (req.url) {
         case '/link/token/create': return res.end(JSON.stringify({ link_token: LINK, expiration: 'x' }));
@@ -82,6 +82,7 @@ function mockPlaid() {
         case '/transactions/sync': {
           if (body.access_token !== ACCESS) return fail(400, 'INVALID_ACCESS_TOKEN', 'bad');
           const c = body.cursor || '';
+          if (st.syncFail > 0) { st.syncFail -= 1; return fail(500, 'INTERNAL_SERVER_ERROR', 'try again', 'API_ERROR'); }
           if (c === '' && st.replay) return res.end(JSON.stringify(replay));
           if (c === 'c1' && !st.mutated) { st.mutated = true; return fail(400, 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION', 'changed'); }
           return res.end(JSON.stringify(pages[c] || pages.c3));
@@ -96,7 +97,7 @@ function mockPlaid() {
 
 function cli(home, port) {
   return (args, { stdin = '', env = {} } = {}) => new Promise((resolve) => {
-    const p = spawn(process.execPath, [SEC, ...args], { env: { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', PLAID_CLIENT_ID: '', PLAID_SECRET: '', PLAID_ENV: '', SECRETARY_PLAID_API_URL: `http://127.0.0.1:${port}`, ...env } });
+    const p = spawn(process.execPath, [SEC, ...args], { env: { ...process.env, ...homeEnv(home), XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '', PLAID_CLIENT_ID: '', PLAID_SECRET: '', PLAID_ENV: '', SECRETARY_PLAID_API_URL: `http://127.0.0.1:${port}`, SECRETARY_PLAID_FAST: '1', ...env } });
     let o = ''; let e = ''; p.stdout.on('data', (d) => { o += d; }); p.stderr.on('data', (d) => { e += d; });
     p.on('close', (code) => { let json = null; try { json = JSON.parse(o); } catch { /* not json */ } resolve({ code, out: o, err: e, json }); });
     p.stdin.end(stdin);
@@ -178,6 +179,35 @@ test('plaid: category mapping (user map > detailed default > primary default) an
   for (const bad of [{ plaid_category_map: ['food=FOOD'] }, { plaid_skip_categories: ['transfer out'] }, { plaid_sync_days: 0 }, { plaid_country_codes: ['USA'] }]) {
     assert.ok(validateSettings({ ...defaultSettings(), ...bad }).some((e) => /plaid_/.test(e)), JSON.stringify(bad));
   }
+});
+
+test('plaid (#127): transient errors are retried with backoff, others are not, and the deadline holds', async () => {
+  const res = (status, body) => ({ ok: status < 400, status, statusText: '', text: async () => JSON.stringify(body) });
+  const plan = (answers) => { let i = 0; const calls = []; return { calls, fetch: async (url) => { calls.push(url); const a = answers[Math.min(i++, answers.length - 1)]; if (a instanceof Error) throw a; return a; } }; };
+  const waits = [];
+  const mk = (f, o = {}) => createPlaid({ clientId: CLIENT_ID, secret: SECRET, base: 'http://127.0.0.1:1', fetch: f.fetch, sleep: async (ms) => { waits.push(ms); }, ...o });
+  // 500, then a network error, then success.
+  const net = new Error('socket hang up');
+  let p = plan([res(500, { error_type: 'API_ERROR', error_code: 'INTERNAL_SERVER_ERROR' }), net, res(200, { ok: 1 })]);
+  assert.deepEqual(await mk(p).call('/x', {}), { ok: 1 });
+  assert.equal(p.calls.length, 3); assert.deepEqual(waits.splice(0), [2000, 5000]);
+  // An item error is not retried.
+  p = plan([res(400, { error_type: 'ITEM_ERROR', error_code: 'ITEM_LOGIN_REQUIRED' })]);
+  await assert.rejects(mk(p).call('/x', {}), (e) => e.code === 'ITEM_LOGIN_REQUIRED' && !isTransient(e));
+  assert.equal(p.calls.length, 1);
+  // A timeout is a TIMEOUT error, transient; after `retries` it gives up.
+  const to = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  p = plan([to]);
+  await assert.rejects(mk(p, { retries: 2, backoffMs: [0] }).call('/x', {}), (e) => e.code === 'TIMEOUT' && isTransient(e) && /didn't answer within/.test(e.message));
+  assert.equal(p.calls.length, 3);
+  // No retry that the deadline can't fit, and nothing starts past it.
+  p = plan([res(503, {})]);
+  const c = mk(p, { backoffMs: [5000] }); c.deadline = Date.now() + 3000;
+  await assert.rejects(c.call('/x', {}), (e) => e.status === 503);
+  assert.equal(p.calls.length, 1);
+  c.deadline = Date.now() - 1;
+  await assert.rejects(c.call('/x', {}), (e) => e.code === 'TIMEOUT');
+  assert.ok(isTransient(new PlaidError(429, 'RATE_LIMIT', 'x')) && !isTransient(new Error('x')));
 });
 
 // ---------- link server ----------
@@ -368,6 +398,33 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
       assert.deepEqual([s3.json.items[0].created, s3.json.items[0].updated, s3.json.items[0].removed], [0, 0, 0]);
     }
     assert.equal(allText(vault).replace(/\| plaid_sync .*\n/g, ''), before.replace(/\| plaid_sync .*\n/g, ''));
+
+    // #127: Plaid's 5xx is tried again; one that keeps failing is a row with error/transient, exit 1
+    // when no bank synced, and the store is left as it was. A sync already running is not doubled.
+    st.syncFail = 2;
+    const retried = await run(['plaid', 'sync']);
+    assert.equal(retried.code, 0, retried.err);
+    assert.equal(retried.json.items[0].created, 0);
+    assert.equal(st.syncFail, 0);
+    const storeNow = fs.readFileSync(store, 'utf8');
+    st.syncFail = 99;
+    const down = await run(['plaid', 'sync']);
+    st.syncFail = 0;
+    assert.equal(down.code, 1);
+    assert.equal(down.json.failed, 1);
+    assert.equal(down.json.items[0].transient, true);
+    assert.match(down.json.items[0].error, /INTERNAL_SERVER_ERROR/);
+    assert.match(down.json.items[0].fix, /next sync tries again/);
+    assert.match(down.err, /Bank sync failed: First Platypus Bank/);
+    assert.ok(!down.out.includes(ACCESS) && !down.out.includes(SECRET));
+    assert.equal(fs.readFileSync(store, 'utf8'), storeNow, 'a failed bank keeps its cursor and last sync');
+    fs.writeFileSync(`${store}.lock`, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const busy = await run(['plaid', 'sync']);
+    assert.equal(busy.code, 1);
+    assert.match(busy.err, /Another bank sync is running/);
+    fs.writeFileSync(`${store}.lock`, JSON.stringify({ pid: 999999999, at: Date.now() }));
+    assert.equal((await run(['plaid', 'sync'])).code, 0, 'a lock left by a run that died is taken over');
+    assert.ok(!fs.existsSync(`${store}.lock`), 'the lock is released');
 
     // Turning card refunds on (#131): the next sync reads the history again and picks up the refund
     // the earlier rule skipped (T4, on the card), once. Nothing else is made twice.
