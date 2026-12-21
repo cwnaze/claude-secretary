@@ -6,7 +6,8 @@ import { burst, pressed } from '@/lib/sky';
 import type { CalEvent, Followup, HomeData, Level } from '@/lib/types';
 import type { StudyData } from '@/lib/study';
 import { type Day, type Placed, type TrackAction, duration, hhmm, trackFor } from '@/lib/day';
-import { addDays, fromCreated, isoWeek, minutesOf, money, monthName, relativeDay, shortDate, unlink } from '@/lib/time';
+import { addDays, fromCreated, isoWeek, minutesOf, money, relativeDay, shortDate, unlink } from '@/lib/time';
+import { glance } from '@/lib/glance';
 import { obsidian } from '@/lib/obsidian';
 import { act } from '@/lib/act';
 import { Markdown, sections } from './Markdown';
@@ -409,49 +410,20 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
   );
 }
 
-/* ---------- Ledger and study ---------- */
+/* ---------- The other tabs, in one quiet line (#103) ---------- */
 
-export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<StudyData, { enabled: true }> | null }) {
-  const cur = data.spend.currency || 'USD';
-  const total = data.spend.totals_by_currency[cur] ?? 0;
-  const budgeted = data.spend.categories.filter((c) => c.limit);
-  const limit = budgeted.reduce((t, c) => t + (c.limit ?? 0), 0);
-  const spentIn = budgeted.reduce((t, c) => t + c.spent, 0);
-  const ratio = limit > 0 ? spentIn / limit : 0;
-  const over = data.spend.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit);
-  const top = data.spend.categories.find((c) => c.spent > 0);
-  const inv = data.invoices[0];
-  const whole = (n: number) => money(Math.round(n), cur).replace(/\.00$/, '');
-  const lines = [
-    limit > 0 && total !== spentIn && `${money(total, cur)} in all, with unbudgeted spending`,
-    top && `Most on ${top.category}: ${money(top.spent, cur)}`,
-    inv && `${inv.direction === 'receivable' ? 'Owed to you' : 'You owe'} ${money(inv.amount, inv.currency || cur)}, due ${relativeDay(inv.due, data.date)}`,
-    data.spend.reimbursable_outstanding > 0 && `${money(data.spend.reimbursable_outstanding, cur)} to be paid back`,
-  ].filter(Boolean) as string[];
-  const exam = study?.exams[0];
-  const n = study?.next_session;
+// "$300 of $500 budget · 5 days to CS101 midterm · 2 people to reach this week", each part a link
+// to its tab, and nothing at all when none of them has anything. Replaces the Ledger, Study and
+// People panels, which repeated their own tabs.
+export function GlanceLine({ data, study }: { data: HomeData; study: Extract<StudyData, { enabled: true }> | null }) {
+  const items = glance(data, study, { money });
+  if (!items.length) return null;
   return (
-    <section className={`panel ${s.ledger}`} aria-labelledby="ledger-h">
-      <h2 id="ledger-h" className="plabel"><span>ledger</span><Link href="/expenses">{monthName(data.spend.month)}</Link></h2>
-      <p className={s.fig}><Ticker value={limit > 0 ? spentIn : total} format={whole} />{limit > 0 ? <em> of {whole(limit)}</em> : <em> so far</em>}</p>
-      {limit > 0 && (
-        <div className={s.swatches} data-strip role="img" aria-label={`${money(spentIn, cur)} of ${money(limit, cur)} budget used${ratio > 1 ? ', over budget' : ''}`}>
-          {Array.from({ length: 10 }, (_, i) => <i key={i} data-on={i < Math.round(Math.min(ratio, 1) * 10) || undefined} data-over={ratio > 1 || undefined} />)}
-        </div>
-      )}
-      {over.length > 0 && <p className={s.alertLine}>{over.map((c) => `${cap(c.category)} ${money(c.spent, cur)} of ${money(c.limit!, cur)}`).join(' · ')}</p>}
-      {lines.length > 0 ? <ul className={s.lines}>{lines.map((l) => <li key={l}>{l}</li>)}</ul>
-        : <p className={`empty ${s.lines}`}>{data.spend.count === 0 ? 'Nothing logged this month. Share a receipt with Claude.' : plural(data.spend.count, 'expense')}</p>}
-      {study && (
-        <div className={s.study}>
-          <h2 className="plabel"><span>study</span><Link href="/study">{exam ? exam.course : 'courses'}</Link></h2>
-          {exam ? (
-            <p className={s.bigFig}><Ticker value={exam.days} format={(n) => String(Math.round(n))} /><em> {exam.days === 1 ? 'day' : 'days'} to {exam.title.startsWith(exam.course) ? exam.title.slice(exam.course.length).trim() || exam.title : exam.title}</em></p>
-          ) : <p className={`empty ${s.gapTop}`}>No exams in the next 30 days.</p>}
-          {n && <p className="sub">{n.now ? 'Studying now' : `Next session ${relativeDay(n.start.slice(0, 10), study.today)} ${n.start.slice(11, 16)}`} · {n.title}</p>}
-        </div>
-      )}
-    </section>
+    <p className={`quiet ${s.glance}`}>
+      {items.map((it, i) => (
+        <span key={it.key}>{i > 0 && ' · '}<Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link></span>
+      ))}
+    </p>
   );
 }
 
@@ -459,15 +431,8 @@ export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<St
 
 export function InboxLine({ data, today }: { data: HomeData; today: string }) {
   const tri = data.triage;
-  if (!tri) {
-    return (
-      <section className={`panel ${s.inbox}`} aria-labelledby="inbox-h">
-        <h2 id="inbox-h" className="plabel"><span>inbox</span><Link href="/inbox">not triaged</Link></h2>
-        <p className={s.line}>nothing <em>sorted yet.</em></p>
-        <p className="sub">Ask Claude to &ldquo;go through my inbox&rdquo; and the triage lands here.</p>
-      </section>
-    );
-  }
+  // Not triaged yet: one quiet line, not a panel (#103).
+  if (!tri) return <p className="empty quiet"><Link href="/inbox">Your inbox</Link> isn&rsquo;t triaged yet. Ask Claude to &ldquo;go through my inbox&rdquo; and the triage lands here.</p>;
   const by = Object.fromEntries(tri.buckets.map((b) => [b.name, b.count]));
   const total = tri.buckets.reduce((t, b) => t + b.count, 0);
   const urgent = (by.Urgent ?? 0) + (by.Suspicious ?? 0);
@@ -668,27 +633,6 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
   );
 }
 
-
-export function PeoplePanel({ data }: { data: HomeData }) {
-  const people = [
-    ...data.people.birthdays.map((p) => ({ key: `b-${p.path}`, path: p.path, name: p.name, line: p.in_days === 0 ? 'birthday today' : `birthday ${relativeDay(p.date, data.date)}`, tone: p.in_days === 0 ? 'accent' : 'due', tag: p.in_days === 0 ? 'today' : 'soon' })),
-    ...data.people.reconnect.map((p) => ({ key: `r-${p.path}`, path: p.path, name: p.name, line: p.last_contact ? `last in touch ${shortDate(p.last_contact)}` : 'no contact logged yet', tone: 'waiting', tag: 'reconnect' })),
-  ];
-  if (!people.length) return null;
-  return (
-    <section className="panel" aria-labelledby="people-h">
-      <h2 id="people-h" className="plabel"><span>people</span><Link href="/contacts">{people.length} this week</Link></h2>
-      <ul className={`rows ${s.gapTop}`} data-rows>
-        {people.slice(0, 4).map((p) => (
-          <li key={p.key}>
-            <span><a href={obsidian(data.vault, p.path)}><b>{p.name}</b></a><span className="sub">{p.line}</span></span>
-            <span className="tag" data-tone={p.tone}>{p.tag}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
 
 /* ---------- The dial panel's frame: label, stepper, day title ---------- */
 

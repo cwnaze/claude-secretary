@@ -4,11 +4,14 @@ import { useMemo, useState } from 'react';
 import { EngramPanel, GradeEntry, PlanBox, SessionMarks, StudySetup, StudyTools, WhatIf } from './StudyActions';
 import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
+import { Quiet, andList } from './Fold';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { addDays, clockAmPm, minutesOf, relativeDay, shortDate } from '@/lib/time';
 import type { Assignment, Course, EngramExam, Exam, Grade, Meeting, Needed, Plan, Practice, Session, StudyData, WeekItem, Workload } from '@/lib/study';
 import s from './Study.module.css';
+
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 type On = Extract<StudyData, { enabled: true }>;
 
@@ -281,6 +284,9 @@ function StudyPage({ d, reload }: { d: On; reload: () => void }) {
   const maxLoad = Math.max(60, ...d.workload.flatMap((w) => [w.this_week, w.next_week]));
   const term = [d.school, d.term_name].filter(Boolean).join(' · ');
   const counts = { '/study': { n: d.needs_units.length + d.missed_sessions, label: `${d.needs_units.length} exams need units, ${d.missed_sessions} missed sessions` } };
+  // Empty sections share one quiet line per column instead of a panel each (#103).
+  const noneLeft = [d.exams.length === 0 && 'no exams or quizzes on your calendar in the next 30 days', d.plans.length === 0 && 'no active study plans'].filter(Boolean) as string[];
+  const noneRight = [due.length === 0 && 'nothing due in the next 7 days', d.workload.length === 0 && 'no study time booked this week or next'].filter(Boolean) as string[];
   return (
     <>
       <TopBar current="/study" counts={counts} vault={`${d.vault} / ${d.root}`} />
@@ -294,28 +300,37 @@ function StudyPage({ d, reload }: { d: On; reload: () => void }) {
           <NextUp d={d} reload={reload} />
           {d.missed_sessions > 0 && <p className={s.amber}>{d.missed_sessions} missed {d.missed_sessions === 1 ? 'session' : 'sessions'}. <Cmd label="Reschedule" cmd="sec study reschedule --dry-run" /></p>}
 
-          <section aria-labelledby="exams-h">
-            <h2 id="exams-h" className={s.h2}>Upcoming exams <small>next 30 days</small></h2>
-            {d.exams.length === 0
-              ? <p className={`empty ${s.empty}`}>No exams or quizzes found on your calendar in the next 30 days. Exams are events whose title has a course code and a word like &ldquo;exam&rdquo; or &ldquo;quiz&rdquo;.</p>
-              : <ul className={s.exams} data-rows>{d.exams.map((e) => <ExamCard key={e.path} e={e} d={d} color={colorOf(e.course)} reload={reload} />)}</ul>}
-          </section>
+          {noneLeft.length > 0 && (
+            <Quiet>
+              {cap(andList(noneLeft))}.{d.exams.length === 0 && ' An exam is an event whose title has a course code and a word like “exam” or “quiz”.'}
+            </Quiet>
+          )}
+
+          {d.exams.length > 0 && (
+            <section aria-labelledby="exams-h">
+              <h2 id="exams-h" className={s.h2}>Upcoming exams <small>next 30 days</small></h2>
+              <ul className={s.exams} data-rows>{d.exams.map((e) => <ExamCard key={e.path} e={e} d={d} color={colorOf(e.course)} reload={reload} />)}</ul>
+            </section>
+          )}
 
           <section aria-labelledby="week-h">
             <h2 id="week-h" className={s.h2}>This week</h2>
             <Week d={d} colorOf={colorOf} />
           </section>
 
-          <section aria-labelledby="plans-h">
-            <h2 id="plans-h" className={s.h2}>Plans</h2>
-            {d.plans.length === 0 ? <p className={`empty ${s.empty}`}>No active study plans.</p> : <ul data-rows>{d.plans.map((p) => <PlanRow key={p.path} p={p} d={d} reload={reload} />)}</ul>}
-          </section>
+          {d.plans.length > 0 && (
+            <section aria-labelledby="plans-h">
+              <h2 id="plans-h" className={s.h2}>Plans</h2>
+              <ul data-rows>{d.plans.map((p) => <PlanRow key={p.path} p={p} d={d} reload={reload} />)}</ul>
+            </section>
+          )}
         </div>
 
         <div className={`${s.right} stagger`}>
-          <section aria-labelledby="due-h">
-            <h2 id="due-h" className={s.h2}>Assignments <small>due this week</small></h2>
-            {due.length === 0 ? <p className={`empty ${s.empty}`}>Nothing due in the next 7 days.</p> : (
+          {noneRight.length > 0 && <Quiet>{cap(andList(noneRight))}.</Quiet>}
+          {due.length > 0 && (
+            <section aria-labelledby="due-h">
+              <h2 id="due-h" className={s.h2}>Assignments <small>due this week</small></h2>
               <ul data-rows>
                 {due.map((a: Assignment, i) => (
                   <li key={i} className={s.row} data-c={colorOf(a.course)}>
@@ -324,8 +339,8 @@ function StudyPage({ d, reload }: { d: On; reload: () => void }) {
                   </li>
                 ))}
               </ul>
-            )}
-          </section>
+            </section>
+          )}
 
           <section aria-labelledby="courses-h">
             <h2 id="courses-h" className={s.h2}>Courses</h2>
@@ -337,10 +352,12 @@ function StudyPage({ d, reload }: { d: On; reload: () => void }) {
             <Grades d={d} colorOf={colorOf} reload={reload} />
           </section>
 
-          <section aria-labelledby="load-h">
-            <h2 id="load-h" className={s.h2}>Workload <small>study time booked</small></h2>
-            <Workloads rows={d.workload} max={maxLoad} />
-          </section>
+          {d.workload.length > 0 && (
+            <section aria-labelledby="load-h">
+              <h2 id="load-h" className={s.h2}>Workload <small>study time booked</small></h2>
+              <Workloads rows={d.workload} max={maxLoad} />
+            </section>
+          )}
 
           <EngramPanel engram={d.engram} />
           {d.warnings.length > 0 && <p className={s.sub}>Calendar: {d.warnings.join(' · ')}</p>}

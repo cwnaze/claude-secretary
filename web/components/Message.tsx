@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { Field } from '@/lib/particles';
 import { handOff } from '@/lib/materialize';
 import s from './Message.module.css';
@@ -31,10 +31,15 @@ export function Message({ title, children }: { title: string; children: React.Re
 // shells only show after 140 ms, so a fast load never flashes. When the page arrives these stars
 // are handed to the overlay sky, which spreads them out and streams them onto the real page's
 // elements as they materialize (lib/materialize.ts).
-export function Loading({ label, columns = '1fr 1fr' }: { label: string; columns?: string }) {
+// `width` is the page's own column (Settings 1040px, Time 1180px), so the stars line up where the
+// page will be instead of across the whole frame (#65). Layout effects, not effects: the lines are
+// measured before the first paint, and the stars are handed on during the commit that replaces
+// this loader, before the materialize that starts from them takes its first frame. A passive
+// cleanup can run after that frame, and the page then formed from a burst instead (#65).
+export function Loading({ label, columns = '1fr 1fr', width }: { label: string; columns?: string; width?: string }) {
   const grid = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const g = grid.current; const c = canvas.current; if (!g || !c) return;
     const f = new Field(c, { idleFps: 12, capacity: 700 });
     const gb = g.getBoundingClientRect();
@@ -62,7 +67,7 @@ export function Loading({ label, columns = '1fr 1fr' }: { label: string; columns
     };
   }, []);
   return (
-    <main className="frame" aria-busy="true">
+    <main className="frame" aria-busy="true" style={width ? { maxWidth: width } : undefined}>
       <p className="visually-hidden" role="status">{label}</p>
       <div className={s.skeleton} style={{ gridTemplateColumns: columns }} aria-hidden="true" ref={grid}>
         <div className="panel" /><div className="panel" />

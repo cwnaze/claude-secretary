@@ -27,7 +27,7 @@ export function spendSlices(categories: ReadonlyArray<{ category: string; spent:
   return { total, slices };
 }
 
-// Spent against limit for each budgeted category. 'near' from 80%, as on the meters.
+// Spent against limit for each budgeted category: the Expenses page's budget bars. 'near' from 80%.
 export function budgetUse(categories: ReadonlyArray<{ category: string; spent: number; limit: number | null }>): Use[] {
   return categories
     .filter((c) => c.limit && c.limit > 0)

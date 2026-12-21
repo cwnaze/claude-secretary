@@ -241,9 +241,9 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
         </dl>
       )}
 
-      <div className={s.part}>
-        <h2 className={s.h2}>Open with {p.name.split(' ')[0]}</h2>
-        {p.followups.length === 0 ? <p className={`empty ${s.empty}`}>Nothing open: no promises, to-dos or replies you&rsquo;re waiting on.</p> : (
+      {p.followups.length > 0 && (
+        <div className={s.part}>
+          <h2 className={s.h2}>Open with {p.name.split(' ')[0]}</h2>
           <ul data-rows>
             {p.followups.map((f) => (
               <li key={f.path} className={s.line}>
@@ -255,8 +255,8 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
               </li>
             ))}
           </ul>
-        )}
-      </div>
+        </div>
+      )}
 
       {p.meetings.length > 0 && (
         <div className={s.part}>
@@ -274,11 +274,21 @@ function Detail({ p, today, vault, onBack }: { p: Person; today: string; vault: 
         </div>
       )}
 
-      <div className={s.part}>
-        <h2 className={s.h2}>Notes</h2>
-        {p.notes ? <NoteBody text={p.notes} /> : <p className={`empty ${s.empty}`}>No notes yet. Tell Claude what you want to remember about {p.name.split(' ')[0]}.</p>}
-        <p className={s.open}><a href={obsidian(vault, p.path)}>Open in Obsidian</a></p>
-      </div>
+      {p.notes && (
+        <div className={s.part}>
+          <h2 className={s.h2}>Notes</h2>
+          <NoteBody text={p.notes} />
+        </div>
+      )}
+      {/* What's empty shares one quiet line instead of a heading each (#103). */}
+      {(p.followups.length === 0 || !p.notes) && (
+        <p className={`empty ${s.empty} ${s.quietLine}`}>
+          {p.followups.length === 0 && !p.notes ? `Nothing open with ${p.name.split(' ')[0]}, and no notes yet.`
+            : p.followups.length === 0 ? `Nothing open with ${p.name.split(' ')[0]}: no promises, to-dos or replies you’re waiting on.`
+              : `No notes yet. Tell Claude what you want to remember about ${p.name.split(' ')[0]}.`}
+        </p>
+      )}
+      <p className={s.open}><a href={obsidian(vault, p.path)}>Open in Obsidian</a></p>
     </article>
   );
 }
