@@ -36,7 +36,8 @@ import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, cl
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { synthesize, ttsView, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
 import { playAudio, findPlayer } from './lib/audio.mjs';
-import { latestBriefing } from './lib/dashboard.mjs';
+import { latestBriefing, triageSpeech } from './lib/dashboard.mjs';
+import { briefingSpeech } from './lib/speech-script.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
 import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
@@ -779,26 +780,33 @@ async function speakCommand(cfg, sub, rest, flags) {
     out({ ...ttsView(cfg), player: p ? path.basename(p[0]) : null }); return;
   }
   // What to read: positional words, --text, --stdin, --note or --briefing.
-  let text = ''; let source = 'text';
+  // A briefing or triage note is read as its spoken script (#109), already plain words.
+  let text = ''; let source = 'text'; let plain = false;
   if (sub) text = [sub, ...rest].join(' ');
   else if (str(flags.text)) text = str(flags.text);
   else if (flags.stdin) text = readStdin();
   else if (str(flags.note)) {
     const f = resolveNotePath(cfg, str(flags.note));
-    text = readNoteText(fs.readFileSync(f, 'utf8')).body; source = path.relative(cfg.vault, f);
+    const note = readNoteText(fs.readFileSync(f, 'utf8'));
+    const title = path.basename(f, '.md');
+    const type = String(note.data.type ?? '');
+    if (type === 'briefing') { text = briefingSpeech(note.body, { settings: cfg.settings, data: note.data, title }); plain = true; }
+    else if (type === 'triage') { text = triageSpeech(note.body, String(note.data.date ?? title.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '').slice(0, 10) || undefined); plain = true; }
+    else text = note.body;
+    source = path.relative(cfg.vault, f);
   } else if (flags.briefing !== undefined) {
     const want = str(flags.briefing);
     if (want && !/^\d{4}-\d{2}-\d{2}$/.test(want)) throw new Error('--briefing takes a date (YYYY-MM-DD), or nothing for the latest');
-    const b = latestBriefing(cfg, want || todayIn(cfg.settings.timezone), { full: true });
+    const b = latestBriefing(cfg, want || todayIn(cfg.settings.timezone));
     if (!b || (want && b.date !== want)) throw new Error(want ? `No briefing for ${want}.` : 'No briefing yet. Ask for one first.');
-    text = b.text; source = b.path;
+    text = b.spoken || ''; source = b.path; plain = true;
   } else throw new Error('Usage: speak [TEXT] [--text T | --stdin | --note PATH | --briefing [DATE]] [--out FILE] [--no-play]');
   const provider = str(flags.provider);
   if (provider && !TTS_PROVIDERS.includes(provider)) throw new Error(`--provider must be ${TTS_PROVIDERS.join(', ')}`);
   const key = elevenKey(cfg.pointer).key;
   let r;
   try {
-    r = await synthesize(cfg, text, { ...(provider ? { provider } : {}) });
+    r = await synthesize(cfg, text, { ...(provider ? { provider } : {}), ...(plain ? { plain: true } : {}) });
   } catch (e) {
     if (e instanceof TtsError) throw new Error(scrubElevenKey(e.message, key));
     throw e;
