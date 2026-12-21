@@ -425,8 +425,15 @@ function sequence(list) {
 }
 
 // Calendar rows: "First up, at 09:00, EEL 3701 Lecture. Then at 11:00, …. And at 16:00, …."
-function scheduleSentences(rs, when) {
+// isRoutine(event, notes): rows that are the day's frame (getting up, meals…) and not read (#132).
+function scheduleSentences(all, when, isRoutine = null) {
   const col = (h, re, fb) => { const i = h.findIndex((c) => re.test(c)); return i >= 0 ? i : fb; };
+  const rs = !isRoutine ? all : all.filter((r) => {
+    const h = r.header || [];
+    const iEv = col(h, /event|what|title|block|item/, 1); const iNote = col(h, /note|detail|where|location/, -1);
+    return !isRoutine(unmark(r.cells[iEv] || '').trim(), iNote >= 0 ? unmark(r.cells[iNote] || '').trim() : '');
+  });
+  if (!rs.length) return '';
   const MAX = 8;
   const shown = rs.slice(0, MAX);
   const out = [];
@@ -452,7 +459,7 @@ function scheduleSentences(rs, when) {
 }
 
 // One section, as spoken sentences. kind: morning | evening | weekly.
-function sectionScript(sec, kind) {
+function sectionScript(sec, kind, isRoutine = null) {
   const h = unmark(sec.heading).replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '').replace(/\s*\(\d+\)\s*$/, '').trim();
   const its = items(sec); const tx = texts(sec); const rs = rows(sec);
   const period = kind === 'weekly' ? 'this week' : 'today';
@@ -482,7 +489,7 @@ function sectionScript(sec, kind) {
   }
   if (/^(schedule|agenda|calendar|today|day plan)\b/i.test(h) || (/^tomorrow\b/i.test(h) && rs.length)) {
     const when = /^tomorrow/i.test(h) || kind === 'evening' ? 'tomorrow' : 'today';
-    return [rs.length ? scheduleSentences(rs, when) : '', its.length ? joinItems(its) : '', rest].filter(Boolean).join(' ');
+    return [rs.length ? scheduleSentences(rs, when, isRoutine) : '', its.length ? joinItems(its) : '', rest].filter(Boolean).join(' ');
   }
   if (/^tomorrow\b/i.test(h)) return withItems('Looking ahead to tomorrow.');
   if (/needs? (your )?repl|to answer|reply/i.test(h)) {
@@ -510,7 +517,7 @@ function sectionScript(sec, kind) {
 }
 
 // A spoken script for a brief note that has no "Read aloud" callout. opts: { name, kind, date }.
-export function spokenBrief(md, { name = '', kind = 'morning', date = '' } = {}) {
+export function spokenBrief(md, { name = '', kind = 'morning', date = '', isRoutine = null } = {}) {
   const k = ['morning', 'evening', 'weekly'].includes(kind) ? kind : 'morning';
   const b = parseBrief(md);
   const who = firstName(name);
@@ -519,7 +526,7 @@ export function spokenBrief(md, { name = '', kind = 'morning', date = '' } = {})
   const parts = [`${GREETING[k]}${who ? `, ${who}` : k === 'weekly' ? ' there' : ''}. ${day && k === 'morning' ? `It's ${day}. ` : ''}${pick(OPENERS[k], seed)}`];
   if (b.lead) parts.push(end(unmark(b.lead)));
   for (const sec of b.sections) {
-    const s = sectionScript(sec, k);
+    const s = sectionScript(sec, k, isRoutine);
     if (s) parts.push(s);
   }
   parts.push(pick(CLOSES[k], seed));
@@ -528,11 +535,12 @@ export function spokenBrief(md, { name = '', kind = 'morning', date = '' } = {})
 
 // What to say for a briefing note: its own "Read aloud" callout, else the rule-based script.
 // opts: { settings (name), data (frontmatter: kind, date), title, date }.
-export function briefingSpeech(md, { settings = {}, data = {}, title = '', date = '' } = {}) {
+// isRoutine(event, notes): leave the day's frame (getting up, meals…) out of the Schedule (#132).
+export function briefingSpeech(md, { settings = {}, data = {}, title = '', date = '', isRoutine = null } = {}) {
   const d = String(data.date ?? date ?? '').slice(0, 10) || String(title).match(/\d{4}-\d{2}-\d{2}/)?.[0] || '';
   const own = spokenSection(md);
   if (own) return forTheEar(own, { today: d || undefined });
-  return spokenBrief(md, { name: settings.name, kind: briefKind(data, title), date: d });
+  return spokenBrief(md, { name: settings.name, kind: briefKind(data, title), date: d, isRoutine });
 }
 
 // ---------- inbox triage ----------
