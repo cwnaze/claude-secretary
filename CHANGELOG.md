@@ -1,6 +1,10 @@
 # Changelog
 
 ## 1.2.1 — unreleased
+- **Today, Inbox and Expenses** (#123):
+  - *Today*: the agenda is a view of the clock card (Clock / Agenda switch, remembered), not a panel of its own. Hovering an event on the clock names it with its time and place, and its stars glow in their own color joined by a line of light (no more gold ring). The budget is a card.
+  - *Inbox*: earlier triages open in place, in full. Every Waiting on you row has Done (or Sent for a draft) and ×, and dismissals made here or in Needs your input apply on both pages.
+  - *Expenses*: one chart. Where it went keeps the donut, and each budget is an outer arc over its category's slice, with "of $300 · $40 left" in the legend. Budget by category is gone. The ledger shows the last 7 days, and See the whole month opens the rest.
 - **Today** (#122):
   - With `permission_manage_calendar: auto`, the dashboard puts today's plan (travel, routines, trimmed blocks) on the calendar by itself, once per change set; it no longer waits for a click every day. On `ask` it is one row in Needs your input; a failed add shows there with a retry.
   - Needs your input isn't shown when nothing needs you.

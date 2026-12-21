@@ -439,7 +439,8 @@ test('dashboard actions: Held for you closes follow-ups and drafts in place and 
   const log = fs.readFileSync(path.join(V, 'Secretary', 'Log.md'), 'utf8');
   assert.match(log, /\| send_email \| mcp__claude_ai_Gmail__send_email \| to boss \| blocked \|/, 'the blocked row stays');
   for (const a of ['followup_done', 'draft_marked_sent', 'draft_discarded', 'blocked_dismissed']) assert.match(log, new RegExp(`\\| ${a} \\|[^\\n]*\\| marked \\|`), a);
-  assert.equal((await get('/api/inbox')).json.blocked.length, 1, 'the Inbox page still lists it from Log.md');
+  // #123: the Inbox page honors the same dismissals (Waiting on you has × too); Log.md keeps the row.
+  assert.equal((await get('/api/inbox')).json.blocked.length, 0, 'put away on the Inbox page too');
 
   // The matching sec commands use the same code.
   const fu2 = run('note', 'new', '--type', 'followup', '--title', 'Call Sam', '--field', 'status=open');

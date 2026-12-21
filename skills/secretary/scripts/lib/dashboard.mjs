@@ -457,7 +457,9 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   }
   const history = older.slice(0, 10).map(({ n, d }) => {
     const body = noteBody(cfg, n);
-    return { title: n.title, date: d, created: s(n.created) ?? null, path: n.path, counts: (body ? triageBuckets(body, 0) : []).map((b) => ({ name: b.name, count: b.count })) };
+    // The whole triage, so an earlier one reads on the page without Obsidian (#123).
+    const buckets = body ? triageBuckets(body, Infinity) : [];
+    return { title: n.title, date: d, created: s(n.created) ?? null, path: n.path, summary: body ? leadParagraph(body) : null, buckets, counts: buckets.map((b) => ({ name: b.name, count: b.count })) };
   });
 
   const drafts = findNotes(cfg, { type: 'draft', where: { status: 'draft|' } })
@@ -484,14 +486,16 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   owe.sort(byDue); waiting.sort(byDue);
 
   const log = outboundLog(cfg, since);
+  const dismissed = dismissedKeys(cfg);
 
   return {
     today, vault: path.basename(cfg.vault), root: cfg.root, days,
     permissions: { send_email: permission(st, 'send_email'), contact_people: permission(st, 'contact_people') },
     inboxes: inboxes(st).map((i) => ({ name: i.name, provider: i.provider, addresses: i.addresses })),
-    triage, history, drafts,
-    followups: { owe, waiting },
-    blocked: log.filter((r) => r.status === 'blocked'),
+    // Put away from Needs your input or here (#123): the same dismissals.
+    triage, history, drafts: drafts.filter((d) => !dismissed.has(`draft:${d.path}`)),
+    followups: { owe: owe.filter((f) => !dismissed.has(`followup:${f.path}`)), waiting: waiting.filter((f) => !dismissed.has(`followup:${f.path}`)) },
+    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))),
     sent: log.filter((r) => r.status === 'done'),
   };
 }

@@ -197,3 +197,22 @@ test('a blocked send followed by a draft to the same person shows as the draft o
   assert.equal(run('email', 'draft', '--to', 'Jo@Example.com', '--subject', 'Re: lunch', '--text', 'Hi').code, 0);
   assert.deepEqual(await actions(), ['manage_calendar', 'send_email'], 'the send to Jo became the draft; the rest stay');
 });
+
+test('inbox (#123): earlier triages carry their whole content; dismissed items leave the Inbox too', async (t) => {
+  const { home, run } = sandbox(t);
+  const dir = path.join(home, 'V', 'Secretary', 'Inbox');
+  fs.mkdirSync(dir, { recursive: true });
+  const tri = (d) => `---\ntype: triage\ndate: ${d}\ncreated: ${d}T08:00\n---\n\nTwo threads need you.\n\n## Urgent\n\n- **Priya** — Contract redlines: sign by Friday\n\n## To reply\n\n- **Jo** — Lunch? — reply yes\n`;
+  fs.writeFileSync(path.join(dir, 'Triage 2026-12-18.md'), tri('2026-12-18'));
+  fs.writeFileSync(path.join(dir, 'Triage 2026-12-19.md'), tri('2026-12-19'));
+  fs.mkdirSync(path.join(home, 'V', 'Secretary', 'Follow-ups'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'V', 'Secretary', 'Follow-ups', 'Send the slides.md'), '---\ntype: followup\ntitle: Send the slides\nkind: promise\nstatus: open\nsource: "email: Slides"\ndue: 2099-01-01\n---\n');
+  const { post, get } = await serve(t, fakeChat());
+  const inbox = (await get('/api/inbox')).json;
+  assert.equal(inbox.history.length, 1);
+  assert.equal(inbox.history[0].summary, 'Two threads need you.');
+  assert.deepEqual(inbox.history[0].buckets.map((b) => [b.name, b.count]), [['Urgent', 1], ['Reply', 1]]);
+  assert.equal(inbox.followups.owe.length, 1);
+  assert.equal((await post('/api/input/dismiss', { key: `followup:${inbox.followups.owe[0].path}` })).status, 200);
+  assert.equal((await get('/api/inbox')).json.followups.owe.length, 0);
+});

@@ -421,25 +421,33 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
 // People panels, which repeated their own tabs.
 export function GlanceLine({ data, study }: { data: HomeData; study: Extract<StudyData, { enabled: true }> | null }) {
   const items = glance(data, study, { money });
-  if (!items.length) return null;
+  // The budget is a card like the rest of the page (#123); study and people stay one quiet line.
+  const budget = items.find((it) => it.bar);
+  const rest = items.filter((it) => it !== budget);
   return (
-    <p className={`quiet ${s.glance}`}>
-      {items.map((it, i) => (
-        <span key={it.key}>{i > 0 && ' · '}
-          {it.bar ? (
-            <Link href={it.href} className={s.budget} data-tone={it.alert ? 'alert' : undefined}>
-              Budget
-              <span className={s.budgetBar} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(it.bar.used, 1) * 100)} aria-label={it.bar.label}
-                data-tone={it.bar.used > 1 ? 'alert' : it.bar.used >= 0.8 ? 'near' : undefined}>
-                <i style={{ transform: `scaleX(${Math.min(it.bar.used, 1)})` }} />
-              </span>
-              <span className={s.budgetAmt} aria-hidden="true">{it.bar.amount}</span>
-              {it.text && <>, {it.text}</>}
-            </Link>
-          ) : <Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link>}
-        </span>
-      ))}
-    </p>
+    <>
+      {budget?.bar && (
+        <section className={`panel ${s.budgetCard}`} aria-labelledby="budget-h">
+          <h2 id="budget-h" className="plabel"><span>budget</span><b>this month</b></h2>
+          <Link href={budget.href} className={s.budget} data-tone={budget.alert ? 'alert' : undefined}>
+            <span className={s.budgetAmt}>{budget.bar.amount}</span>
+            <span className={s.budgetBar} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(budget.bar.used, 1) * 100)} aria-label={budget.bar.label}
+              data-tone={budget.bar.used > 1 ? 'alert' : budget.bar.used >= 0.8 ? 'near' : undefined}>
+              <i style={{ transform: `scaleX(${Math.min(budget.bar.used, 1)})` }} />
+            </span>
+            <span className={s.budgetPct} aria-hidden="true">{Math.round(budget.bar.used * 100)}%</span>
+          </Link>
+          {budget.text && <p className={s.budgetNote} data-tone={budget.alert ? 'alert' : undefined}>{budget.text.charAt(0).toUpperCase() + budget.text.slice(1)}.</p>}
+        </section>
+      )}
+      {rest.length > 0 && (
+        <p className={`quiet ${s.glance}`}>
+          {rest.map((it, i) => (
+            <span key={it.key}>{i > 0 && ' · '}<Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link></span>
+          ))}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -494,10 +502,11 @@ function ConnectorLine({ c, now, onRefresh, refreshing }: { c: NonNullable<HomeD
   );
 }
 
-export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, trackError, onRefresh, refreshing }: {
+// `embedded` (#123): drawn inside the dial card (the Clock / Agenda switch), with no panel of its own.
+export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, trackError, onRefresh, refreshing, embedded = false }: {
   data: HomeData; day: Day; hover: string | null; onHover: (k: string | null) => void;
   onOpen: (e: CalEvent) => void; onTrack: (p: Placed, a: TrackAction) => void; pending: string | null; trackError: string | null;
-  onRefresh?: () => void; refreshing?: boolean;
+  onRefresh?: () => void; refreshing?: boolean; embedded?: boolean;
 }) {
   const count = day.placed.length + day.allDay.length;
   const dueGone = (e: CalEvent) => day.isPast || (day.isToday && e.due!.slice(0, 10) === data.date && minutesOf(e.due!) <= day.nowMin);
@@ -565,8 +574,8 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
   }
   items.sort((a, b) => a.at - b.at);
   return (
-    <section className={`panel ${s.agenda}`} aria-labelledby="agenda-h">
-      <h2 id="agenda-h" className="plabel">
+    <section className={embedded ? s.agendaIn : `panel ${s.agenda}`} aria-labelledby="agenda-h">
+      <h2 id="agenda-h" className={embedded ? 'visually-hidden' : 'plabel'}>
         <span>agenda</span>
         <b>week {isoWeek(data.date)} · {count === 0 ? 'nothing scheduled' : plural(count, 'event')}{day.free ? ` · ${duration(day.free.end - day.free.start)} open` : ''}</b>
       </h2>

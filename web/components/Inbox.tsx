@@ -7,6 +7,7 @@ import { obsidian } from '@/lib/obsidian';
 import { clockAmPm, fromCreated, minutesOf, relativeDay, shortDate, unlink } from '@/lib/time';
 import type { InboxData, Level, LogRow, MailFollowup, TriageBucket } from '@/lib/types';
 import { ReadAloud } from './ReadAloud';
+import { useAction } from './Action';
 import { Fold, Quiet, andList } from './Fold';
 import { useEffect, useRef, useState } from 'react';
 import { act } from '@/lib/act';
@@ -138,6 +139,7 @@ export function Inbox() {
   const send = SEND_STATE[data.permissions.send_email] ?? SEND_STATE.off;
   const { owe, waiting } = data.followups;
   const needsYou = data.blocked.length + data.drafts.length + owe.length;
+  const changed = () => setRefresh((n) => n + 1);
   const counts = { '/inbox': { n: data.blocked.length + data.drafts.length, label: `${plural(data.drafts.length, 'draft')} held, ${data.blocked.length} blocked` } };
   const buckets = (triage?.buckets ?? []).filter((b) => b.count > 0);
   const open = buckets.filter((b) => OPEN_BUCKETS.includes(b.name));
@@ -191,7 +193,8 @@ export function Inbox() {
                       <b>Blocked: Claude tried to {ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}</b>
                       <span className={s.sub} title={r.target}>{toolName(r.target)} · {when(r, today)} · logged in Log.md</span>
                     </span>
-                    <span className={s.pill} data-tone="alert">Blocked</span>
+                    <span className={s.acts}><span className={s.pill} data-tone="alert">Blocked</span>
+                      <RowAct label="×" name={`Dismiss the blocked ${ACTION_LABEL[r.action] ?? r.action}`} action="held/dismiss" body={{ when: r.when, action: r.action, target: r.target }} onDone={changed} /></span>
                   </li>
                 ))}
                 {data.drafts.map((d) => (
@@ -204,10 +207,13 @@ export function Inbox() {
                           fromCreated(d.created, today) && `drafted ${fromCreated(d.created, today)}`].filter(Boolean).join(' · ') || 'Drafted reply'}
                       </span>
                     </span>
-                    <span className={s.pill} data-tone={send.tone}>{send.pill}</span>
+                    <span className={s.acts}>
+                      <RowAct label="Sent" name={`I sent “${d.subject || d.title}”`} action="held/draft" body={{ path: d.path, status: 'sent' }} onDone={changed} text />
+                      <RowAct label="×" name={`Dismiss “${d.subject || d.title}”`} action="input/dismiss" body={{ key: `draft:${d.path}` }} onDone={changed} />
+                    </span>
                   </li>
                 ))}
-                {owe.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="You promised" />)}
+                {owe.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="You promised" onChanged={changed} />)}
               </ul>
             </div>
           )}
@@ -215,7 +221,7 @@ export function Inbox() {
           {waiting.length > 0 && (
             <div className={s.part}>
               <h2 className={s.h2}>Waiting on others</h2>
-              <ul data-rows>{waiting.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="Waiting on" />)}</ul>
+              <ul data-rows>{waiting.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="Waiting on" onChanged={changed} />)}</ul>
             </div>
           )}
 
@@ -268,16 +274,25 @@ export function Inbox() {
 
           {data.history.length > 0 && (
             <Fold label="earlier triages" figure={data.history.length}>
-              <ul data-rows>
+              {/* Each one opens in place, the whole triage (#123); Obsidian is only a link. */}
+              <div className={s.past}>
                 {data.history.map((h) => (
-                  <li key={h.path} className={s.line}>
-                    <span className={s.who}>
-                      <a href={obsidian(vault, h.path)}><b>{shortDate(h.date)}{h.created && h.created.length > 10 ? `, ${clockAmPm(minutesOf(h.created))}` : ''}</b></a>
-                      <span className={s.sub}>{h.counts.filter((c) => c.count > 0).map((c) => `${c.count} ${(BUCKET_LABEL[c.name] ?? c.name).toLowerCase()}`).join(' · ') || 'No buckets recorded'}</span>
-                    </span>
-                  </li>
+                  <details key={h.path} className={s.pastOne}>
+                    <summary>
+                      <svg className={s.pastChev} width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                      <span className={s.who}>
+                        <b>{shortDate(h.date)}{h.created && h.created.length > 10 ? `, ${clockAmPm(minutesOf(h.created))}` : ''}</b>
+                        <span className={s.sub}>{h.counts.filter((c) => c.count > 0).map((c) => `${c.count} ${(BUCKET_LABEL[c.name] ?? c.name).toLowerCase()}`).join(' · ') || 'No buckets recorded'}</span>
+                      </span>
+                    </summary>
+                    <div className={s.pastBody}>
+                      {h.summary && <p className={s.lead}>{h.summary}</p>}
+                      {(h.buckets ?? []).filter((b) => b.count > 0).map((b) => <Bucket key={b.name} b={b} />)}
+                      <a className={s.total} href={obsidian(vault, h.path)}>Open in Obsidian</a>
+                    </div>
+                  </details>
                 ))}
-              </ul>
+              </div>
             </Fold>
           )}
         </section>
@@ -317,7 +332,19 @@ function InboxTag({ name }: { name?: string }) {
   return <span className={s.inbox} title={`Inbox: ${name}`}>{name}</span>;
 }
 
-function FollowupRow({ f, today, vault, label }: { f: MailFollowup; today: string; vault: string; label: string }) {
+// One small action on a row (#123): Done or Sent as a text button, × to put it away. The row leaves on success.
+function RowAct({ label, name, action, body, onDone, text = false }: { label: string; name: string; action: string; body: Record<string, unknown>; onDone: () => void; text?: boolean }) {
+  const a = useAction(action, onDone);
+  const failed = a.result && !a.result.ok ? a.result.message : null;
+  return (
+    <button type="button" className={text ? s.rowDone : s.rowX} aria-label={name} title={failed ?? name} disabled={a.busy} aria-busy={a.busy || undefined}
+      data-error={failed ? true : undefined} onClick={() => void a.run(body)}>
+      {text ? label : <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>}
+    </button>
+  );
+}
+
+function FollowupRow({ f, today, vault, label, onChanged }: { f: MailFollowup; today: string; vault: string; label: string; onChanged: () => void }) {
   const due = dueLine(f, today);
   const who = f.counterpart ? `${label} ${f.counterpart}` : label;
   return (
@@ -326,7 +353,11 @@ function FollowupRow({ f, today, vault, label }: { f: MailFollowup; today: strin
         <a href={obsidian(vault, f.path)}><b>{f.title}</b></a>
         <span className={s.sub}><InboxTag name={f.inbox} />{[who, f.thread && `re “${f.thread}”`, f.last_nudged && `nudged ${shortDate(f.last_nudged)}`].filter(Boolean).join(' · ')}</span>
       </span>
-      {due && <span className={s.pill} data-tone={due.tone}>{due.text}</span>}
+      <span className={s.acts}>
+        {due && <span className={s.pill} data-tone={due.tone}>{due.text}</span>}
+        <RowAct label="Done" name={`Mark “${f.title}” done`} action="held/followup-done" body={{ path: f.path }} onDone={onChanged} text />
+        <RowAct label="×" name={`Dismiss “${f.title}”`} action="input/dismiss" body={{ key: `followup:${f.path}` }} onDone={onChanged} />
+      </span>
     </li>
   );
 }
