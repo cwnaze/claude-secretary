@@ -554,13 +554,26 @@ test('sec speak: kokoro reads a briefing and plays it; browser refuses from the 
   assert.equal(r.json.provider, 'kokoro');
   assert.equal(r.json.played, true);
   assert.equal(r.json.file, null, 'the cache file is removed after playing');
-  assert.equal(m.got.at(-1).body.input, 'Sunday. One thing today: ship it.');
+  // No "Read aloud" callout: the rule-based script, with a greeting and a close (#109).
+  assert.match(m.got.at(-1).body.input, /^Good morning\. It's Sunday, December twentieth\. .*One thing today: ship it\. .+\.$/);
   assert.match(fs.readFileSync(sb.played, 'utf8'), /speech-.*\.mp3/);
   const out = path.join(sb.home, 'brief.mp3');
   const kept = await sb.run(['speak', '--text', 'Keep me.', '--out', out, '--no-play']);
   assert.equal(kept.code, 0, kept.err);
   assert.equal(kept.json.played, false);
   assert.ok(fs.readFileSync(out).toString().startsWith('ID3-k'));
+  // A brief with its own spoken version: that is what's read, to the file, and the rest isn't.
+  await sb.run(['init', '--non-interactive', '--set', 'name=Casey Smith']);
+  await sb.run(['note', 'new', '--type', 'briefing', '--title', 'Briefing 2026-12-21', '--field', 'date=2026-12-21', '--field', 'kind=morning', '--stdin'],
+    '# Monday\n\nBusy day.\n\n## Schedule\n| Time | Event |\n|---|---|\n| 09:30–10:00 | Standup |\n\n> [!quote]- Read aloud\n> Good morning, Casey. Your first thing is standup at 09:30.\n>\n> Have a great day!\n');
+  const mine = path.join(sb.home, 'mine.mp3');
+  const own = await sb.run(['speak', '--briefing', '2026-12-21', '--out', mine, '--no-play']);
+  assert.equal(own.code, 0, own.err);
+  assert.equal(m.got.at(-1).body.input, 'Good morning, Casey. Your first thing is standup at nine thirty. Have a great day!');
+  assert.ok(fs.existsSync(mine));
+  const byNote = await sb.run(['speak', '--note', own.json.source, '--no-play']);
+  assert.equal(byNote.code, 0, byNote.err);
+  assert.equal(m.got.at(-1).body.input, 'Good morning, Casey. Your first thing is standup at nine thirty. Have a great day!');
   const missing = await sb.run(['speak', '--briefing', '2020-01-01']);
   assert.equal(missing.code, 1);
   assert.match(missing.err, /No briefing for 2020-01-01/);
@@ -758,8 +771,19 @@ test('dashboard: home briefing carries the spoken text', async (t) => {
   const d = await dashboard(t, {});
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: defaultSettings().timezone }).format(new Date());
   await d.sb.run(['note', 'new', '--type', 'briefing', '--title', `Briefing ${today}`, '--field', `date=${today}`, '--body', '# Today\n\nJust **one** thing.\n\n## Schedule\n| Time | Event |\n|---|---|\n| 09:00–10:00 | Standup |']);
-  const home = await d.get(`/api/home?date=${today}`);
-  assert.equal(home.briefing.spoken, 'Today.\n\nJust one thing.\n\nSchedule. 09:00 to 10:00, Standup.');
+  let home = await d.get(`/api/home?date=${today}`);
+  // No callout: the rule-based script (greeting, sections as sentences, times in words).
+  assert.match(home.briefing.spoken, /^Good morning\./);
+  assert.match(home.briefing.spoken, /Just one thing\.\n\nThere's one thing on the calendar today\. At nine o'clock, Standup\./);
+  for (const bad of ['Schedule.', '|', '**', '09:00']) assert.ok(!home.briefing.spoken.includes(bad), `"${bad}" in: ${home.briefing.spoken}`);
+  // With the brief's own "Read aloud" callout: that is spoken, and the page's body doesn't show it.
+  const note = path.join(d.vault, 'Secretary', 'Briefings', `Briefing ${today}.md`);
+  fs.appendFileSync(note, '\n> [!quote]- Read aloud\n> Good morning. Just standup at 09:00 & then you\'re free.\n');
+  home = await d.get(`/api/home?date=${today}`);
+  assert.equal(home.briefing.spoken, "Good morning. Just standup at nine o'clock and then you're free.");
+  assert.equal(home.briefing.summary, 'Just one thing.');
+  assert.ok(!/Read aloud|\[!quote\]|you're free/.test(home.briefing.body), home.briefing.body);
+  assert.match(home.briefing.body, /Standup/);
 });
 
 test('dashboard: the latest triage carries the spoken text for Read aloud', async (t) => {
@@ -767,7 +791,7 @@ test('dashboard: the latest triage carries the spoken text for Read aloud', asyn
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: defaultSettings().timezone }).format(new Date());
   await d.sb.run(['note', 'new', '--type', 'triage', '--title', `Triage ${today}`, '--field', `date=${today}`, '--body', '# Inbox triage\n\nTwo need a reply.\n\n## Reply (2)\n- **Jane Doe**: Q3 sign-off\n- **Sam**: [[Lease]] renewal']);
   const inbox = await d.get('/api/inbox');
-  assert.equal(inbox.triage.spoken, 'Inbox triage.\n\nTwo need a reply.\n\nReply (2). Jane Doe: Q3 sign-off. Sam: Lease renewal.');
+  assert.equal(inbox.triage.spoken, "Here's your inbox.\n\nTwo need a reply.\n\nTwo threads need a reply. Jane Doe: Q3 sign-off. Sam: Lease renewal.");
 });
 
 test('skills: the core skill reads aloud with sec speak, never in scheduled runs', () => {

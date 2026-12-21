@@ -18,7 +18,7 @@ backends", "Several inboxes" and "Bank sync" below.
 ## Profile
 | Key | Default | Meaning |
 |---|---|---|
-| `name` | — | How drafts are signed / how to refer to the user |
+| `name` | — | How drafts are signed / how to refer to the user; its first word greets them in spoken briefs ("Good morning, Casey") |
 | `timezone` | system zone | IANA zone used for all dates |
 | `work_days` | mon–fri | Days meetings may be scheduled |
 | `work_start` / `work_end` | 09:00 / 17:00 | Default scheduling window |
@@ -245,7 +245,7 @@ Briefings, and in the dashboard anything with a Read aloud button, can be read t
 | `tts_elevenlabs_voice_id` | (blank) | The ElevenLabs voice. Settings lists the voices on your account (read on this computer with your key); you can still type an ID. Needed for `elevenlabs` |
 | `tts_elevenlabs_model` | eleven_multilingual_v2 | The ElevenLabs model ID |
 | `tts_fallback` | true | When ElevenLabs fails (no key, out of quota, rate limited, a bad key, down), Kokoro reads instead if its server answers, then the browser voice in the dashboard; a failing Kokoro falls back to the browser too. Each fallback writes a `tts_fallback` row to Log.md naming who read and why (the dashboard writes one per kind of fallback every few minutes, and skips ElevenLabs for 5 minutes after a quota, rate-limit or key error) |
-| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in scheduled runs |
+| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in scheduled runs. Every way of reading a brief aloud (this, `sec speak --briefing`, the dashboard's Read the briefing aloud) speaks the brief's *Read aloud* callout, written for the ear; an older brief without one gets a spoken script made from its sections (greeting, sentences, times and money in words) |
 
 **Where Kokoro comes from** (`tts_provider: kokoro`), in this order:
 1. **engram**, when it is running: its `GET /v1/audio/voices` on `http://127.0.0.1:8765` (or the URL in `~/.engram.json`) answers with an `engram` key, and it reads in its own process. The secretary loads no model of its own then.

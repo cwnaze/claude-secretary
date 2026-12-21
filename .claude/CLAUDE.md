@@ -92,6 +92,10 @@ skills/secretary/scripts/lib/
                 `setup()` (Settings' Set up = POST /api/voice/setup, or `sec speak setup --confirmed`); reads load it with
                 downloads off; voice mixes as extra .bin files; MP3 via ffmpeg or lazily installed lamejs. Every outside
                 step is in `deps` (tests fake them: never a real install or download)
+  speech-script.mjs  what a brief sounds like (#109): spokenSection() (the note's `> [!quote]- Read aloud` callout), forTheEar()
+                (times, dates, money, %, units, abbreviations, symbols in words; emoji/Markdown out), spokenBrief() (rule-based
+                script for briefs with no callout: greeting by kind + `name`, sections as spoken transitions), briefingSpeech(),
+                spokenTriage(). Used by `sec speak --briefing|--note` and dashboard.mjs `spoken`. Tests: test/speech-script.test.mjs
   audio.mjs     plays an MP3 for `sec speak` (afplay / mpg123 / ffplay / mpv / cvlc, argv only; $SECRETARY_AUDIO_PLAYER in tests)
   chat-files.mjs  dashboard chat only (SECRETARY_CHAT_SESSION): the guard's real-path, case-folded checks on file tools and the shell (protected files, sec-only shell)
   server.mjs    `sec ui`: http server (127.0.0.1 unless hosting auth is on), Host check, GET/HEAD except POST /api/settings and POST /api/timelog (allowed Origin + JSON + size cap), serves ui/ + /api/*

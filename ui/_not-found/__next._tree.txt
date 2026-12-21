@@ -5,4 +5,4 @@
 :HL["/fonts/archivo-latin-500-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"/_not-found","h":96,"c":"$Q2"}]]
-0:{"b":"Y3o1B_shc_O8VgL3XL-A-","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"EM8z8WYahXmWQ3zphv0-Y","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
