@@ -22,14 +22,14 @@
 
 import { todayIn } from './tz.mjs';
 import { cacheDir } from './calendar.mjs';
-import { planDay, applyDayPlan, DayPlanError } from './dayplan.mjs';
+import { planDay } from './dayplan.mjs';
 import { logAction } from './vault.mjs';
 import { dismissItem, draftView, HeldError } from './held.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, studyOn, permission } from './config.mjs';
+import { loadConfig, studyOn, permission, GateError } from './config.mjs';
 import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs';
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 import { dashboardTime, TimeError } from './timelog.mjs';
@@ -229,52 +229,72 @@ const planProposals = (plan) => plan.changes.map((c) => (c.op === 'add'
   ? { action: 'add', summary: c.title, start: c.start.slice(0, 16), end: c.end.slice(0, 16), description: 'Planned by the secretary' }
   : { action: 'update', uid: c.event_id || c.uid, start: c.to.start.slice(0, 16), end: c.to.end.slice(0, 16) }));
 
-// The calendar is the plan (#101, #122): with permission_manage_calendar: auto, today's plan is put
-// on the calendar by the dashboard itself, in the background, once per change set. Change sets
-// already tried are kept in the cache (mode 600) so a restart never adds the same events twice.
-function createAutoPlan({ chats, clock }) {
+// The calendar is the plan (#101, #122): with permission_manage_calendar: auto, the dashboard puts
+// today's plan on the calendar by itself. It runs on a timer, never from a page request (reads stay
+// reads). Every change it makes is remembered for the day (cache, mode 600): an event it added is
+// never added again under that title, and an event it moved is not moved again, even when the
+// calendar copy hasn't caught up yet and the plan comes out a little different.
+const AUTO_EVERY_MS = 5 * 60 * 1000;
+const sig = (c) => (c.op === 'add' ? `add:${c.title}` : `move:${c.event_id || c.uid}`);
+function createAutoPlan({ chats, clock, getConfig }) {
   const file = () => path.join(cacheDir(), 'day-plan-applied.json');
   const read = () => { try { const d = JSON.parse(fs.readFileSync(file(), 'utf8')); return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; } catch { return {}; } };
   const write = (d) => { try { fs.mkdirSync(path.dirname(file()), { recursive: true }); fs.writeFileSync(file(), JSON.stringify(d), { mode: 0o600 }); } catch { /* best effort */ } };
   let running = null;
-  return {
-    // Returns this change set's state for the page: 'applying', 'done' or 'failed' (or null: not ours to do).
-    check(cfg, home) {
-      const p = home.day_plan; const s = cfg.settings;
-      if (!p?.enabled || !p.change_id || !p.changes?.length || home.date !== todayIn(s.timezone, clock())) return null;
-      if (permission(s, 'manage_calendar') !== 'auto') return null;
+  const tick = async () => {
+    if (running) return running;
+    running = (async () => {
+      let cfg; try { cfg = getConfig(); } catch { return; }
+      const s = cfg.settings;
+      if (permission(s, 'manage_calendar') !== 'auto') return;
+      const date = todayIn(s.timezone, clock());
+      let plan; try { plan = await planDay(cfg, date, { now: clock() }); } catch { return; }
       const all = read();
-      const key = `${home.date}:${p.change_id}`;
-      if (all[key]) return all[key].status;
-      if (running) return 'applying';
-      all[key] = { status: 'applying', at: new Date(clock()).toISOString() };
-      for (const k of Object.keys(all)) if (k.slice(0, 10) < home.date) delete all[k]; // only today's
-      write(all);
-      running = (async () => {
-        let ok = false; let message = '';
-        try {
-          if (s.calendar_backend === 'remote-ics') {
-            const r = await runAction(cfg, 'day/apply', { date: home.date, expect: p.change_id, confirmed: true }, { now: clock() });
-            ok = !!r.applied || r.applied === 0;
-          } else {
-            const r = await chats.applyChanges(planProposals(p));
-            ok = r.ok; message = r.results.at(-1)?.message || '';
-            // Read the connected calendar again so the plan sees what was just added.
-            try { await runAction(cfg, 'calendar/connector-sync', {}, { now: clock() }); } catch { /* the next sync catches up */ }
-          }
-        } catch (e) { message = e.message; }
-        const d = read(); d[key] = { status: ok ? 'done' : 'failed', at: new Date(clock()).toISOString(), ...(message && !ok ? { message: String(message).slice(0, 300) } : {}) }; write(d);
-        try { logAction(cfg, { action: 'day_plan_applied', target: home.date, summary: ok ? `${p.changes.length} changes put on the calendar by the dashboard (permission auto)` : `not made: ${message}`.slice(0, 300), status: ok ? 'done' : 'failed' }); } catch { /* best effort */ }
-      })().finally(() => { running = null; });
-      return 'applying';
+      for (const k of Object.keys(all)) if (k < date) delete all[k]; // only today's
+      const day = all[date] || (all[date] = { done: [], status: null });
+      const todo = (plan.changes || []).filter((c) => !day.done.includes(sig(c)));
+      if (!plan.change_id || !todo.length) return;
+      // Claimed before the write: a crash mid-way can leave one out, never add one twice.
+      day.done.push(...todo.map(sig)); day.status = 'applying'; write(all);
+      let ok = false; let message = '';
+      try {
+        if (s.calendar_backend === 'remote-ics') {
+          if (todo.length !== plan.changes.length) { ok = true; return; } // the file is the source: a partial set waits for the next plan
+          const r = await runAction(cfg, 'day/apply', { date, expect: plan.change_id, confirmed: true }, { now: clock() });
+          ok = r.applied >= 0;
+        } else {
+          const r = await chats.applyChanges(planProposals({ changes: todo }));
+          ok = r.ok; message = r.results.find((x) => !x.ok)?.message || '';
+          try { await runAction(cfg, 'calendar/connector-sync', {}, { now: clock() }); } catch { /* the next sync catches up */ }
+        }
+      } catch (e) { message = e.message; }
+      finally {
+        const d = read(); const t = d[date] || (d[date] = { done: [] });
+        t.status = ok ? 'done' : 'failed'; if (!ok) t.message = String(message || 'Not every change was made.').slice(0, 300); else delete t.message;
+        write(d);
+        try { logAction(cfg, { action: 'day_plan_applied', target: date, summary: ok ? `${todo.length} changes put on the calendar (permission auto)` : `not all made: ${message}`.slice(0, 300), status: ok ? 'done' : 'failed' }); } catch { /* best effort */ }
+      }
+    })().catch(() => {}).finally(() => { running = null; });
+    return running;
+  };
+  let timer = null;
+  return {
+    tick,
+    start() { if (timer) return; const t0 = setTimeout(tick, 15000); t0.unref?.(); timer = setInterval(tick, AUTO_EVERY_MS); timer.unref?.(); this.t0 = t0; },
+    stop() { clearInterval(timer); clearTimeout(this.t0); timer = null; },
+    // For the page (read only): today's state, 'applying' | 'done' | 'failed' | null.
+    state(cfg, home) {
+      if (permission(cfg.settings, 'manage_calendar') !== 'auto' || home.date !== todayIn(cfg.settings.timezone, clock())) return null;
+      return read()[home.date]?.status || null;
     },
   };
 }
 
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined, kokoro = null, versionInfo = createVersionCheck() } = {}) {
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined, kokoro = null, versionInfo = createVersionCheck(), autoApply = false } = {}) {
   const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
   const chats = chat || createChatManager({ getConfig });
-  const autoPlan = createAutoPlan({ chats, clock });
+  const autoPlan = createAutoPlan({ chats, clock, getConfig });
+  if (autoApply) autoPlan.start();
   const tts = { busy: 0, skip: new Map(), logged: new Map(), clock, local: kokoro || localKokoro() };
   const auth = createAuth(hosting, { fetchImpl, clock });
   const server = http.createServer(async (req, res) => {
@@ -336,10 +356,15 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           if (body.option !== 0) return json(res, 400, { error: 'bad_option', message: 'There is no such option.' });
           const proposals = planProposals(plan);
           if (cfg.settings.calendar_backend === 'remote-ics') {
+            // The day/apply action: the same checks and the upload to the subscribed calendar.
             try {
-              const r = await applyDayPlan(cfg, body.date, { confirmed: true, expect: plan.change_id, now: clock() });
+              const r = await runAction(cfg, 'day/apply', { date: body.date, expect: plan.change_id, confirmed: true }, { now: clock() });
               return json(res, 200, { ok: true, results: [{ ok: true, message: `Made ${r.applied ?? proposals.length} changes.` }], label: 'Put on your calendar' });
-            } catch (e) { if (e instanceof DayPlanError) return json(res, 409, { error: e.code, message: e.message }); throw e; }
+            } catch (e) {
+              if (e instanceof ActionError) return json(res, e.status, { error: e.code, message: e.message });
+              if (e instanceof GateError) return json(res, 409, { error: 'calendar_off', message: 'Calendar changes are off in Settings.' });
+              throw e;
+            }
           }
           try {
             const r = await chats.applyChanges(proposals);
@@ -418,7 +443,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           const date = url.searchParams.get('date');
           if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, 400, { error: 'bad_date', message: 'date must be YYYY-MM-DD' });
           const home = await homeData(cfg, { date, now: clock(), refresh: url.searchParams.get('refresh') === '1' });
-          const auto = autoPlan.check(cfg, home);
+          const auto = autoPlan.state(cfg, home);
           if (auto && home.day_plan) home.day_plan.auto = auto;
           return json(res, 200, { ...home, ...versionInfo() });
         }
@@ -513,7 +538,8 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
       else res.end();
     }
   });
-  server.on('close', () => { links.close(); chats.closeAll(); tts.local.close?.(); }); // close: stops a running npm/ffmpeg of the built-in Kokoro
+  server.autoPlan = autoPlan; // tests drive its tick
+  server.on('close', () => { autoPlan.stop(); links.close(); chats.closeAll(); tts.local.close?.(); }); // close: stops a running npm/ffmpeg of the built-in Kokoro
   return server;
 }
 

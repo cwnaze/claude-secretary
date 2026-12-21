@@ -130,43 +130,70 @@ test('needs input (#120): × puts a draft, a follow-up or a conflict away; Revie
   assert.equal(run('drafts').json.length, 1, 'the draft itself is untouched');
 });
 
-test('auto plan (#122): on auto the dashboard puts today\'s plan on the calendar itself, once; on ask it waits', async (t) => {
+test('auto plan (#122): on auto a timer puts today\'s plan on the calendar, never twice; a page load changes nothing', async (t) => {
   const { home, run } = sandbox(t, ['day_routines=Lunch 30 12:00-13:00', 'day_wake=00:05', 'day_bed=23:55', 'day_wake_weekend=00:05', 'day_bed_weekend=23:55', 'work_days=mon,tue,wed,thu,fri,sat,sun']);
   const ics = path.join(home, 'cal.ics');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: NY }).format(new Date());
-  // Lunch only counts while it's still ahead: put the clock at 00:10 local today.
   const at = zonedToUtc(...today.split('-').map(Number), 0, 10, 0, NY);
   assert.equal(run('ics', 'add', '--summary', 'Class', '--start', `${today}T09:00`, '--end', `${today}T10:00`, '--confirmed').code, 0);
   const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig(), chat: fakeChat(), clock: () => at });
   const port = await listen(server, 0);
   t.after(() => server.close());
-  const home1 = async () => (await (await fetch(`http://127.0.0.1:${port}/api/home`)).json());
-  const first = await home1();
-  assert.equal(first.day_plan.auto, 'applying', JSON.stringify(first.day_plan.changes));
-  for (let i = 0; i < 50 && !/SUMMARY:Lunch/.test(fs.existsSync(ics) ? fs.readFileSync(ics, 'utf8') : ''); i++) await new Promise((r) => setTimeout(r, 100));
-  const st = JSON.parse(fs.readFileSync(path.join(home, '.cache', 'claude-secretary', 'day-plan-applied.json'), 'utf8'));
-  assert.match(fs.existsSync(ics) ? fs.readFileSync(ics, 'utf8') : '', /SUMMARY:Lunch/, JSON.stringify(st));
-  const again = await home1();
-  assert.ok(!again.day_plan.changes.length || again.day_plan.auto === 'done', 'never twice');
-  assert.equal((fs.readFileSync(ics, 'utf8').match(/SUMMARY:Lunch/g) || []).length, 1);
-  // ask: nothing is added by itself.
+  const homeJson = async () => (await (await fetch(`http://127.0.0.1:${port}/api/home`)).json());
+  const lunches = () => (fs.readFileSync(ics, 'utf8').match(/SUMMARY:Lunch/g) || []).length;
+  assert.equal((await homeJson()).day_plan.auto, undefined, 'a GET reads only');
+  assert.equal(lunches(), 0, 'a GET writes nothing');
+  await server.autoPlan.tick();
+  assert.equal(lunches(), 1, 'added without a click');
+  assert.equal((await homeJson()).day_plan.auto, 'done');
+  await server.autoPlan.tick();
+  assert.equal(lunches(), 1, 'never twice');
+  // ask: the timer leaves it to the user.
   assert.equal(run('init', '--non-interactive', '--set', 'permission_manage_calendar=ask', '--set', 'day_routines=Lunch 30 12:00-13:00, Dinner 30 18:00-19:00').code, 0);
-  const asked = await home1();
-  assert.equal(asked.day_plan.auto, undefined);
+  await server.autoPlan.tick();
   assert.ok(!/SUMMARY:Dinner/.test(fs.readFileSync(ics, 'utf8')));
+  assert.equal((await homeJson()).day_plan.auto, undefined);
 });
 
-test('a blocked send followed by its draft shows as the draft only (#122)', async (t) => {
+test('auto plan (#122): on a connector an event already added is not added again when the plan shifts', async (t) => {
+  const { home, run } = sandbox(t, ['day_routines=Lunch 30 12:00-14:00', 'day_wake=00:05', 'day_bed=23:55', 'day_wake_weekend=00:05', 'day_bed_weekend=23:55', 'work_days=mon,tue,wed,thu,fri,sat,sun']);
+  assert.equal(run('init', '--non-interactive', '--set', 'calendar_backend=connector').code, 0);
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: NY }).format(new Date());
+  let now = zonedToUtc(...today.split('-').map(Number), 0, 10, 0, NY);
+  const chat = fakeChat();
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig(), chat, clock: () => now });
+  await listen(server, 0);
+  t.after(() => server.close());
+  await server.autoPlan.tick();
+  assert.equal(chat.calls.length, 1);
+  assert.deepEqual(chat.calls[0].map((c) => c.summary), ['Lunch']);
+  // The calendar copy hasn't caught up and the clock moved: the plan comes out different, Lunch is not added again.
+  now += 12 * 60 * 60 * 1000 + 15 * 60 * 1000;
+  await server.autoPlan.tick();
+  assert.equal(chat.calls.length, 1, JSON.stringify(chat.calls));
+});
+
+test('needs input (#122 review): a travel conflict never moves an event onto another one', () => {
+  const cfg = cfgOf({ calendar_backend: 'connector', day_routines: [], day_travel_min: 15 });
+  const con = (uid, summary, a, b, more = {}) => ({ uid, summary, start: a, end: b, source: 'connector:Google', ...more });
+  const p = planFromEvents(cfg, '2026-12-21', [con('den', 'Dentist', T(10, 15), T(11), { location: 'Clinic' }), con('mom', 'Call Mom', T(11), T(11, 30)), con('su', 'Standup', T(11, 30), T(12), { others: 4 })]);
+  const c = p.conflicts.find((x) => x.item === 'Travel from Dentist');
+  assert.ok(!c.options.some((o) => /^Move/.test(o.label)), JSON.stringify(c.options.map((o) => o.label)));
+  assert.equal(c.options[0].label, 'Start "Call Mom" at 11:15');
+});
+
+test('a blocked send followed by a draft to the same person shows as the draft only (#122)', async (t) => {
   const { run } = sandbox(t);
-  const block = (action) => run('log', '--action', action, '--target', 'sec (Bash)', '--summary', 'blocked by guard', '--status', 'blocked');
-  assert.equal(run('email', 'draft', '--to', 'a@example.com', '--subject', 'Earlier', '--text', 'x').code, 0);
-  assert.equal(block('send_email').code, 0, 'a block after an unrelated draft stays');
+  const block = (action, to = '') => run('log', '--action', action, '--target', 'sec (Bash)', '--summary', `blocked by guard${to ? ` (to ${to})` : ''}`, '--status', 'blocked');
+  assert.equal(run('email', 'draft', '--to', 'jo@example.com', '--subject', 'Earlier', '--text', 'x').code, 0);
+  assert.equal(block('send_email', 'jo@example.com').code, 0, 'a draft before the block doesn\'t count');
+  assert.equal(block('send_email').code, 0, 'no recipients: never folded');
   assert.equal(block('manage_calendar').code, 0);
   const { get } = await serve(t, fakeChat());
-  let h = (await get('/api/home')).json;
-  assert.deepEqual(h.blocked.map((r) => r.action).sort(), ['manage_calendar', 'send_email']);
-  assert.equal(run('email', 'draft', '--to', 'jo@example.com', '--subject', 'Re: lunch', '--text', 'Hi').code, 0);
-  h = (await get('/api/home')).json;
-  assert.deepEqual(h.blocked.map((r) => r.action), ['manage_calendar'], 'the send became the draft; other blocks stay');
-  assert.equal(h.drafts.length, 2);
+  const actions = async () => (await get('/api/home')).json.blocked.map((r) => `${r.action}${/\(to/.test(r.summary) ? '+to' : ''}`).sort();
+  assert.deepEqual(await actions(), ['manage_calendar', 'send_email', 'send_email+to']);
+  assert.equal(run('email', 'draft', '--to', 'sam@example.com', '--subject', 'Other', '--text', 'y').code, 0);
+  assert.deepEqual(await actions(), ['manage_calendar', 'send_email', 'send_email+to'], 'a draft to someone else doesn\'t count');
+  assert.equal(run('email', 'draft', '--to', 'Jo@Example.com', '--subject', 'Re: lunch', '--text', 'Hi').code, 0);
+  assert.deepEqual(await actions(), ['manage_calendar', 'send_email'], 'the send to Jo became the draft; the rest stay');
 });

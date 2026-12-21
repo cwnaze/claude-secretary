@@ -78,6 +78,11 @@ export function ReadAloud({ text, label = 'Read aloud', fresh = false, override,
     const onFirst = (e: Event) => {
       const t = e.target as Element | null;
       if (t?.closest?.('[data-skip-auto]')) return;
+      // Keys: only Enter or Space, and not while typing (Tab to "Not now", the chat box).
+      if (e.type === 'keydown') {
+        const k = (e as KeyboardEvent).key;
+        if ((k !== 'Enter' && k !== ' ') || t?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      } else if (t?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
       // A press on the Read aloud button itself: the button starts it, once.
       if (t?.closest?.('[data-read-aloud]')) { off = true; cleanup(); setWaiting(false); autoDone.current?.(); return; }
       go();
@@ -110,7 +115,7 @@ export function ReadAloud({ text, label = 'Read aloud', fresh = false, override,
       </button>
       {view && !view.ready && view.message && !line && <span className={s.note}>{view.message}</span>}
       {waiting && phase === 'idle' && auto && (
-        <span className={s.note}>A new briefing: it plays when you click or press a key anywhere. <button type="button" className="textlink" data-quiet data-skip-auto onClick={skip}>Not now</button></span>
+        <span className={s.note}>A new briefing: it plays when you click anywhere on the page. <button type="button" className="textlink" data-quiet data-skip-auto onClick={skip}>Not now</button></span>
       )}
       <span className={s.note} data-error={line?.error ? 'true' : undefined} role="status">{line?.text}</span>
     </div>

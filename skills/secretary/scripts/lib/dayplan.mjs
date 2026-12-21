@@ -254,13 +254,15 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
           const trip = addAt(label, t.start, t.end);
           const dur = clash.end - clash.start;
           const options = [];
+          // A move only to time that is free (other than the event itself): never onto another event.
+          const freeFor = (a, b) => a >= wake && b <= bed && !busyAll(clash).some((x) => overlap(x, { start: a, end: b }));
           if (canEdit(clash)) {
             if (side === 'to') {
               if (t.start - clash.start >= 5 * MIN) options.push({ ...moveTo(clash, clash.start, t.start, `End "${clash.title}" at ${hm(t.start, tz)}`), changes: [...moveTo(clash, clash.start, t.start).changes, trip] });
-              options.push({ ...moveTo(clash, t.start - dur, t.start, `Move "${clash.title}" to ${span(t.start - dur, t.start)}`), changes: [...moveTo(clash, t.start - dur, t.start).changes, trip] });
+              if (freeFor(t.start - dur, t.start)) options.push({ ...moveTo(clash, t.start - dur, t.start, `Move "${clash.title}" to ${span(t.start - dur, t.start)}`), changes: [...moveTo(clash, t.start - dur, t.start).changes, trip] });
             } else {
               if (clash.end - t.end >= 5 * MIN) options.push({ ...moveTo(clash, t.end, clash.end, `Start "${clash.title}" at ${hm(t.end, tz)}`), changes: [...moveTo(clash, t.end, clash.end).changes, trip] });
-              options.push({ ...moveTo(clash, t.end, t.end + dur, `Move "${clash.title}" to ${span(t.end, t.end + dur)}`), changes: [...moveTo(clash, t.end, t.end + dur).changes, trip] });
+              if (freeFor(t.end, t.end + dur)) options.push({ ...moveTo(clash, t.end, t.end + dur, `Move "${clash.title}" to ${span(t.end, t.end + dur)}`), changes: [...moveTo(clash, t.end, t.end + dur).changes, trip] });
             }
           } else options.push({ label: `Add the ${travel} min trip anyway`, changes: [trip] });
           if (options.length < 2) options.push(leave('No travel block'));

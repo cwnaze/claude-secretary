@@ -538,7 +538,7 @@ async function main() {
     const hosting = hostingConfig({ pointer: readPointer() || {}, env: process.env });
     const host = String(flags.host || process.env.SECRETARY_HOST || '127.0.0.1');
     checkServe(hosting, host); // refuses a public address or a non-loopback bind with no auth
-    const server = createServer({ hosting });
+    const server = createServer({ hosting, autoApply: true });
     const port = await listen(server, Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
     // What runs here, for `sec update` and `sec ui restart`; removed on a clean exit.
     try { recordDashboard({ port, host, version: versionAt(PKG_ROOT) }); } catch (e) { console.error(`(could not record the running dashboard: ${e.message})`); }
