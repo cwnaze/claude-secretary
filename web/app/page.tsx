@@ -30,23 +30,15 @@ function useStudy(): Extract<StudyData, { enabled: true }> | null {
   return st.status === 'ready' && st.data.enabled ? st.data : null;
 }
 
-// One column below 1360px: the agenda then sits after the inbox line instead of under the dial.
-function useNarrow(): boolean {
-  const [n, setN] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 1359px)');
-    const on = () => setN(mq.matches); on();
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return n;
-}
-
 export default function Home() {
   const [date, setDate] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [open, setOpen] = useState<CalEvent | null>(null);
   const [hover, setHover] = useState<string | null>(null);
+  // Clock or agenda (#123), remembered on this browser.
+  const [view, setView] = useState<'clock' | 'agenda'>('clock');
+  useEffect(() => { try { if (localStorage.getItem('secretary.day.view') === 'agenda') setView('agenda'); } catch { /* private mode */ } }, []);
+  const chooseView = (v: 'clock' | 'agenda') => { setView(v); try { localStorage.setItem('secretary.day.view', v); } catch { /* private mode */ } };
   const [pending, setPending] = useState<string | null>(null);
   const [trackError, setTrackError] = useState<string | null>(null);
   const [early, setEarly] = useState<Early | null>(null);
@@ -54,7 +46,6 @@ export default function Home() {
   const [refresh, setRefresh] = useState(0);
   const state = useHome(ready ? date : null, refresh);
   const study = useStudy();
-  const narrow = useNarrow();
 
   // The dashboard's second write (after Settings): one start/finish row in today's Time log note.
   // The server records its own clock and checks the block is on today's calendar.
@@ -131,10 +122,9 @@ export default function Home() {
   if (!data || !day) return (<><TopBar current="/" /><Loading label="Loading your day" columns="minmax(0, 620px) minmax(0, 1fr)" /></>);
 
   const { weekday, nth } = dayName(data.date);
-  const timed = day.placed.length;
   const openEvent = (p: Placed) => setOpen(p.e);
   const track = (p: Placed, a: TrackAction) => onTrack(p, a, day);
-  const agenda = <Agenda data={data} day={day} hover={hover} onHover={setHover} onOpen={setOpen} onTrack={track} pending={pending} trackError={trackError} onRefresh={onRefresh} refreshing={refreshing} />;
+  const agenda = <Agenda embedded data={data} day={day} hover={hover} onHover={setHover} onOpen={setOpen} onTrack={track} pending={pending} trackError={trackError} onRefresh={onRefresh} refreshing={refreshing} />;
 
   return (
     <>
@@ -143,19 +133,25 @@ export default function Home() {
         <div className={`${s.left} stagger`}>
           <section className={`panel ${s.dial}`} aria-labelledby="day-title">
             <div className="plabel">
-              <span>the day, as a sky</span>
-              <b>24 h · {timed === 0 ? 'no events' : `${timed} lit`}</b>
+              <span>{view === 'clock' ? 'the day, as a sky' : 'the day, in order'}</span>
+              {/* One card, two views of the same day (#123): the clock or the agenda list. */}
+              <div className={`segment ${s.viewSwitch}`} role="radiogroup" aria-label="Show the day as">
+                {(['clock', 'agenda'] as const).map((v) => (
+                  <label key={v}><input type="radio" name="day-view" checked={view === v} onChange={() => chooseView(v)} /><span>{v === 'clock' ? 'Clock' : 'Agenda'}</span></label>
+                ))}
+              </div>
             </div>
-            <Dial
-              day={day} hover={hover} onHover={setHover} onOpen={openEvent}
-              center={day.isToday ? { big: hhmm(day.nowMin), small: 'now' } : { big: weekday.slice(0, 3), small: data.date.slice(5).replace('-', ' · ') }}
-            />
+            {view === 'clock' ? (
+              <Dial
+                day={day} hover={hover} onHover={setHover} onOpen={openEvent}
+                center={day.isToday ? { big: hhmm(day.nowMin), small: 'now' } : { big: weekday.slice(0, 3), small: data.date.slice(5).replace('-', ' · ') }}
+              />
+            ) : <div className={s.agendaView}>{agenda}</div>}
             <div className={s.dialFoot}>
               <h1 id="day-title" className={s.dayTitle}>{weekday} <em>{nth}</em></h1>
               <Stepper isToday={day.isToday} onPrev={stepper.prev} onNext={stepper.next} onToday={stepper.today} />
             </div>
           </section>
-          {!narrow && agenda}
         </div>
 
         <div className={`${s.right} stagger`}>
@@ -165,7 +161,6 @@ export default function Home() {
           <HeldPanel data={data} today={today} onChanged={() => setRefresh((n) => n + 1)} />
           {/* Ledger, study and people live on their own tabs (#103): one quiet line links to them. */}
           <GlanceLine data={data} study={study} />
-          {narrow && agenda}
           <BriefingPanel data={data} today={today} />
         </div>
       </main>

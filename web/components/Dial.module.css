@@ -3,3 +3,13 @@
 .sky:focus-visible { outline-offset: 6px; border-radius: 50%; }
 .canvas { display: block; touch-action: manipulation; }
 .canvas[data-pointer] { cursor: pointer; }
+
+/* The hovered event's name and time (#123), by the pointer; from the keyboard, under the center. */
+.sky { position: relative; }
+.tip { position: absolute; z-index: 2; pointer-events: none; transform: translate(14px, 14px); max-width: 240px;
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 10px;
+  background: var(--panel-top); border: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
+.tip[data-flip] { transform: translate(calc(-100% - 14px), 14px); }
+.tip[data-kbd] { transform: translate(-50%, 0); text-align: center; }
+.tip b { font: 600 14px/1.25 var(--sans); color: var(--headline); overflow-wrap: anywhere; }
+.tip span { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); overflow-wrap: anywhere; }

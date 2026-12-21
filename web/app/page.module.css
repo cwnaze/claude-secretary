@@ -9,6 +9,10 @@
 .dial { display: flex; flex-direction: column; gap: 12px; min-height: 784px; }
 .dial > :global(.plabel) { flex: none; }
 .dial > div:nth-child(2) { flex: 1 1 auto; display: grid; place-items: center; }
+.viewSwitch { margin-left: auto; }
+.viewSwitch span { padding: 4px 12px; font: 500 13px/1.3 var(--sans); letter-spacing: 0; text-transform: none; }
+/* The agenda in the dial's place: the list fills the card and scrolls inside it when long. */
+.agendaView { align-self: stretch; place-items: stretch !important; display: block !important; overflow-y: auto; max-height: 560px; overscroll-behavior: contain; }
 .dialFoot { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .dayTitle { font: 900 clamp(38px, 3.8vw, 54px)/0.95 var(--sans); letter-spacing: -0.03em; color: var(--headline); }
 .dayTitle em { display: block; font: 400 italic 0.97em/1 var(--serif); letter-spacing: 0; color: var(--body); }

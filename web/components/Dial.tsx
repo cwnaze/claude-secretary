@@ -135,6 +135,7 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
       const lit = new Map<string, { p: Placed; rings: number[] }>();
       for (const p of d.placed) lit.set(p.key, { p, rings: ringsOf(p) });
 
+      const halo: { x: number; y: number; hue: RGB; b: number }[] = [];
       for (let ring = 0; ring < RINGS; ring++) {
         const R = ringR(ring);
         for (let i = 0; i < POINTS; i++) {
@@ -172,7 +173,8 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
               else if (isCur) { col = rgba(hue, 0.95 * prog); r = mix(4, 5.2) * k * z; ring2 = rgba(pal.accent, 0.95 * prog); }
               else if (d.gone(p.end)) { col = rgba(hue, mix(p.meal ? 0.3 : 0.38, 0.8) * prog); r = mix(3.4, 4.4) * k * z; }
               else { col = rgba(hue, mix(p.meal ? 0.62 : 0.9, 1) * prog); r = mix(3.7, 4.8) * k * z; }
-              if (b > 0.5 && !cancelled && !isCur) ring2 = rgba(pal.accent, 0.9 * prog * Math.min(1, b * 1.4));
+              // Hover (#123): no ring; the stars glow in their own hue and a line of light joins them (below).
+              if (b > 0.02 && !cancelled) halo.push({ x: C + Math.cos(ang) * (R + off) + sx, y: C + Math.sin(ang) * (R + off) + sy, hue, b: b * prog });
               hollow = !p.e.busy && !cancelled;
               break;
             }
@@ -188,6 +190,22 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
           if (ring2) { ctx.beginPath(); ctx.arc(x, y, r + 1.8 * k, 0, Math.PI * 2); ctx.strokeStyle = ring2; ctx.lineWidth = 1.3 * k; ctx.stroke(); }
         }
       }
+
+      // The hovered event as a constellation: a thread of light along its ring through its span,
+      // in its own hue, and a soft glow on each of its stars.
+      for (const { p, rings } of lit.values()) {
+        const b = st.bloom.get(p.key) ?? 0;
+        if (b < 0.02 || p.e.status === 'CANCELLED') continue;
+        const hue = p.meal ? pal.headline : pal.tones[p.tone] ?? pal.body;
+        const a0 = (p.start / 1440) * Math.PI * 2 - Math.PI / 2; const a1 = (Math.min(p.end, 1440) / 1440) * Math.PI * 2 - Math.PI / 2;
+        for (const ring of rings) {
+          if (!(ring < 3 || ring === MEAL_RING)) continue;
+          ctx.beginPath(); ctx.arc(C, C, ringR(ring), a0, Math.max(a1, a0 + 0.02));
+          ctx.strokeStyle = rgba(hue, 0.55 * b); ctx.lineWidth = 1.4 * k; ctx.lineCap = 'round';
+          ctx.shadowColor = rgba(hue, 0.9 * b); ctx.shadowBlur = 10 * k; ctx.stroke(); ctx.shadowBlur = 0;
+        }
+      }
+      for (const h of halo) glow(h.x, h.y, 16 * k, h.hue, 0.5 * h.b);
 
       // Deadlines: a small diamond on the fifth ring at the due time.
       for (const e of d.deadlines) {
@@ -299,12 +317,14 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
     setKbd(n); onHover(order[n].key);
   };
   const focused = order.find((p) => p.key === hover);
+  // Where the pointer is over the sky, for the label that names the hovered event (#123).
+  const [tipAt, setTipAt] = useState<{ x: number; y: number } | null>(null);
 
   return (
     <div className={s.wrap} ref={wrap}>
       <div
         className={s.sky} tabIndex={order.length ? 0 : -1} role="group"
-        aria-label={`Day dial: ${order.length} timed ${order.length === 1 ? 'event' : 'events'}. Arrow keys step through them, Enter opens one. The agenda lists the same events.`}
+        aria-label={`Day dial: ${order.length} timed ${order.length === 1 ? 'event' : 'events'}. Arrow keys step through them, Enter opens one. The Agenda view lists the same events.`}
         style={{ width: size || undefined, height: size || undefined }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); step(1); }
@@ -317,11 +337,22 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
         <canvas
           ref={canvas} className={s.canvas} aria-hidden="true"
           style={{ width: size, height: size }}
-          onPointerMove={(e) => { const p = hit(e); if ((p?.key ?? null) !== hover) onHover(p?.key ?? null); }}
-          onPointerLeave={() => onHover(null)}
+          onPointerMove={(e) => {
+            const p = hit(e); if ((p?.key ?? null) !== hover) onHover(p?.key ?? null);
+            const r = e.currentTarget.getBoundingClientRect(); setTipAt({ x: e.clientX - r.left, y: e.clientY - r.top });
+          }}
+          onPointerLeave={() => { onHover(null); setTipAt(null); }}
           onClick={(e) => { const p = hit(e); if (p) onOpen(p); }}
           data-pointer={hover ? true : undefined}
         />
+        {/* What the hovered (or arrow-key) event is: by the pointer, or under the center from the keyboard. */}
+        {focused && (
+          <div className={s.tip} aria-hidden="true" data-flip={tipAt && size && tipAt.x > size * 0.6 ? true : undefined}
+            style={tipAt ? { left: tipAt.x, top: tipAt.y } : { left: '50%', top: '66%' }} data-kbd={tipAt ? undefined : true}>
+            <b>{focused.e.summary || 'Untitled'}</b>
+            <span>{hhmm(focused.start)}–{hhmm(focused.end)}{focused.e.location ? ` · ${focused.e.location}` : ''}</span>
+          </div>
+        )}
       </div>
       <p className="visually-hidden" aria-live="polite">
         {focused ? `${focused.e.summary || 'Untitled'}, ${hhmm(focused.start)} to ${hhmm(focused.end)}` : ''}

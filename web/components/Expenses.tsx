@@ -9,7 +9,7 @@ import { Outcome, RunButton, useAction } from './Action';
 import { andList } from './Fold';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
-import { type Use, budgetUse } from '@/lib/spend';
+import { budgetUse } from '@/lib/spend';
 import { dayAndDate, dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
 import type { BankSync, Expense, ExpensesData, Goal, Invoice } from '@/lib/types';
 import { burst } from '@/lib/sky';
@@ -25,6 +25,10 @@ const sumLine = (totals: Record<string, number>, skip?: string) =>
   Object.entries(totals).filter(([c]) => c !== skip).map(([c, v]) => money(v, c)).join(' + ');
 
 // The month lives in ?month= so a reload or a bookmark keeps it.
+// YYYY-MM-DD plus n days, and a month's last day (UTC dates: no zone involved).
+const addDaysIso = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const lastOfMonth = (m: string) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
+
 function readMonth(): string | null {
   const m = new URLSearchParams(window.location.search).get('month');
   return m && /^\d{4}-(0[1-9]|1[0-2])$/.test(m) ? m : null;
@@ -57,6 +61,13 @@ export function Expenses() {
     for (const e of data?.expenses ?? []) { const k = e.date ?? ''; m.set(k, [...(m.get(k) ?? []), e]); }
     return [...m.entries()];
   }, [data]);
+  // The ledger shows the last 7 days of spending (#123); See the whole month opens the rest.
+  const [allDays, setAllDays] = useState(false);
+  useEffect(() => { setAllDays(false); }, [data?.month]);
+  const cutoff = data ? addDaysIso(data.month === data.current_month ? data.today : lastOfMonth(data.month), -6) : '';
+  const recentOnly = days.some(([date]) => !date || date < cutoff);
+  const shownDays = allDays || !recentOnly ? days : days.filter(([date]) => date && date >= cutoff);
+  const hiddenCount = allDays || !recentOnly ? 0 : days.filter(([date]) => !date || date < cutoff).reduce((t, [, l]) => t + l.length, 0);
 
   if (state.status === 'not_set_up') {
     return (
@@ -167,19 +178,13 @@ export function Expenses() {
             </ul>
           </section>
 
-          {d.categories.some((c) => c.spent > 0) && (
+          {(d.categories.some((c) => c.spent > 0) || budgeted.length > 0) && (
             <div className={s.part} data-stale={stale || undefined}>
               <h2 className={s.h2}>Where it went</h2>
-              <SpendDonut categories={d.categories} cur={cur} label={`Spending in ${monthLabel(d.month)}`} />
-              {others && <p className={s.note}>Category totals only count {cur}; spending in other currencies is listed in the ledger.</p>}
-            </div>
-          )}
-
-          {budgeted.length > 0 && (
-            <div className={s.part}>
-              <h2 className={s.h2}>Budget by category</h2>
-              <ul data-rows>{budgeted.map((u) => <Meter key={u.category} u={u} cur={cur} />)}</ul>
+              {/* One chart (#123): the split by category and, on the outer ring, each budget. */}
+              <SpendDonut categories={d.categories} cur={cur} budgets={budgeted} label={`Spending in ${monthLabel(d.month)}`} />
               {d.budget && <p className={s.open}><a href={obsidian(d.vault, d.budget.path)}>Open the budget in Obsidian</a></p>}
+              {others && <p className={s.note}>Category totals only count {cur}; spending in other currencies is listed in the ledger.</p>}
             </div>
           )}
 
@@ -217,17 +222,20 @@ export function Expenses() {
           {d.unreadable.length > 0 && (
             <p className={s.alert}>{d.unreadable.length === 1 ? 'One expense has' : `${d.unreadable.length} expenses have`} an amount that isn&rsquo;t a number, so {d.unreadable.length === 1 ? 'it isn’t' : 'they aren’t'} counted. Fix the <code>amount</code> in Obsidian.</p>
           )}
+          {d.expenses.length > 0 && shownDays.length === 0 && (
+            <p className={s.empty}>Nothing spent in the last 7 days.</p>
+          )}
           {d.expenses.length === 0 ? (
             <p className={s.empty}>
               Nothing logged in {monthName(d.month)}{isCurrent ? ' yet. Share a receipt with Claude and it lands here.' : '.'}
             </p>
           ) : (
             <div className={s.tableWrap}>
-              <table className={s.table}>
+              {shownDays.length > 0 && <table className={s.table}>
                 <thead>
                   <tr><th scope="col">Vendor</th><th scope="col" className={s.opt}>Category</th><th scope="col" className={s.opt}>Paid with</th><th scope="col"><span className="visually-hidden">Status</span></th><th scope="col" className={s.num}>Amount</th></tr>
                 </thead>
-                {days.map(([date, list]) => (
+                {shownDays.map(([date, list]) => (
                   <tbody key={date || 'undated'} data-rows>
                     <tr className={s.dayRow}>
                       <th scope="rowgroup" colSpan={4}>{date ? (isCurrent && relativeDay(date, d.today).match(/^(today|yesterday)$/) ? cap(relativeDay(date, d.today)) : dayTitle(date)) : 'No date'}</th>
@@ -250,7 +258,12 @@ export function Expenses() {
                     ))}
                   </tbody>
                 ))}
-              </table>
+              </table>}
+              {recentOnly && (
+                <button type="button" className={s.seeMore} aria-expanded={allDays} onClick={() => setAllDays((v) => !v)}>
+                  {allDays ? 'Show only the last 7 days' : <>See the whole month <small>{hiddenCount} more {hiddenCount === 1 ? 'expense' : 'expenses'}</small></>}
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -308,11 +321,6 @@ export function ProgressMeter({ label, value, max, cur, tone, status, extra, chi
   );
 }
 
-function Meter({ u, cur }: { u: Use; cur: string }) {
-  const tone = u.level === 'over' ? 'alert' : u.level === 'near' ? 'due' : undefined;
-  const status = u.level === 'over' ? `${money(u.spent - u.limit, cur)} over` : u.level === 'near' ? `${Math.round(u.ratio * 100)}% used` : `${money(u.limit - u.spent, cur)} left`;
-  return <ProgressMeter label={cap(u.category)} value={u.spent} max={u.limit} cur={cur} tone={tone} status={status} />;
-}
 
 /* ---------- Savings goals (#71) ---------- */
 
