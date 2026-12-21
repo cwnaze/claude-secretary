@@ -7,6 +7,9 @@
 // in `calendar_feeds` instead (see settings.md).
 
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 // EKAuthorizationStatus: 0 not determined, 1 restricted, 2 denied, 3 full access, 4 write-only
 const ACCESS = { 0: 'not_determined', 1: 'restricted', 2: 'denied', 3: 'granted', 4: 'write_only' };
@@ -71,10 +74,76 @@ function osa(args, timeout = 30000) {
 
 export function accessName(code) { return ACCESS[code] || 'unknown'; }
 
+export class AppleAccessError extends Error {
+  constructor(message, access) { super(message); this.access = access; }
+}
+
 function accessError(code) {
   const name = accessName(code);
   if (name === 'granted') return null;
-  return new Error(`Apple Calendar access is ${name}. Run \`sec apple access\` to ask for it, or allow it in System Settings → Privacy & Security → Calendars (Full Access) for the app running Claude Code.`);
+  return new AppleAccessError(`Apple Calendar access is ${name}. Run \`sec apple access\` to ask for it, or allow it in System Settings → Privacy & Security → Calendars (Full Access) for the app running Claude Code.`, name);
+}
+
+// ---------- the saved copy for scheduled runs (#129) ----------
+//
+// macOS gives calendar access to the app responsible for the process: `sec apple access` in a
+// terminal grants it to that terminal. A scheduled brief starts from launchd with no terminal, so it
+// can never read Calendar.app itself. Every read that does have access saves the next 14 days here
+// (mode 600, next to the feed cache), and a read without access uses that copy instead.
+
+export const AHEAD_DAYS = 14;
+const REFRESH_MS = 60 * 60000;
+export const appleCachePath = () => path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'claude-secretary', 'apple-events.json');
+
+export function readAppleCache() {
+  try {
+    const j = JSON.parse(fs.readFileSync(appleCachePath(), 'utf8'));
+    return j && Array.isArray(j.events) && Number.isFinite(j.from) && Number.isFinite(j.to) ? j : null;
+  } catch { return null; }
+}
+
+function writeAppleCache(obj) {
+  const f = appleCachePath();
+  fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
+  const tmp = `${f}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 });
+  fs.renameSync(tmp, f);
+}
+
+const ago = (ms) => { const m = Math.round(ms / 60000); return m < 90 ? `${m} min ago` : m < 36 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+
+// Events from Calendar.app for [fromMs, toMs), or from the saved copy when this process has no access.
+// `read` is readAppleEvents (tests pass their own). Returns { events, warning? }; throws only when
+// there's no access and no copy covers the time asked for.
+export function appleEventsWithCache(fromMs, toMs, { calendars = [], read = readAppleEvents, now = Date.now(), scheduled = process.env.SECRETARY_SCHEDULED === '1' } = {}) {
+  try {
+    const events = read(fromMs, toMs, { calendars });
+    const cache = readAppleCache();
+    const key = JSON.stringify(calendars);
+    if (!cache || cache.calendars !== key || now - cache.fetched_at > REFRESH_MS || cache.to < now + (AHEAD_DAYS - 1) * 86400000) {
+      try {
+        const from = now - 86400000; const to = now + AHEAD_DAYS * 86400000;
+        const ahead = fromMs <= from && toMs >= to ? events.filter((e) => e.end > from && e.start < to) : read(from, to, { calendars });
+        writeAppleCache({ fetched_at: now, from, to, calendars: key, events: ahead });
+      } catch { /* the copy is a convenience */ }
+    }
+    return { events };
+  } catch (e) {
+    if (!(e instanceof AppleAccessError)) throw e;
+    const cache = readAppleCache();
+    const why = scheduled
+      ? 'scheduled runs start without an app that macOS lets read Calendar.app'
+      : `this app has no Calendar access (${e.access})`;
+    if (cache && cache.calendars === JSON.stringify(calendars) && cache.from <= fromMs && cache.to > fromMs) {
+      const events = cache.events.filter((x) => x.end > fromMs && x.start < toMs);
+      const short = cache.to < toMs ? `, up to ${new Date(cache.to).toISOString().slice(0, 10)}` : '';
+      return { events, warning: `Apple Calendar from a saved copy (${ago(now - cache.fetched_at)}${short}): ${why}.` };
+    }
+    if (scheduled) {
+      throw new AppleAccessError('Apple Calendar not read: scheduled runs can\'t read Calendar.app directly (macOS gives calendar access to the app you granted it to), and there is no saved copy yet. Open the dashboard or run `sec ics list` in your terminal once to save one, or add your iCloud calendars as calendar_feeds.', e.access);
+    }
+    throw e;
+  }
 }
 
 export function appleAccess({ request = false } = {}) {
