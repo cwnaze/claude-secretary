@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   speakable, chunks, synthesize, validateTtsSettings, ttsView, fallbackChain, scrubElevenKey, validElevenKey, kokoroUrlError, TtsError, SKIP_MS,
-  ttsStatus, listVoices, kokoroSource, forgetProbes, PROBE_TTL, logFallback,
+  ttsStatus, listVoices, kokoroSource, forgetProbes, PROBE_TTL, logFallback, forgetWarms,
 } from '../skills/secretary/scripts/lib/tts.mjs';
 import { createLocalKokoro, parseVoice, mixVoices, encodeWithLame, encodeWithFfmpeg, runNpm, stopChildren, runningChildren, ffmpegDeadline, installArgs, RUNTIME, ENCODER, SIZES_MB, layout } from '../skills/secretary/scripts/lib/kokoro-local.mjs';
 import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
@@ -874,4 +874,84 @@ test('tts: the request\'s abort signal reaches the built-in Kokoro\'s encode, an
   assert.equal(f.calls.encodeOpts.signal, ctrl.signal);
   ctrl.abort();
   await assert.rejects(synthesize(kcfg(), 'Two.', { env: testEnv(), local: f.local, signal: ctrl.signal }), (e) => e.code === 'cancelled');
+});
+
+// ---------- warm-up (#118) ----------
+
+const logText = (vault) => { try { return fs.readFileSync(path.join(vault, 'Secretary', 'Log.md'), 'utf8'); } catch { return ''; } };
+
+test('dashboard: POST /api/tts/warm has the Kokoro server read one word, once, and writes nothing', async (t) => {
+  forgetWarms(); forgetProbes();
+  const d = await dashboard(t, { tts_provider: 'kokoro' });
+  const before = logText(d.vault);
+  const r = await d.post('/api/tts/warm', {});
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.equal(j.warmed, true);
+  assert.match(j.source, /^server /);
+  const speech = d.m.got.filter((g) => g.to === 'kokoro' && g.url === '/v1/audio/speech');
+  assert.equal(speech.length, 1);
+  assert.equal(speech[0].body.input, 'Hi.');
+  assert.equal((await (await d.post('/api/tts/warm', {})).json()).cached, true, 'a second page load within minutes does not read again');
+  assert.equal(d.m.got.filter((g) => g.url === '/v1/audio/speech').length, 1);
+  assert.equal(logText(d.vault), before, 'no Log.md row');
+});
+
+test('dashboard: POST /api/tts/warm is same-site only, POST only and takes no fields', async (t) => {
+  forgetWarms(); forgetProbes();
+  const d = await dashboard(t, { tts_provider: 'kokoro' });
+  assert.equal((await d.post('/api/tts/warm', {}, { Origin: 'https://evil.example.com' })).status, 403);
+  assert.equal((await fetch(`${d.base}/api/tts/warm`, { method: 'POST', headers: { Origin: d.base, 'Content-Type': 'text/plain' }, body: '{}' })).status, 403);
+  assert.equal((await d.post('/api/tts/warm', {}, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await d.post('/api/tts/warm', { text: 'Read this' })).status, 400);
+  assert.notEqual((await fetch(`${d.base}/api/tts/warm`)).status, 200, 'a GET (a link, an image tag) warms nothing');
+  assert.equal(d.m.got.filter((g) => g.url === '/v1/audio/speech').length, 0, 'none of these reached Kokoro');
+});
+
+test('dashboard: POST /api/tts/warm never calls ElevenLabs, even with a key', async (t) => {
+  forgetWarms(); forgetProbes();
+  const d = await dashboard(t, { tts_provider: 'elevenlabs', tts_elevenlabs_voice_id: 'Voice1' });
+  assert.equal((await d.post('/api/voice/key', { key: EKEY })).status, 200);
+  const j = await (await d.post('/api/tts/warm', {})).json();
+  assert.deepEqual(j, { provider: 'elevenlabs', warmed: false });
+  assert.equal(d.m.got.length, 0, 'neither ElevenLabs nor the Kokoro fallback was asked');
+});
+
+test('dashboard: POST /api/tts/warm loads the built-in Kokoro once when it is the source', async (t) => {
+  forgetWarms(); forgetProbes();
+  let warms = 0;
+  const kokoro = { status: () => ({ state: 'ready', download_mb: { total: 0 } }), warm: async () => { warms++; return true; }, speak: async () => Buffer.from('ID3'), close: async () => 0 };
+  const d = await dashboard(t, { tts_provider: 'kokoro', tts_kokoro_url: '' }, { kokoro });
+  const j = await (await d.post('/api/tts/warm', {})).json();
+  assert.equal(j.source, 'built-in');
+  assert.equal(j.warmed, true);
+  await d.post('/api/tts/warm', {});
+  assert.equal(warms, 1);
+  assert.equal(d.m.got.length, 0);
+});
+
+test('kokoro-local: warm loads the model and reads one sentence, but only once it is set up', async () => {
+  const f = fakeLocal();
+  assert.equal(await f.local.warm(), false, 'not set up: nothing loads, nothing downloads');
+  assert.equal(f.calls.loads.length, 0);
+  await f.local.setup(kcfg());
+  f.local.unload();
+  const loadsBefore = f.calls.loads.length;
+  assert.equal(await f.local.warm(), true);
+  assert.equal(f.calls.loads.length, loadsBefore + 1);
+  assert.equal(f.calls.loads.at(-1).remote, false, 'a warm-up never downloads');
+  const gen = f.calls.generate.length;
+  assert.equal(await f.local.warm(), true);
+  assert.equal(f.calls.generate.length, gen, 'a warm model is left as it is');
+});
+
+test('kokoro-local: a timed-out child is stopped with its whole process group', { skip: process.platform === 'win32' }, async () => {
+  // A shell that starts a grandchild and waits on it: the deadline must stop both.
+  const pidFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sec-tree-')), 'pid');
+  const sh = ['/bin/sh', ['-c', `sleep 30 & echo $! > "${pidFile}"; wait`]];
+  await assert.rejects(runNpm([], { command: sh, deadline: 300, grace: 200 }), /did not finish/);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.throws(() => process.kill(pid, 0), 'the grandchild is gone too');
+  assert.equal(runningChildren(), 0);
 });

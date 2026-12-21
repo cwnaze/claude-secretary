@@ -7,7 +7,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { VoiceOrb, type OrbState } from './VoiceOrb';
 import { Speaker, canSpeak, openMicLevel, recognitionCtor, resetChat, sendChat, yesNo, type ChatEvent, type ChatView, type Recognition } from '@/lib/voice';
-import { loadTts, PROVIDER_LABEL, type TtsView } from '@/lib/speech';
+import { loadTts, warmVoice, LOADING_VOICE, PROVIDER_LABEL, type TtsView } from '@/lib/speech';
+import { Busy } from './Action';
 import s from './Voice.module.css';
 
 type Line =
@@ -35,6 +36,8 @@ export function Voice() {
   const [supported, setSupported] = useState(true);
   const [tts, setTts] = useState<TtsView | null>(null);
   const [reading, setReading] = useState<number | null>(null);
+  // From the press (or a spoken reply's first words) until its first sound plays (#118).
+  const [voiceWait, setVoiceWait] = useState(false);
 
   const session = useRef<string | null>(null);
   const nextId = useRef(1);
@@ -62,7 +65,8 @@ export function Voice() {
 
   useEffect(() => { setSupported(!!recognitionCtor()); }, []);
   // The voice replies are read with (tts_provider): read when the panel opens.
-  useEffect(() => { if (open) loadTts().then(setTts); }, [open]);
+  // Kokoro is warmed up when the panel opens (#118), so the first spoken reply starts sooner.
+  useEffect(() => { if (open) loadTts().then((v) => { setTts(v); warmVoice(v); }); }, [open]);
   // Replies can be heard when the browser can speak, or a server voice (Kokoro, ElevenLabs) is set.
   const canHear = canSpeak() || (!!tts && tts.provider !== 'browser');
   useEffect(() => {
@@ -107,17 +111,20 @@ export function Voice() {
     setBusy(true); setState('thinking'); setStatus('');
     const ctrl = new AbortController(); abort.current = ctrl;
     if (reading !== null) { speaker.current?.cancel(); setReading(null); }
+    let sounded = false;
     const say = spoken && voiceOn && canHear
       ? new Speaker({
         voiceName: view?.voice_name ?? '', rate: view?.voice_rate ?? 1, tts,
         onNote: (text, error) => add({ role: 'notice', text, error }),
         onStart: () => {
+          sounded = true;
+          setVoiceWait(false);
           setState('speaking');
           // Hands-free: keep listening while it talks, so speaking over it stops the reply.
           if (live.current.handsfree && userStarted.current && !rec.current) fns.current.listen(true, true);
         },
         onBoundary: () => { pulse.current = 1; },
-        onEnd: () => { speaker.current = null; setState((st) => (st === 'speaking' ? 'idle' : st)); fns.current.rearm(); },
+        onEnd: () => { speaker.current = null; setVoiceWait(false); setState((st) => (st === 'speaking' ? 'idle' : st)); fns.current.rearm(); },
       })
       : null;
     speaker.current = say;
@@ -130,6 +137,7 @@ export function Voice() {
         reply += e.text; setStatus('');
         if (replyId === null) replyId = add({ role: 'assistant', text: reply.trimStart() });
         else { const id = replyId; const text = reply.trimStart(); setLines((ls) => ls.map((l) => (l.id === id ? { ...l, text } : l))); }
+        if (say && !sounded) setVoiceWait(true);
         say?.push(e.text);
       } else if (e.type === 'proposal') { setPending(e.id); add({ role: 'proposal', pid: e.id, title: e.title, detail: e.detail }); replyId = null; reply = ''; }
       else if (e.type === 'action') { add({ role: 'action', text: e.text, ok: e.ok }); replyId = null; reply = ''; }
@@ -150,16 +158,17 @@ export function Voice() {
   // Read one reply aloud again (or for the first time, when it was typed). Pressing it again stops.
   const readLine = (id: number, text: string) => {
     speaker.current?.cancel(); speaker.current = null;
-    if (reading === id) { setReading(null); setState('idle'); return; }
+    if (reading === id) { setReading(null); setVoiceWait(false); setState('idle'); return; }
     const sp = new Speaker({
       voiceName: view?.voice_name ?? '', rate: view?.voice_rate ?? 1, tts,
       onNote: (t, error) => add({ role: 'notice', text: t, error }),
-      onStart: () => setState('speaking'),
+      onStart: () => { setVoiceWait(false); setState('speaking'); },
       onBoundary: () => { pulse.current = 1; },
-      onEnd: () => { if (speaker.current === sp) speaker.current = null; setReading((r) => (r === id ? null : r)); setState((st) => (st === 'speaking' ? 'idle' : st)); },
+      onEnd: () => { if (speaker.current === sp) { speaker.current = null; setVoiceWait(false); } setReading((r) => (r === id ? null : r)); setState((st) => (st === 'speaking' ? 'idle' : st)); },
     });
     speaker.current = sp;
     setReading(id);
+    setVoiceWait(true);
     sp.push(text); sp.finish();
   };
 
@@ -279,7 +288,7 @@ export function Voice() {
     await resetChat(old);
   };
 
-  const stop = () => { abort.current?.abort(); speaker.current?.cancel(); speaker.current = null; setReading(null); setState('idle'); };
+  const stop = () => { abort.current?.abort(); speaker.current?.cancel(); speaker.current = null; setReading(null); setVoiceWait(false); setState('idle'); };
 
   const canTalk = voiceOn && supported && available;
   const listening = state === 'listening';
@@ -305,7 +314,9 @@ export function Voice() {
 
           <div className={s.stage}>
             <VoiceOrb state={state} level={level} pulse={pulse} size={156} />
-            <p className={s.caption} aria-live="polite">{status || (busy && state === 'thinking' ? 'Thinking' : CAPTION[state])}</p>
+            <p className={s.caption} aria-live="polite">
+              {status || (voiceWait && state !== 'speaking' ? <>{LOADING_VOICE}<Busy /></> : busy && state === 'thinking' ? 'Thinking' : CAPTION[state])}
+            </p>
           </div>
 
           <div ref={scroller} className={s.transcript} aria-live="polite">
@@ -339,12 +350,13 @@ export function Voice() {
                   <div key={l.id} className={s.replyRow}>
                     <p className={s.line} data-role={l.role}>{l.text}</p>
                     <button type="button" className={s.readBtn} aria-pressed={reading === l.id} onClick={() => readLine(l.id, l.text)}
-                      aria-label={reading === l.id ? 'Stop reading' : `Read aloud${tts ? ` with ${PROVIDER_LABEL[tts.provider]}` : ''}`}>
-                      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                      aria-busy={(reading === l.id && voiceWait) || undefined}
+                      aria-label={reading === l.id ? (voiceWait ? `${LOADING_VOICE} Press to stop.` : 'Stop reading') : `Read aloud${tts ? ` with ${PROVIDER_LABEL[tts.provider]}` : ''}`}>
+                      {reading === l.id && voiceWait ? <Busy /> : <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
                         {reading === l.id
                           ? <rect x="3" y="3" width="8" height="8" rx="1" fill="currentColor" />
                           : <path d="M2 5h2.5L8 2v10L4.5 9H2zM10 4.5a3.5 3.5 0 0 1 0 5" stroke="currentColor" strokeWidth="1.3" fill="none" strokeLinecap="round" strokeLinejoin="round" />}
-                      </svg>
+                      </svg>}
                     </button>
                   </div>
                 );

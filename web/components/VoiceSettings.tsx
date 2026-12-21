@@ -249,7 +249,7 @@ function VoiceRow({ f, provider, value, changed, onValue, hint, blank, listStale
               ? <option value="">Loading voices…</option>
               : <>
                   <option value="">{blank}</option>
-                  {current && <option value={current}>{current} (current)</option>}
+                  {current && <option value={current}>{current} (not listed right now)</option>}
                   {voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
                   <option value="__other">Other (type an ID{provider === 'kokoro' ? ' or a mix' : ''})…</option>
                 </>}

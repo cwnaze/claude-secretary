@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { detectEngram } from './engram.mjs';
 
@@ -91,6 +91,11 @@ export function onPath(cmd, env = process.env) {
 // secretary already knows (engram_home / ~/.engram.json), or ~/Desktop/engram. Only the model is
 // reused; the voices come with kokoro-js.
 export function engramModel(settings = {}, env = process.env) {
+  // A partial env (tests) keeps this process's overrides, so it never finds the real engram's files.
+  if (env !== process.env) {
+    env = { ...env };
+    for (const k of ['ENGRAM_CONFIG', 'KOKORO_DIR', 'SECRETARY_DATA_DIR']) if (!Object.hasOwn(env, k) && process.env[k] !== undefined) env[k] = process.env[k];
+  }
   const dirs = [];
   if (env.KOKORO_DIR) dirs.push(path.resolve(env.KOKORO_DIR));
   const eg = detectEngram(settings, { env });
@@ -157,19 +162,59 @@ export const KILL_GRACE_MS = 5000;
 export const ffmpegDeadline = (samples, rate = SAMPLE_RATE) => 30000 + Math.ceil((samples / rate) * 500);
 const children = new Set();
 
+// Each child leads its own process group (POSIX), so a stop reaches npm's or ffmpeg's own children
+// too; on Windows `taskkill /T` stops the tree.
+const WIN = process.platform === 'win32';
+function killTree(c, sig) {
+  if (c.exitCode !== null || c.signalCode !== null || !c.pid) return;
+  if (WIN) {
+    try { spawnSync('taskkill', ['/pid', String(c.pid), '/T', ...(sig === 'SIGKILL' ? ['/F'] : [])], { stdio: 'ignore', windowsHide: true, timeout: 5000 }); } catch { /* gone */ }
+    if (sig === 'SIGKILL') { try { c.kill('SIGKILL'); } catch { /* gone */ } }
+    return;
+  }
+  try { process.kill(-c.pid, sig); } catch { try { c.kill(sig); } catch { /* gone */ } }
+}
+
 function stopChild(c, grace = KILL_GRACE_MS) {
   if (c.exitCode !== null || c.signalCode !== null) return;
-  try { c.kill('SIGTERM'); } catch { /* gone */ }
-  const t = setTimeout(() => { if (c.exitCode === null && c.signalCode === null) { try { c.kill('SIGKILL'); } catch { /* gone */ } } }, grace);
+  killTree(c, 'SIGTERM');
+  const t = setTimeout(() => killTree(c, 'SIGKILL'), grace);
   t.unref?.();
   c.once('close', () => clearTimeout(t));
+}
+
+// If this process exits while a child still runs (process.exit, an uncaught error), its whole
+// group is killed on the way out, so nothing is left running on its own.
+let exitHooked = false;
+function hookExit() {
+  if (exitHooked) return;
+  exitHooked = true;
+  process.on('exit', () => { for (const c of children) killTree(c, 'SIGKILL'); });
+}
+
+// Ctrl-C, a closed terminal or a service stop: stop the children (SIGTERM, then SIGKILL), run
+// `before` (the dashboard closes its server), then exit with the signal's usual code. Detached
+// children don't get the terminal's Ctrl-C themselves, so every command that may start one calls this.
+let signalsHooked = false;
+export function stopChildrenOnSignals(before = () => {}) {
+  if (signalsHooked) return;
+  signalsHooked = true;
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.once(sig, () => {
+      const code = 128 + (os.constants.signals[sig] || 1);
+      try { before(); } catch { /* closing anyway */ }
+      setTimeout(() => process.exit(code), KILL_GRACE_MS + 500);
+      stopChildren().finally(() => process.exit(code));
+    });
+  }
 }
 
 // Spawns a tracked child; `onDeadline` runs (and the child is stopped) if it outlives `deadline` ms,
 // `signal` stops it at once.
 // `group`: the engine's own set, so one engine's close stops only what it started.
 function tracked(cmd, args, opts, { deadline, grace = KILL_GRACE_MS, signal, onDeadline, onAbort, group }) {
-  const c = spawn(cmd, args, opts);
+  hookExit();
+  const c = spawn(cmd, args, { ...opts, detached: !WIN, windowsHide: true });
   children.add(c); group?.add(c);
   const timer = setTimeout(() => { onDeadline(); stopChild(c, grace); }, deadline);
   timer.unref?.();
@@ -414,7 +459,24 @@ export function createLocalKokoro({ dir, env = process.env, deps = {} } = {}) {
     return r;
   }
 
-  return { status, setup, speak, ready, unload: () => { model = null; }, close: () => stopChildren(KILL_GRACE_MS, own), get dir() { return where().root; } };
+  // Loads the model (and runs one short sentence, so the first real read doesn't pay for the
+  // runtime's first pass) when the page that can read opens (#118). Nothing is installed or
+  // downloaded, no process is started, and a model already loaded is left as it is.
+  let warmed = false;
+  function warm() {
+    if (!ready()) return Promise.resolve(false);
+    if (warmed && model) return Promise.resolve(true);
+    const run = async () => {
+      const tts = await getModel();
+      if (!warmed) { await tts.generate('Hi.', { voice: DEFAULT_VOICE }); warmed = true; }
+      return true;
+    };
+    const r = queue.then(run, run);
+    queue = r.catch(() => {});
+    return r;
+  }
+
+  return { status, setup, speak, ready, warm, unload: () => { model = null; warmed = false; }, close: () => stopChildren(KILL_GRACE_MS, own), get dir() { return where().root; } };
 }
 
 // transformers' progress events (per file) → one loaded/total for the model step.

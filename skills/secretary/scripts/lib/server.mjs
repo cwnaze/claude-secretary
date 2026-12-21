@@ -31,7 +31,7 @@ import { plaidSummary } from './plaid.mjs';
 import { createChatManager, chatView, ChatError, LIMITS as CHAT_LIMITS } from './chat.mjs';
 import { newsRecap } from './news.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
-import { synthesize, ttsStatus, listVoices, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
+import { synthesize, ttsStatus, listVoices, warmVoice, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
 import { localKokoro } from './kokoro-local.mjs';
 import { LOCAL_ONLY, isAllowedHost, isAllowedOrigin, createAccessVerifier, accessToken, createPasswordAuth, parseCookies, SESSION_COOKIE, LOGIN_HTML } from './hosting.mjs';
 
@@ -108,8 +108,8 @@ export function resolveStatic(uiDir, urlPath) {
 
 const ACTION_ROUTES = new Map(ACTION_NAMES.map((n) => [`/api/${n}`, n]));
 const CHAT_ROUTES = ['/api/chat/message', '/api/chat/reset'];
-const WRITES = ['/api/settings', '/api/timelog', '/api/tts', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
-const POST_ONLY = ['/api/timelog', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const WRITES = ['/api/settings', '/api/timelog', '/api/tts', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const POST_ONLY = ['/api/timelog', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
 
 // Read aloud: at most this much text per request (the page sends a briefing a few sentences at a
 // time) and this many requests at once, so a stuck page can't run up an ElevenLabs bill.
@@ -275,6 +275,22 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         let cfg;
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         return await ttsSpeak(req, res, cfg, tts);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tts/warm') {
+        // Warm-up when a page that can read opens (#118): the built-in Kokoro loads its model, engram
+        // or a Kokoro server reads one word. Never ElevenLabs, nothing written. Body: {}.
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Only the dashboard page can warm up the voice.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        let body;
+        try { body = await readJson(req, 256); } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          return json(res, e.status || 400, { error: e.code || 'bad_json', message: e.message });
+        }
+        if (body && (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length)) return json(res, 400, { error: 'bad_request', message: 'Expected an empty JSON object' });
+        const ctrl = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+        return json(res, 200, await warmVoice(cfg, { local: tts.local, now: clock(), signal: ctrl.signal }));
       }
       if (req.method === 'POST' && url.pathname === '/api/settings') {
         if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });

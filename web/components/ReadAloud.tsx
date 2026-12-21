@@ -4,7 +4,7 @@
 // The voice is tts_provider's (lib/speech.ts); a fallback or an error shows as one quiet line.
 
 import { useEffect, useRef, useState } from 'react';
-import { loadTts, readAloud, PROVIDER_LABEL, type Reader, type TtsProvider, type TtsView } from '@/lib/speech';
+import { loadTts, readAloud, warmVoice, LOADING_VOICE, PROVIDER_LABEL, type Reader, type TtsProvider, type TtsView } from '@/lib/speech';
 import { Busy } from './Action';
 import s from './ReadAloud.module.css';
 
@@ -25,7 +25,8 @@ export function ReadAloud({ text, label = 'Read aloud', fresh = false, override 
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const reader = useRef<Reader | null>(null);
 
-  useEffect(() => { let on = true; ttsView(fresh).then((v) => { if (on) setView(v); }); return () => { on = false; }; }, [fresh]);
+  // Kokoro is warmed up as soon as the page with this button opens (#118), so the press starts sooner.
+  useEffect(() => { let on = true; ttsView(fresh).then((v) => { warmVoice(v); if (on) setView(v); }); return () => { on = false; }; }, [fresh]);
   useEffect(() => () => reader.current?.cancel(), []);
 
   if (!text.trim()) return null;
@@ -58,11 +59,11 @@ export function ReadAloud({ text, label = 'Read aloud', fresh = false, override 
   const busy = phase !== 'idle';
   // One quiet line: a fallback or error first, else what is happening now.
   const line = note
-    ?? (phase === 'loading' ? { text: `Getting ${who} ready…` } : phase === 'playing' && heard ? { text: `Playing with ${PROVIDER_LABEL[heard]}.` } : null);
+    ?? (phase === 'loading' ? { text: LOADING_VOICE } : phase === 'playing' && heard ? { text: `Playing with ${PROVIDER_LABEL[heard]}.` } : null);
 
   return (
     <div className={s.wrap}>
-      <button type="button" className="btn" data-small disabled={!view}
+      <button type="button" className="btn" data-small disabled={!view} aria-busy={phase === 'loading' || undefined}
         title={view ? `Reads with ${who}` : 'Loading the voice settings'} onClick={busy ? stop : start}>
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
           {busy

@@ -46,6 +46,25 @@ export async function loadTts(): Promise<TtsView | null> {
   } catch { return null; }
 }
 
+// What every speech control says from the press until the first sound plays (#118).
+export const LOADING_VOICE = 'Loading voice…';
+
+// Warm-up (#118): when a page that can read aloud opens, the server loads Kokoro's model (the
+// built-in one, or engram's or a Kokoro server's, by reading one word there), so the first press
+// starts sooner. Only for Kokoro (ElevenLabs is never called without a press: it costs credits),
+// at most once every five minutes per page, and nothing waits for it.
+export const WARM_EVERY_MS = 5 * 60000;
+let lastWarm = 0;
+export function warmVoice(view: TtsView | null | undefined, now = Date.now()): boolean {
+  if (!view || view.provider !== 'kokoro') return false;
+  if (lastWarm && now - lastWarm < WARM_EVERY_MS) return false;
+  lastWarm = now;
+  if (typeof fetch === 'function') {
+    void fetch('/api/tts/warm', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => { lastWarm = 0; });
+  }
+  return true;
+}
+
 const canBrowserSpeak = () => typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
 const audioCtor = () => (typeof window === 'undefined' ? null : (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext || null));
 
@@ -66,7 +85,7 @@ export function pieces(text: string, max = 600): string[] {
   return out;
 }
 
-// The voice picker in Settings (review on #116): the saved voice stays a choice ("<id> (current)")
+// The voice picker in Settings (review on #116): the saved voice stays a choice ("<id> (not listed right now)")
 // when the source doesn't list it (engram's voice while engram is down, an ElevenLabs id not on the
 // account), so picking another voice doesn't lose it. `listed`: the picker can show `value` itself.
 export function voiceChoices(voices: { id: string }[], value: string, saved: string): { current: string; listed: boolean } {
