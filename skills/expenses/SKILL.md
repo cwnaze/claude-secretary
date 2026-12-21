@@ -48,7 +48,10 @@ call); the older `... sync duet` means the same. Follow the core skill's
 settings changes), then `sec expenses summary` for budget categories at 80% or
 more. Log it with `sec log --action bank_sync --summary "<n new, n updated>"`
 (`--status "failed: <why>"` on an error; a bank that needs signing in again is
-reported, not relinked) and
+reported, not relinked). Each bank is synced on its own: a row with `error` and
+`transient: true` was slow or unreachable after retries and needs nothing from
+the user (the next sync tries again); a row with a `fix` says what the user
+can do. "Another bank sync is running" means skip quietly. Then
 reply in at most 5 plain lines: new expenses, budget warnings, banks that need
 attention. No banks linked: log that and say so in one line. Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 
