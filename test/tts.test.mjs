@@ -952,6 +952,8 @@ test('kokoro-local: a timed-out child is stopped with its whole process group', 
   await assert.rejects(runNpm([], { command: sh, deadline: 300, grace: 200 }), /did not finish/);
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   await new Promise((r) => setTimeout(r, 100));
-  assert.throws(() => process.kill(pid, 0), 'the grandchild is gone too');
+  // Gone, or a zombie left for an init that doesn't reap (some containers): either way it was stopped.
+  const alive = () => { try { process.kill(pid, 0); } catch { return false; } try { return !/^State:\s*Z/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return true; } };
+  assert.equal(alive(), false, 'the grandchild is gone too');
   assert.equal(runningChildren(), 0);
 });
