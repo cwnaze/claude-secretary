@@ -66,11 +66,10 @@ run `sec apple access` and tell the user to allow Full Access when macOS asks.
   - With `day_planning: on`, the slots already leave out the user's routines
     (meals, wake-up, wind down), travel around events with a place, and sleep
     (`routines_counted` says how many). `sec day plan [date]` shows the whole day
-    to the minute, with `conflicts` it couldn't solve; offer a fix for each
-    rather than moving anything yourself. With the connector backend, pass the
-    connector's events to both (`--busy-json file`, with `summary` and
-    `location` when known) so routines go around them; a plan with
-    `incomplete: true` has none of them. With it off, never bring routines up.
+    and what the calendar needs for it (see "Day plan changes" below). The
+    connector's events are already in it (its local copy); a plan with
+    `incomplete: true` means that copy was never read: run `sec ics connector
+    sync` first. With it off, never bring routines up.
 - Times print in the user's zone. When scheduling with someone elsewhere, show
   both zones ("2:00 PM ET / 11:00 AM PT").
 
@@ -152,6 +151,32 @@ them only through the normal steps below, with the user's yes.
 5. Report the result. If publish failed (`published: false`), show stderr and
    the fix (e.g. `npx wrangler login`). The local change is saved and backed up;
    `sec ics publish` retries the upload.
+
+### Day plan changes (`day_planning: on`)
+
+The calendar is the plan. `sec day plan [date]` returns `changes`, what the
+calendar still needs, and `conflicts`, what it can't fix, each with one
+`suggestion` to offer (never act on a suggestion without the user's yes).
+- `{"op":"add","kind":"routine"|"travel","title","start","end"}`: a new event.
+- `{"op":"update","uid","title","what":"moved"|"shortened","from","to","reason"}`:
+  a flexible block (the secretary's own, a focus or work block, a meal of the
+  user's own series) moved or trimmed to make room. Appointments with a
+  location and events with other people are never in `changes`.
+They follow `manage_calendar` like any edit (`day_plan.apply.permission`):
+`off` → show them as suggestions; `ask` → show the list (title, before →
+after) and wait for one yes for the set; `auto` → make them and report.
+- **remote-ics**: `sec day apply <date> --dry-run` shows the set and its
+  `change_id`; after the yes, `sec day apply <date> --expect <change_id>
+  --confirmed --publish`. It refuses (exit 1) when the plan changed since: show
+  the new dry run and ask again. Exit 3/4 as above.
+- **connector**: make each change with the connector's tools: create each `add`
+  as an event with that title and time and the description "Planned by the
+  secretary (day plan)." so it reads as the secretary's; for each `update`,
+  first get the event and skip it (say so) if it has other guests or a
+  location, then change only that occurrence's start and end (for a recurring
+  meal, the instance on that day, never the series). Then apply the merge rule
+  below and run `sec ics connector sync`, and `sec day plan` again: it should
+  have no `changes` left.
 
 ### Merging back-to-back blocks of the same task
 

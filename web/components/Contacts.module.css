@@ -111,6 +111,7 @@ li + li > .row::before { content: ''; position: absolute; left: 12px; right: 12p
 
 .detail .part { margin-top: 26px; padding: 0; border: 0; background: none; border-radius: 0; }
 .open { margin-top: 16px; font-size: 13px; }
+.quietLine { margin-top: 26px; font-size: 14px; }
 .open a { color: var(--accent); }
 
 @media (max-width: 1080px) {

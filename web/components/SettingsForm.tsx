@@ -1,13 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
-import { FeaturesPanel, InboxKey, ScheduleRow } from './Features';
+import { InboxKey, ScheduleRow } from './Features';
 import { VoiceSettings, VOICE_FIELDS } from './VoiceSettings';
 import { BankPanel } from './Bank';
 import { VoicePicker } from './VoicePicker';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
+import { useApi } from '@/lib/useApi';
+import { type Features, type SectionState, STATE_SECTIONS, sectionStates } from '@/lib/features';
+import { initialOpen, sectionFromHash, sectionsOf } from '@/lib/fold';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
 import s from './SettingsForm.module.css';
 
@@ -174,6 +177,26 @@ const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Rec
 // Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
 const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
 LABEL.calendar_feeds = 'Other calendars';
+// The page's sections, in order, and the settings each one holds (#103): every section folds to
+// its row, the first (or the one in the URL hash) starts open, and a section opens by itself when
+// a save reports an error in one of its settings.
+const SECTIONS: { id: string; keys: string[] }[] = [
+  { id: 'permissions', keys: PERMISSIONS.map((f) => f.key) },
+  { id: 'profile', keys: PROFILE.map((f) => f.key) },
+  { id: 'day', keys: DAY.map((f) => f.key) },
+  { id: 'calendar', keys: [CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES].map((f) => f.key).concat('calendar_feeds') },
+  { id: 'briefings', keys: BRIEFINGS.map((f) => f.key) },
+  { id: 'news', keys: [NEWS, ...NEWS_MORE].map((f) => f.key) },
+  { id: 'voice', keys: VOICE_FIELDS.map((f) => f.key) },
+  { id: 'dayplan', keys: DAY_PLAN.map((f) => f.key) },
+  { id: 'time', keys: TIME.map((f) => f.key) },
+  { id: 'connections', keys: [EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS].map((f) => f.key).concat('email_inboxes', 'email_default_inbox') },
+  { id: 'bank', keys: [] },
+  { id: 'vault', keys: VAULT.map((f) => f.key) },
+  { id: 'look', keys: LOOK.map((f) => f.key) },
+];
+const SECTION_IDS = SECTIONS.map((x) => x.id);
+const OWNER: Record<string, string> = Object.fromEntries(SECTIONS.flatMap((x) => x.keys.map((k) => [k, x.id])));
 LABEL.email_inboxes = 'Email inboxes';
 LABEL.email_default_inbox = 'Default inbox';
 
@@ -217,6 +240,12 @@ export function SettingsForm() {
   const [inboxes, setInboxes] = useState<InboxDraft[]>([]);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
+  const [open, setOpen] = useState<string[]>([]);
+  const firstLoad = useRef(true);
+  const [saves, setSaves] = useState(0);
+  const feat = useApi<Features>('/api/features', saves);
+  const toggle = useCallback((id: string, isOpen: boolean) => setOpen((o) => (isOpen ? (o.includes(id) ? o : [...o, id]) : o.filter((x) => x !== id))), []);
+  const reveal = useCallback((ids: string[]) => setOpen((o) => [...o, ...ids.filter((x) => !o.includes(x))]), []);
 
   const reset = useCallback((view: SettingsView) => {
     setDraft(view.values);
@@ -232,6 +261,8 @@ export function SettingsForm() {
       if (res.status === 503) return setLoad({ status: 'not_set_up' });
       if (!res.ok) return setLoad({ status: 'offline' });
       const view = (await res.json()) as SettingsView;
+      // The first time only: open the section the URL names (/settings#voice), or the first one.
+      if (firstLoad.current) { firstLoad.current = false; setOpen(initialOpen(window.location.hash, SECTION_IDS)); }
       reset(view); setLoad({ status: 'ready', view });
     } catch { setLoad({ status: 'offline' }); }
   }, [reset]);
@@ -269,13 +300,37 @@ export function SettingsForm() {
     return out;
   }, [notice]);
 
-  // Preview the look while choosing it; leaving without saving puts the saved one back.
+  // Preview the look while choosing it; leaving without saving puts the saved one back. Only a
+  // choice that differs from the saved look is painted here: on load the top bar applies the saved
+  // look itself, and repainting it here as the page formed recoloured the stars mid-flight (#65).
   const savedLook = view ? `${view.values.ui_theme}|${view.values.ui_mode}` : '';
+  const previewing = useRef(false);
   useEffect(() => {
     if (!view) return;
-    applyLook(lookFrom(draft), false);
+    const look = lookFrom(draft); const saved = lookFrom(view.values);
+    const differs = look.theme !== saved.theme || look.mode !== saved.mode;
+    if (!differs && !previewing.current) return;
+    previewing.current = differs;
+    applyLook(look, false);
   }, [view, draft.ui_theme, draft.ui_mode]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { if (savedLook) { const [t, m] = savedLook.split('|'); applyLook(lookFrom({ ui_theme: t, ui_mode: m }), false); } }, [savedLook]);
+
+  // /settings#voice: the section is open in the first render; bring it into view before the page
+  // is made by stars (a layout effect runs before the materialize measures the page), so the
+  // stars form on the section the link was for (#65).
+  const scrolled = useRef(false);
+  useLayoutEffect(() => {
+    if (!view || scrolled.current) return;
+    scrolled.current = true;
+    const id = sectionFromHash(window.location.hash, SECTION_IDS);
+    if (id) document.getElementById(id)?.scrollIntoView({ block: 'start' });
+  }, [view]);
+  // A link to another section on this page (#calendar) opens it; the browser scrolls to it.
+  useEffect(() => {
+    const on = () => { const id = sectionFromHash(window.location.hash, SECTION_IDS); if (id) reveal([id]); };
+    window.addEventListener('hashchange', on);
+    return () => window.removeEventListener('hashchange', on);
+  }, [reveal]);
 
   // The top bar's switcher saved Settings.md: take its new version and look, keep other edits.
   useEffect(() => {
@@ -302,10 +357,13 @@ export function SettingsForm() {
         reset(r.settings); setLoad({ status: 'ready', view: r.settings });
         applyLook(lookFrom(r.settings.values));
         window.dispatchEvent(new CustomEvent(SAVED_EVENT, { detail: r.settings }));
+        setSaves((n) => n + 1);
+        if (r.schedule_changed) reveal(['briefings']);
         const what = r.changed.map((k) => LABEL[k] ?? k).join(', ');
         setNotice({ tone: 'ok', text: r.changed.length ? `Saved: ${what}.${r.schedule_changed ? ' Apply the new times under Automatic briefings, On this computer.' : ''}` : 'Nothing to save.' });
       } else {
         const e = (body ?? {}) as Partial<SaveError>;
+        reveal(sectionsOf((e.errors ?? []).map(errorKey).filter((k): k is string => !!k), OWNER));
         setNotice({
           tone: 'alert', reload: res.status === 409,
           text: res.status === 422 ? 'Nothing was saved. Fix these and save again:' : e.message || 'Nothing was saved.',
@@ -324,13 +382,21 @@ export function SettingsForm() {
     return (<><TopBar current="/settings" /><Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>);
   }
   if (!view) {
-    return (<><TopBar current="/settings" /><Loading label="Loading your settings" columns="1fr" /></>);
+    return (<><TopBar current="/settings" /><Loading label="Loading your settings" columns="1fr" width="1040px" /></>);
   }
 
   const set = (k: string, v: SettingValue) => setDraft((d) => ({ ...d, [k]: v }));
   const backend = String(draft.calendar_backend);
   const apple = String(draft.calendar_apple) === 'macos';
   const rows = (fields: Field[]) => fields.map((f) => <Row key={f.key} f={f} value={draft[f.key]} text={listText[f.key]} errors={fieldErrors[f.key]} changed={f.key in changes} onValue={set} onText={(k, t) => setListText((x) => ({ ...x, [k]: t }))} />);
+  // Each section's fold state, its row's one-line state (from /api/features), and whether it holds
+  // unsaved edits (a mark on its row, so an edit in a closed section is never out of sight).
+  // While /api/features loads, a section that will get a state holds an empty slot for it, so the
+  // state's arrival moves nothing under the stars (#65).
+  const states: Record<string, SectionState> = feat.status === 'ready' ? sectionStates(feat.data)
+    : feat.status === 'loading' ? Object.fromEntries(STATE_SECTIONS.map((id) => [id, PENDING])) : {};
+  const edited = new Set(sectionsOf(dirty, OWNER));
+  const at = (id: string, state?: SectionState) => ({ id, open: open.includes(id), onToggle: toggle, state: state ?? states[id], changed: edited.has(id) });
 
   return (
     <>
@@ -342,16 +408,15 @@ export function SettingsForm() {
         <p className={s.lede}>
           Saved to <code>{view.settings_path}</code> in your vault. Changes you make there in Obsidian show up here when you reload.
           {!view.settings_found && ' That note doesn’t exist yet; saving creates it.'}
+          {' '}Student support and engram are set up on the <a href="/study">Study</a> tab.
         </p>
 
-        <FeaturesPanel />
-
         <form onSubmit={(e) => { e.preventDefault(); save(); }} noValidate>
-          <Section id="permissions" title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
-          <Section title="About you">{rows(PROFILE)}</Section>
-          <Section title="Your day" aside="Used when finding time">{rows(DAY)}</Section>
+          <Section {...at('permissions')} title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
+          <Section {...at('profile')} title="About you">{rows(PROFILE)}</Section>
+          <Section {...at('day')} title="Your day" aside="Used when finding time">{rows(DAY)}</Section>
 
-          <Section id="calendar" title="Calendar">
+          <Section {...at('calendar')} title="Calendar">
             {rows([CAL_BACKEND])}
             {backend === 'remote-ics' && (
               <>
@@ -393,7 +458,7 @@ export function SettingsForm() {
             {apple && rows([APPLE_NAMES])}
           </Section>
 
-          <Section id="briefings" title="Automatic briefings" aside="Times for the morning and evening briefs">
+          <Section {...at('briefings')} title="Automatic briefings" aside="Times for the morning and evening briefs">
             {rows(BRIEFINGS)}
             <ScheduleRow dirty={dirty.length > 0} />
             <ReadOnly label="Tools a scheduled run may use" hint="Edit in Settings.md. Kept off this page because it decides what an unattended run can do.">
@@ -401,18 +466,18 @@ export function SettingsForm() {
             </ReadOnly>
           </Section>
 
-          <Section id="news" title="News" aside="A balanced look at the last 24 hours">
+          <Section {...at('news', { text: String(draft.news) === 'on' ? 'on' : 'off', tone: String(draft.news) === 'on' ? 'ok' : undefined })} title="News" aside="A balanced look at the last 24 hours">
             {rows([NEWS])}
             {String(draft.news) === 'on' && rows(NEWS_MORE)}
           </Section>
 
-          <Section id="voice" title="Voice" aside="Reading aloud, and talking with the secretary">
+          <Section {...at('voice')} title="Voice" aside="Reading aloud, and talking with the secretary">
             <VoiceSettings draft={draft} changes={changes} version={view.version} set={set} rows={rows} />
           </Section>
 
-          <Section id="dayplan" title="Day planning" aside="Optional: your routines around the calendar">{rows(DAY_PLAN)}</Section>
+          <Section {...at('dayplan')} title="Day planning" aside="Optional: your routines around the calendar">{rows(DAY_PLAN)}</Section>
 
-          <Section id="time" title="Time tracking" aside="Used to size new blocks">
+          <Section {...at('time')} title="Time tracking" aside="Used to size new blocks">
             {rows(TIME)}
             <div className={s.row}>
               <div className={s.label}><span>What it has learned</span><small>How long each kind of block really takes against what was planned.</small></div>
@@ -420,7 +485,7 @@ export function SettingsForm() {
             </div>
           </Section>
 
-          <Section id="connections" title="Connections" aside="Connectors are set up inside Claude, not here">
+          <Section {...at('connections')} title="Connections" aside="Connectors are set up inside Claude, not here">
             {inboxes.length === 0 ? (
               <>
                 {rows([EMAIL_BACKEND])}
@@ -473,9 +538,12 @@ export function SettingsForm() {
             )}
             {rows(CONNECTIONS)}
           </Section>
-          <div className={s.bankWrap}><BankPanel compact /></div>
-          <Section title="Vault and money">{rows(VAULT)}</Section>
-          <Section title="Dashboard look">{rows(LOOK)}</Section>
+          {/* Bank setup lives here, folded (#103): Expenses links to it. */}
+          <Section {...at('bank')} title="Bank sync" aside="Expenses straight from your bank or card, through Plaid">
+            <div className={s.bankBody}><BankPanel compact bare /></div>
+          </Section>
+          <Section {...at('vault')} title="Vault and money">{rows(VAULT)}</Section>
+          <Section {...at('look')} title="Dashboard look">{rows(LOOK)}</Section>
 
           <div className={s.bar} data-dirty={dirty.length > 0 || undefined}>
             <div className={s.status} role="status" aria-live="polite">
@@ -540,12 +608,25 @@ function InboxEditor({ ib, n, saved, onChange, onRemove }: { ib: InboxDraft; n: 
   );
 }
 
-function Section({ id, title, aside, children }: { id?: string; title: string; aside?: string; children: React.ReactNode }) {
+// A section's state while /api/features is still loading: an empty slot of the state's size.
+const PENDING: SectionState = { text: '', tone: undefined };
+
+// One folded section (#103). Its row is the summary: the name and what it covers, its state in a
+// word or two, and an "edited" mark while it holds unsaved edits. Folded content stays mounted,
+// so a closed section's edits still count and save with the rest (one save, one version check).
+function Section({ id, title, aside, state, open, changed, onToggle, children }: {
+  id: string; title: string; aside?: string; state?: SectionState; open: boolean; changed: boolean;
+  onToggle: (id: string, open: boolean) => void; children: React.ReactNode;
+}) {
   return (
-    <section className={s.section} aria-label={title} id={id}>
-      <h2 className={s.h2}>{title}{aside && <small>{aside}</small>}</h2>
+    <details className={`panel ${s.section}`} id={id} open={open} onToggle={(e) => onToggle(id, e.currentTarget.open)}>
+      <summary className={s.sum} data-changed={changed || undefined}>
+        <h2 className={s.h2}>{title}{aside && <small>{aside}</small>}</h2>
+        {state === PENDING ? <span className={`tag ${s.state}`} data-pending aria-hidden="true">{'\u00a0'}</span>
+          : state && state.text && <span className={`tag ${s.state}`} data-tone={state.tone}>{state.text}</span>}
+      </summary>
       {children}
-    </section>
+    </details>
   );
 }
 

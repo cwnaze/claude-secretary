@@ -48,7 +48,7 @@ get lost, a calendar that gets planned rather than just read, and a dashboard to
 | **Meetings** | Prep briefs and agendas, minutes, decisions, and action items that become follow-ups. |
 | **Follow-ups** | To-dos, promises you made, and things you're waiting on, with nudges and a weekly review. |
 | **Contacts** | A person note for everyone you email with, birthdays, last contact and keep-in-touch reminders. |
-| **Expenses** | Receipts, reimbursements, invoices and a monthly budget, with a spending donut, budget rings, savings goals and optional bank sync through Plaid. |
+| **Expenses** | Receipts, reimbursements, invoices and a monthly budget, with a spending donut, budget bars, savings goals and optional bank sync through Plaid. |
 | **Study** | For students: exams found on your calendar, study blocks booked before each one, missed sessions moved, grades and a what-if calculator. |
 | **Time** | Start and Finish on each block. Secretary learns how long each kind of task really takes, sizes new blocks from it, and offers to pull the next task in when you finish early. An optional day plan accounts for every minute from wake to bed. |
 | **Dashboard** | A local web dashboard with a chat you can type or talk to, read-aloud briefings, and every feature set up from one Settings page. |

@@ -25,7 +25,7 @@ Two layers enforce this:
    apply to it.
 
 The secretary's own gated commands are checked twice:
-- `sec ics add|update|delete|merge|publish`, `sec time reflow`, `sec study plan --book` and `sec study
+- `sec ics add|update|delete|merge|publish`, `sec time reflow`, `sec day apply`, `sec study plan --book` and `sec study
   reschedule` enforce `manage_calendar` and
   `sec email send` (any API inbox, e.g. `resend`, whatever `--inbox`) enforces
   `send_email` themselves (exit 3 when off, 4 without `--confirmed` when ask).
@@ -78,7 +78,7 @@ only `sec` commands (no other program, no redirects), whose file options
 (`--body-file`, `--attach`, `--busy-json`, `--out`) must name a plain path to a note inside the
 vault, never `Settings.md`, `Log.md` or a key file.
 Denied in `sec`: the calendar and study writes (`ics add|update|delete|merge|publish|pull`,
-`time reflow`, `study plan --book`, `study reschedule`, `study engram link`), `email send`, keys
+`time reflow`, `day apply`, `study plan --book`, `study reschedule`, `study engram link`), `email send`, keys
 (`plaid key|link|unlink`, `email key`, `speak key`, `cal google`), `init`, `uninstall`, `ui`, `hosting`,
 `update`, `schedule install|remove` and `log`. Nobody can answer a permission prompt there, so a calendar
 or study change comes back as a proposal; the dashboard server checks it field by

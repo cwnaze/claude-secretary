@@ -91,17 +91,22 @@ below; the older `duet` means the same).
      two `attribution` lines, shortened to "News: GDELT Project. Bias ratings:
      AllSides Media Bias Ratings™ (CC BY-NC 4.0)."
    - **Day plan** (only when `briefing-data` has `day_plan`, i.e. `day_planning: on`):
-     today minute by minute from wake to bed (`items`: calendar events, travel,
-     routines, free time). Use it for the Schedule section below instead of the
-     event list, and put each of its `conflicts` (a meeting over lunch, no time
-     to travel) under Heads-up with a suggested fix. Without `day_plan`, don't
-     mention routines at all.
-     If `day_plan.incomplete` is true (the calendar is a connector), the plan has
-     none of the user's meetings. After reading today's events from the
-     connector, write them as JSON (`[{"start":"YYYY-MM-DDTHH:MM","end":"…","summary":"…","location":"…"}]`)
-     to a temporary file and run `sec day plan --busy-json <file>`; use that plan
-     instead. If you can't, keep the connector's event list for Schedule and
-     don't use the plan.
+     the calendar is the plan. `day_plan.changes` is what the calendar still
+     needs (routine and travel events to add, flexible blocks to move or trim)
+     and `day_plan.conflicts` the few things it can't fix, each with one
+     `suggestion`. Use `items` for the Schedule section (it is the day after
+     those changes). Make the changes the way the calendar skill's "Day plan
+     changes" says, under `manage_calendar` (`day_plan.apply` says which way):
+     `auto`: make them and say in one line what changed; `ask`: list them in
+     one short block and ask once; `off`: list them as suggestions. In a
+     scheduled run never make them: list them under Heads-up as "Proposed for
+     your calendar". Put each conflict under Heads-up with its suggestion.
+     When `in_calendar` is true, say nothing about the plan. Without
+     `day_plan`, don't mention routines at all.
+     If `day_plan.incomplete` is true, the connector calendar hasn't been read
+     yet: run `sec ics connector sync` (or write today's connector events as
+     JSON, `[{"start":"YYYY-MM-DDTHH:MM","end":"…","summary":"…","location":"…"}]`,
+     and run `sec day plan --busy-json <file>`) and use that plan instead.
 2. **Analyse** — don't just list:
    - Conflicts and double-bookings; back-to-backs with no buffer; events past
      `hard_stop`; meetings that need prep (see the meetings skill).

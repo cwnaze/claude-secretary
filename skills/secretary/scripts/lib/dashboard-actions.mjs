@@ -15,6 +15,7 @@ import { collectEvents, calendarFile } from './calendar.mjs';
 import { syncOnce } from './connector-cal.mjs';
 import { timeStats, timeRecords } from './timelog.mjs';
 import { reflow, ReflowError } from './reflow.mjs';
+import { applyDayPlan, DayPlanError } from './dayplan.mjs';
 import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
 import { scrub as scrubResend } from './resend.mjs';
@@ -26,6 +27,7 @@ import {
 } from './plaid.mjs';
 import { createLinkServer } from './plaid-link.mjs';
 import { logAction } from './vault.mjs';
+import { followupDone, markDraft, dismissBlocked, HeldError } from './held.mjs';
 import { formatLocal } from './tz.mjs';
 import fs from 'node:fs';
 
@@ -380,11 +382,61 @@ async function timeReflow(cfg, body, { now }) {
   return { ...rest, published: pub ? pub.status === 0 : false };
 }
 
+// The day plan's changes on Today (#101): same lib function and gate as `sec day apply`. The
+// confirm step shows the server's own dry run; the yes carries its change_id, and a plan that has
+// changed since is refused (409 "changed") so a yes never applies other changes.
+async function dayApply(cfg, body, { now }) {
+  fields(body, ['date', 'expect', 'dry_run', 'confirmed']);
+  const date = text(body, 'date', { required: true, re: /^\d{4}-\d{2}-\d{2}$/ });
+  const expect = text(body, 'expect', { max: 40, re: /^[0-9a-f]{12}$/ }) || null;
+  const dryRun = flag(body, 'dry_run');
+  if (!dryRun && !expect) throw new ActionError(400, 'missing', 'expect is required: confirm the changes that were shown');
+  let r;
+  try {
+    r = await applyDayPlan(cfg, date, { dryRun, expect, confirmed: flag(body, 'confirmed'), ...(now ? { now } : {}) });
+  } catch (e) {
+    if (e instanceof DayPlanError) throw new ActionError(409, e.code, e.message);
+    throw e;
+  }
+  if (dryRun || !r.applied) return r;
+  const pub = hasPublish(cfg.settings) ? publishLogged(cfg, `day plan ${date}`) : null;
+  const { file, backup, ...rest } = r;
+  return { ...rest, published: pub ? pub.status === 0 : false };
+}
+
+// ---------- Held for you (#107): close a follow-up or a draft, dismiss a blocked action ----------
+// These edit one note's frontmatter in place (or, for a dismissal, a file in the cache) and add a
+// Log.md row. Nothing is sent, so there is no permission gate: "sent" means the user sent the draft
+// themselves. The note must be one of the panel's own items (lib/held.mjs).
+
+const NOTE_PATH = { max: 400, required: true };
+
+function heldFollowupDone(cfg, body, { now }) {
+  fields(body, ['path']);
+  return followupDone(cfg, text(body, 'path', NOTE_PATH), { via: 'dashboard', ...(now ? { now } : {}) });
+}
+
+function heldDraft(cfg, body, { now }) {
+  fields(body, ['path', 'status']);
+  const p = text(body, 'path', NOTE_PATH);
+  const status = text(body, 'status', { required: true, re: /^(sent|discarded)$/ });
+  return markDraft(cfg, p, status, { via: 'dashboard', ...(now ? { now } : {}) });
+}
+
+function heldDismiss(cfg, body, { now }) {
+  fields(body, ['when', 'action', 'target']);
+  const when = text(body, 'when', { required: true, max: 25, re: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/ });
+  const action = text(body, 'action', { required: true, max: 60, re: /^[a-z][a-z0-9_]*$/ });
+  const target = text(body, 'target', { max: 400 }); // can be empty, as in Log.md
+  return dismissBlocked(cfg, { when, action, target }, { ...(now ? { now } : {}) });
+}
+
 // ---------- dispatch ----------
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'voice/setup', 'schedule', 'time/reflow', 'calendar/connector-sync',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'voice/setup', 'schedule', 'time/reflow', 'day/apply', 'calendar/connector-sync',
+  'held/followup-done', 'held/draft', 'held/dismiss',
 ];
 
 export async function runAction(cfg, name, body, { links, now, connectorClaude, kokoro } = {}) {
@@ -407,6 +459,10 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude, 
       case 'voice/setup': return voiceSetup(cfg, body, kokoro);
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
+      case 'day/apply': return await dayApply(cfg, body, { now });
+      case 'held/followup-done': return heldFollowupDone(cfg, body, { now });
+      case 'held/draft': return heldDraft(cfg, body, { now });
+      case 'held/dismiss': return heldDismiss(cfg, body, { now });
       // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing
       // written to the calendar or the vault. One at a time, at most every 30 seconds.
       case 'calendar/connector-sync': {
@@ -418,6 +474,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude, 
     }
   } catch (e) {
     if (e instanceof ActionError) throw e;
+    if (e instanceof HeldError) throw new ActionError(e.status, e.code, e.message);
     if (e instanceof GateError) {
       throw e.code === 'permission_off'
         ? new ActionError(403, 'permission_off', `Changing your calendar is off (permission_manage_calendar). Set it to Ask or Auto in Settings to book from here.`)

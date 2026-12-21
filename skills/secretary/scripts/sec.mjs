@@ -29,7 +29,7 @@ import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
 import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
-import { planDay, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
+import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
 import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
@@ -41,6 +41,7 @@ import { latestBriefing } from './lib/dashboard.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
 import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
+import { followupDone, markDraft, relFromRef } from './lib/held.mjs';
 import { newsRecap, newsTopics, newsOn, validateNewsSettings, PRESETS as NEWS_PRESETS } from './lib/news.mjs';
 import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
@@ -68,6 +69,10 @@ Vault notes
   log --action A [--target T] [--summary S] [--status S]
 Views
   followups due [--days 0]
+  followups done <path>           Mark an open follow-up done (status: done, completed: today), in place
+  drafts [list]                   Drafts held for you (status draft)
+  drafts sent|discard <path>      You sent a held draft yourself (status: sent, sent_by: user) or don't want it
+                                 (status: discarded). Edits the note in place; sends nothing
   people due [--days 14]
   people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--bio TEXT] [--dry-run] [--confirmed]
                 --stdin  reads a JSON array of {email, name, date, org, role, bio} instead
@@ -83,14 +88,19 @@ Savings goals (a goals: list in the budget note)
   goals migrate --dry-run|--confirmed   Rewrite old goal_* keys into the goals: list (backup first)
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
                                  --recap adds what got done that day (log, completed follow-ups, new notes)
-  news [--topic T] [--stories N] [--refresh] [--timeout SEC]
+  news [--topic T] [--stories N] [--refresh|--cached] [--timeout SEC]
                                  Last 24 hours per news topic (news_topics, news_custom_topics) from GDELT, outlets
                                  tagged left/center/right by AllSides ratings; cached 60 min, last good result if
-                                 GDELT is slow or down. --topic: one preset key or your own phrase
+                                 GDELT is slow or down. --topic: one preset key or your own phrase. --cached: only
+                                 what is already saved (up to 36 h old), never a GDELT request (the News tab)
   news topics                     The preset topics and the ones you picked
 Day planning (day_planning: on, off by default; day_wake / day_bed / day_routines / day_travel_min)
   day plan [date] [--busy-json F] The whole day from wake to bed, to the minute: events, travel, routines, free
-                                 time, and conflicts it can't solve (a meeting over lunch). Reads only
+                                 time; the changes the calendar needs (routine and travel events to add, flexible
+                                 blocks to move or trim) and conflicts it can't fix, each with a suggestion. Reads only
+  day apply [date] [--dry-run] [--expect ID] [--confirmed] [--publish]
+                                 Make the plan's changes in the remote-ics calendar (permission_manage_calendar;
+                                 --expect: the change_id the user saw, refused if the plan changed since)
 Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
                                  Log a start; --event fills the task and planned length from today's calendar
@@ -634,7 +644,18 @@ async function main() {
       out({ logged: true }); return;
     }
 
-    case 'followups': out(followupsDue(cfg, Number(flags.days ?? 0))); return;
+    case 'followups': {
+      if (sub === 'done') { if (!rest[0]) throw new Error('Usage: followups done <path>'); out(followupDone(cfg, relFromRef(cfg, rest[0]))); return; }
+      out(followupsDue(cfg, Number(flags.days ?? 0))); return;
+    }
+    case 'drafts': {
+      if (!sub || sub === 'list') {
+        out(findNotes(cfg, { type: 'draft', where: { status: 'draft|' } }).map((n) => ({ path: n.path, title: n.title, to: n.to, subject: n.subject, channel: n.channel || 'email', created: n.created })));
+        return;
+      }
+      if ((sub === 'sent' || sub === 'discard') && rest[0]) { out(markDraft(cfg, relFromRef(cfg, rest[0]), sub === 'sent' ? 'sent' : 'discarded')); return; }
+      throw new Error('Usage: drafts [list] | drafts sent|discard <path>');
+    }
     case 'people': {
       if (sub === 'upsert') {
         let items;
@@ -690,7 +711,8 @@ async function main() {
         out({ enabled: newsOn(s), presets: Object.entries(NEWS_PRESETS).map(([key, p]) => ({ key, label: p.label })), picked: newsTopics(s).map(({ key, label, custom }) => ({ key, label, custom })) });
         return;
       }
-      if (sub) throw new Error('Usage: news [--topic T] [--stories N] [--refresh] [--timeout SEC] | news topics');
+      if (sub) throw new Error('Usage: news [--topic T] [--stories N] [--refresh|--cached] [--timeout SEC] | news topics');
+      if (flags.refresh && flags.cached) throw new Error('--refresh and --cached together make no sense: pick one');
       let ns = s;
       if (flags.topic && flags.topic !== true) {
         const t = String(flags.topic).trim();
@@ -703,7 +725,7 @@ async function main() {
       const timeout = flags.timeout !== undefined ? Number(flags.timeout) : 90;
       if (!Number.isFinite(timeout) || timeout < 5 || timeout > 600) throw new Error('--timeout must be 5 to 600 seconds');
       const fast = process.env.SECRETARY_GDELT_API_URL && process.env.SECRETARY_NEWS_FAST === '1'; // tests: no 5 s spacing
-      out(await newsRecap(ns, { refresh: !!flags.refresh, deadlineMs: timeout * 1000, ...(fast ? { spacingMs: 0, sleep: async () => {}, timeoutMs: 3000 } : {}) }));
+      out(await newsRecap(ns, { refresh: !!flags.refresh, cacheOnly: !!flags.cached, deadlineMs: timeout * 1000, ...(fast ? { spacingMs: 0, sleep: async () => {}, timeoutMs: 3000 } : {}) }));
       return;
     }
 
@@ -737,8 +759,22 @@ async function main() {
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
     case 'day': {
-      if (sub !== 'plan') throw new Error('Usage: day plan [date] [--busy-json FILE]');
+      if (sub !== 'plan' && sub !== 'apply') throw new Error('Usage: day plan [date] [--busy-json FILE] | day apply [date] [--dry-run] [--expect ID] [--confirmed] [--publish]');
       const d = rest[0] ? formatLocal(parseWhen(rest[0], tz), tz).slice(0, 10) : todayIn(tz);
+      if (sub === 'apply') {
+        // Same gate as `sec ics add|update` (exit 3 off, 4 ask without --confirmed); the guard treats it as a calendar write.
+        let r;
+        try {
+          r = await applyDayPlan(cfg, d, { dryRun: !!flags['dry-run'], confirmed: !!flags.confirmed, expect: flags.expect && flags.expect !== true ? String(flags.expect) : null });
+        } catch (e) {
+          if (e instanceof GateError) throw gateExit(e);
+          if (e instanceof DayPlanError) throw new Exit(1, e.message);
+          throw e;
+        }
+        const pub = r.applied ? afterWrite(cfg, flags, `day plan ${d}`) : null;
+        out({ ...r, ...(r.applied ? { published: pub ? pub.status === 0 : false, publish: pub || undefined } : {}) });
+        return;
+      }
       const extra = flags['busy-json'] ? extraEvents(JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8')), tz) : null;
       const p = await planDay(cfg, d, { extra });
       out(p);

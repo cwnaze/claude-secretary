@@ -47,6 +47,10 @@ function nearestRole(css: string, fallback: Role): Role {
 }
 
 const inView = (r: DOMRect) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
+// Inside a closed fold (anything in a <details> but its summary): not drawn, so never a target,
+// whatever box the browser reports for it (#65, #103: Settings and other pages fold their parts).
+const FOLDED = 'details:not([open]) > :not(summary)';
+const folded = (el: Element) => el.closest(FOLDED) !== null;
 
 // Points along a box's outline.
 function outline(b: DOMRect, step: number, role: Role, size: number, out: Unit['pts']) {
@@ -122,7 +126,7 @@ function collect(root: Element): Unit[] {
   const walk = (el: Element) => {
     for (const c of Array.from(el.children)) {
       if (units.length >= MAX_UNITS) return;
-      if ((c as HTMLElement).dataset?.ghost !== undefined || c.matches('canvas[data-drift],canvas[data-sky],.visually-hidden')) continue;
+      if ((c as HTMLElement).dataset?.ghost !== undefined || c.matches('canvas[data-drift],canvas[data-sky],.visually-hidden') || c.matches(FOLDED)) continue;
       const box = c.getBoundingClientRect();
       if (!inView(box)) continue;
       // Containers are built too: a panel, or any box with its own fill, border or shadow, is made by
@@ -157,7 +161,7 @@ export function morph(els: Element[], opts: MorphOptions = { light: true, from: 
   if (off()) return;
   readPalette();
   const units: Unit[] = [];
-  for (const el of els) { const b = el.getBoundingClientRect(); if (inView(b)) units.push(sample(el, b, false)); }
+  for (const el of els) { if (folded(el)) continue; const b = el.getBoundingClientRect(); if (inView(b)) units.push(sample(el, b, false)); }
   run(units, opts);
 }
 

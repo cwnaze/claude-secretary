@@ -85,8 +85,18 @@ export interface HomeData {
 }
 
 // The minute-by-minute day (#70): planDay() in lib/dayplan.mjs. Times are local "YYYY-MM-DDTHH:MM".
-export interface DayPlanItem { kind: 'event' | 'routine' | 'travel' | 'free' | 'sleep'; title: string; start: string; end: string; minutes: number; uid?: string; location?: string }
-export interface DayPlan { enabled: boolean; date?: string; wake?: string; bed?: string; items: DayPlanItem[]; conflicts: { item: string; reason: string }[]; free_min?: number; error?: string; incomplete?: boolean; note?: string }
+export interface DayPlanItem { kind: 'event' | 'routine' | 'travel' | 'free' | 'sleep'; title: string; start: string; end: string; minutes: number; uid?: string; location?: string; add?: boolean; routine?: string }
+// What the calendar needs for the plan (#101): events to add, flexible blocks to move or trim.
+export type DayPlanChange =
+  | { op: 'add'; kind: 'routine' | 'travel'; title: string; start: string; end: string; for?: string }
+  | { op: 'update'; uid: string; title: string; what: 'moved' | 'shortened'; from: { start: string; end: string }; to: { start: string; end: string }; reason?: string; source?: string };
+export interface DayPlan {
+  enabled: boolean; date?: string; wake?: string; bed?: string; items: DayPlanItem[];
+  conflicts: { item: string; reason: string; suggestion?: string }[];
+  changes?: DayPlanChange[]; change_id?: string; in_calendar?: boolean;
+  apply?: { permission: Level; backend: 'remote-ics' | 'connector'; how: string };
+  free_min?: number; error?: string; incomplete?: boolean; note?: string;
+}
 
 export type HomeState = import('./useApi').ApiState<HomeData>;
 
@@ -182,3 +192,19 @@ export interface InboxSetting { name: string; provider: string; from: string; ad
 
 export interface SaveResult { changed: string[]; schedule_changed: boolean; settings: SettingsView }
 export interface SaveError { error: string; message: string; errors?: string[] }
+
+// GET /api/news (#105): what `sec news --cached` returns, from the cache the brief filled.
+export type NewsCoverage = 'across' | 'mostly_left' | 'mostly_right' | 'center_only' | 'few_rated';
+export interface NewsHeadline { title: string; domain: string; url: string; lean: string; seen: string | null }
+export interface NewsStory {
+  headline: string; outlets: number; coverage: NewsCoverage; latest: string | null;
+  lean: { left: number; center: number; right: number; unrated: number }; headlines: NewsHeadline[];
+}
+export interface NewsTopic {
+  key: string; label: string; custom: boolean; status: 'ok' | 'cached' | 'stale' | 'unavailable' | 'not_cached';
+  fetched_at?: string; error?: string; articles?: number; stories: NewsStory[];
+}
+export interface NewsData {
+  enabled: boolean; window_hours: number; generated_at: string; attribution: string[]; ratings_retrieved?: string;
+  topics: NewsTopic[]; cache_only?: boolean; not_cached_line?: string;
+}

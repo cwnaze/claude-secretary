@@ -26,7 +26,7 @@ a.total { color: var(--accent); }
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 14px;
   padding: 12px 0; border-top: 1px solid var(--seam);
 }
-.h2 + ul > .line:first-child, .h2 + .line { border-top: 0; }
+.h2 + ul > .line:first-child, .h2 + .line, summary + ul > .line:first-child { border-top: 0; }
 .who { min-width: 0; }
 .who b { display: block; font-weight: 600; color: var(--body); overflow-wrap: anywhere; }
 .who a { text-decoration: none; }

@@ -29,25 +29,38 @@ function useBank() {
 
 // Bank sync through Plaid, end to end from the page: keys (kept on this computer), Link, the
 // linked banks, Sync now and Unlink. `compact` drops the explanation (Settings has its own words).
-export function BankPanel({ onSynced, compact = false }: { onSynced?: () => void; compact?: boolean }) {
+// `bare` leaves out the panel and its label, for a section that already names it (Settings' folded
+// Bank sync section, #103: setup lives there, and Expenses links to it).
+export function BankPanel({ onSynced, compact = false, bare = false }: { onSynced?: () => void; compact?: boolean; bare?: boolean }) {
   const { d, err, load } = useBank();
   const [editKeys, setEditKeys] = useState(false);
+  if (bare) {
+    if (err) return <p className="empty">Couldn&rsquo;t read the bank settings from the dashboard server.</p>;
+    if (!d) return <p className="empty" aria-busy="true">Loading <Busy /></p>;
+    return <div className={s.bank}><BankBody d={d} compact={compact} editKeys={editKeys} setEditKeys={setEditKeys} load={load} onSynced={onSynced} /></div>;
+  }
   if (err) return <section className={`panel ${s.bank}`} id="bank" aria-labelledby="bank-h"><h2 id="bank-h" className="plabel"><span>bank sync</span></h2><p className="empty">Couldn&rsquo;t read the bank settings from the dashboard server.</p></section>;
   if (!d) return <section className={`panel ${s.bank}`} id="bank" aria-labelledby="bank-h" aria-busy="true"><h2 id="bank-h" className="plabel"><span>bank sync</span></h2><p className="empty">Loading <Busy /></p></section>;
   const status = d.items.length ? `${d.items.length} linked` : d.configured ? 'keys set' : 'not connected';
   return (
     <section className={`panel ${s.bank}`} id="bank" aria-labelledby="bank-h">
       <h2 id="bank-h" className="plabel"><span>bank sync</span><b>{status}{d.configured ? ` · ${d.env}` : ''}</b></h2>
-      {!d.configured || editKeys ? (
-        <KeysForm d={d} compact={compact} onSaved={() => { setEditKeys(false); load(); }} onCancel={d.configured ? () => setEditKeys(false) : undefined} />
-      ) : (
-        <>
-          <Banks d={d} reload={load} onSynced={onSynced} />
-          <LinkFlow d={d} reload={load} />
-          <KeysLine d={d} onEdit={() => setEditKeys(true)} reload={load} />
-        </>
-      )}
+      <BankBody d={d} compact={compact} editKeys={editKeys} setEditKeys={setEditKeys} load={load} onSynced={onSynced} />
     </section>
+  );
+}
+
+function BankBody({ d, compact, editKeys, setEditKeys, load, onSynced }: {
+  d: BankData; compact: boolean; editKeys: boolean; setEditKeys: (v: boolean) => void; load: () => void; onSynced?: () => void;
+}) {
+  return !d.configured || editKeys ? (
+    <KeysForm d={d} compact={compact} onSaved={() => { setEditKeys(false); load(); }} onCancel={d.configured ? () => setEditKeys(false) : undefined} />
+  ) : (
+    <>
+      <Banks d={d} reload={load} onSynced={onSynced} />
+      <LinkFlow d={d} reload={load} />
+      <KeysLine d={d} onEdit={() => setEditKeys(true)} reload={load} />
+    </>
   );
 }
 

@@ -249,6 +249,8 @@ function slim(ev) {
     status: ev.status || 'confirmed', transparent: ev.transparency === 'transparent',
     start: ev.start?.dateTime || ev.start?.date, end: ev.end?.dateTime || ev.end?.date, all_day: !ev.start?.dateTime,
     recurring: !!ev.recurringEventId, link: ev.htmlLink || '',
+    // A count of the other guests (not who): the day plan keeps events with other people fixed (#101).
+    others: (ev.attendees || []).filter((a) => a && !a.self && !a.resource).length,
   };
 }
 
@@ -292,7 +294,7 @@ export function cachedOccurrences(fromMs, toMs, tz) {
       const start = ev.all_day ? dateMs(ev.start, tz) : Date.parse(ev.start);
       const end = ev.all_day ? dateMs(ev.end, tz) : Date.parse(ev.end);
       if (!(end > fromMs && start < toMs)) continue;
-      out.push({ uid: ev.ical_uid || ev.id, summary: ev.summary, location: ev.location, description: ev.description, url: ev.link, allDay: ev.all_day, start, end, status: ev.status === 'tentative' ? 'TENTATIVE' : 'CONFIRMED', transparent: ev.transparent, ours: false, recurring: ev.recurring, source: `google:${id}` });
+      out.push({ uid: ev.ical_uid || ev.id, summary: ev.summary, location: ev.location, description: ev.description, url: ev.link, allDay: ev.all_day, start, end, status: ev.status === 'tentative' ? 'TENTATIVE' : 'CONFIRMED', transparent: ev.transparent, ours: false, recurring: ev.recurring, others: ev.others || 0, event_id: ev.id, source: `google:${id}` });
     }
   }
   return out.sort((a, b) => a.start - b.start);
