@@ -247,6 +247,12 @@ test('speech (#132): the walk through the day skips routines, keeps real events 
   for (const title of ['Shower', 'Get going', 'Breakfast', 'Lunch', 'Dinner', 'Wind down', 'Sleep', 'Commute', 'Travel to Ember']) {
     assert.equal(isRoutineItem({ title }), true, title);
   }
+  // A trip you booked is read, also when the planner files it as travel; the plan's own buffer isn't.
+  for (const title of ['Flight to Denver', 'Train to NYC']) {
+    assert.equal(isRoutineItem({ title }), false, title);
+    assert.equal(isRoutineItem({ kind: 'travel', title }), false, `${title} (planned)`);
+  }
+  assert.equal(isRoutineItem({ kind: 'travel', title: 'Travel to Ember', add: true }), true);
   for (const item of [{ title: 'Dinner at Ember', location: 'Ember, 12 Main St' }, { title: 'Lunch with Sam' }, { title: 'EEL 3701 Lecture' }, { title: 'Dentist' }, { title: 'Spring break', allDay: true }]) {
     assert.equal(isRoutineItem(item), false, item.title);
   }

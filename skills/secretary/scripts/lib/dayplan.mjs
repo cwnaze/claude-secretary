@@ -106,12 +106,16 @@ const isMeal = (title, words) => words.some((w) => hasWords(title, w));
 // The day's own frame (#132): getting up, showering, meals, winding down, sleep, free time and plan
 // travel. The written plan lists them; read aloud they sound stiff and bury the real events. A
 // routine-looking event with a place ("Dinner at Ember", a reservation) or with someone ("Lunch with
-// Sam") is a real event. All-day events never are.
+// Sam") is a real event, and so is a trip you booked ("Flight to Denver"). All-day events never are.
 const ROUTINE_WORDS = ['wake', 'wake up', 'get up', 'get going', 'get ready', 'morning routine', 'shower', 'wind down', 'bedtime', 'sleep', 'free time'];
+// A trip you booked ("Flight to Denver", "Train to NYC") is a real event even though the planner
+// files it as travel; a commute or the plan's own travel buffer is part of the frame.
+const TRIP_RE = /^\s*(fly|flight|train|bus)\s+(to|from)\b/iu;
 export function isRoutineItem(item, settings = {}) {
   if (!item || item.allDay) return false;
-  if (['routine', 'sleep', 'free', 'travel'].includes(item.kind)) return true;
   const title = String(item.title ?? item.summary ?? '');
+  if (!item.add && TRIP_RE.test(title)) return false;
+  if (['routine', 'sleep', 'free', 'travel'].includes(item.kind)) return true;
   if (!title.trim() || String(item.location ?? '').trim()) return false;
   if (/\bwith\b|@/iu.test(title)) return false;
   const s = { ...DAY_PLAN_DEFAULTS, ...settings };
