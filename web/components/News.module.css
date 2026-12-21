@@ -1,37 +1,42 @@
-/* News tab (#105): one column, topics folded except the first, quiet tags. */
+/* News tab (#105): one panel, topics folded except one, quiet tags, the credit under it. */
 .main { display: flex; flex-direction: column; gap: var(--gap); max-width: 980px; }
-.part {
-  position: relative; min-width: 0; padding: 12px 28px 20px;
-  border: 1px solid var(--seam); border-radius: var(--radius);
-  background: linear-gradient(180deg, var(--panel-top), var(--panel));
-}
-.status { padding: 12px 0 4px; color: var(--muted); font-size: 14px; max-width: 62ch; text-wrap: pretty; }
+.part { padding-bottom: 12px; }
+.status { padding: 12px 0 4px; color: var(--muted); font-size: 13px; max-width: 62ch; text-wrap: pretty; }
 
-.topic + .topic > summary, .status + .topic > summary { border-top: 1px solid var(--seam); }
-.topic > summary { cursor: pointer; padding: 14px 0; color: var(--headline); font: 600 16px/1.3 var(--sans); }
-.topic > summary small { margin-left: 8px; font: 400 11px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
-.topic > .empty { margin: 0 0 14px; }
+/* A topic's fold: its name as the heading, the count and age as a readout beside it. */
+.topic > summary {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px;
+  padding: 16px 0; cursor: pointer; color: var(--headline);
+  border-top: 1px solid var(--seam);
+}
+.status + .topic > summary, :global(.plabel) + .topic > summary { margin-top: 12px; }
+:global(.plabel) + .topic > summary { border-top: 0; }
+.topic > summary::before { margin-right: -4px; } /* the chevron sits 8px from the name, as in other folds */
+.topic > summary:hover { color: var(--body); }
+.topicName { font: 600 18px/1.3 var(--sans); color: inherit; text-wrap: balance; }
+.topic > summary small { font: 400 11px/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.empty { margin: 0 0 16px; font-size: 13px; }
 
 .stories { margin: 0 0 8px; }
-.story { padding: 14px 0 16px; border-top: 1px solid var(--seam); }
-.headline { font: 600 17px/1.35 var(--sans); color: var(--body); overflow-wrap: anywhere; text-wrap: pretty; }
+.story { padding: 16px 0; border-top: 1px solid var(--seam); }
+.headline { font: 600 15px/1.35 var(--sans); color: var(--body); max-width: 70ch; overflow-wrap: anywhere; text-wrap: pretty; }
 .meta { margin-top: 4px; color: var(--muted); font-size: 13px; }
 .coverage { font-weight: 600; color: var(--body); }
 .coverage[data-coverage='across'] { color: var(--ok); }
 
-.outlets { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
-.outlets > li { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 12px; align-items: baseline; font-size: 14px; }
+/* Each outlet: its rating as a tracked tag, then its own headline and domain. */
+.outlets { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.outlets > li { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 12px; align-items: baseline; font-size: 14px; }
 .outlets a { color: var(--body); text-decoration: none; overflow-wrap: anywhere; }
-.outlets a:hover { text-decoration: underline; color: var(--accent); }
-.domain { display: block; color: var(--muted); font-size: 12.5px; }
-.lean { font: 400 11px/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.outlets a:hover { text-decoration: underline; text-underline-offset: 3px; color: var(--accent); }
+.domain { display: block; color: var(--muted); font-size: 13px; }
+.lean { font: 400 11px/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; white-space: nowrap; color: var(--muted); }
 .lean[data-side='center'] { color: var(--headline); }
 
-.credit { padding: 0 4px 12px; color: var(--muted); font-size: 12.5px; max-width: 80ch; }
+.credit { padding: 0 4px 12px; color: var(--muted); font-size: 13px; max-width: 80ch; text-wrap: pretty; }
 .credit p + p { margin-top: 6px; }
 .credit a { color: var(--accent); }
 
 @media (max-width: 760px) {
-  .part { padding: 8px 20px 16px; }
   .outlets > li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }

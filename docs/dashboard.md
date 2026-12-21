@@ -23,13 +23,14 @@ and use from the page:
   by its date, the next payment, and whether you're on track or behind. Money moved to savings
   counts toward its goal, never as spending.
 - **Inbox** and **Contacts** show triage and your address book; rows open the note in Obsidian.
-- **Held for you** on Today closes what it lists: **Done** marks a follow-up done, **I sent it**
+- **Held for you** on Today closes what it lists: **Mark done** marks a follow-up done, **I sent it**
   marks a draft you sent yourself, **Discard** keeps the draft note but drops it from the list, and
-  **Dismiss** hides a blocked action (it stays in `Log.md`). Each edits the note in place and adds a
-  `Log.md` row. Nothing is sent from there.
+  **Dismiss** hides a blocked action (it stays in `Log.md`). The row offers **Undo** for six seconds
+  before anything is written; then the note is edited in place and a `Log.md` row added. Nothing is
+  sent from there.
 - **News** shows the stories behind the brief's *Last 24 hours*: each topic (folded, except the
-  first) with its stories widest coverage first, every outlet's headline tagged left, center or
-  right, the coverage label and links to the articles (opened in a new tab, without a referrer).
+  first with stories) with its stories widest coverage first, every outlet's headline tagged with
+  its AllSides rating (left, lean left, center, lean right, right), the coverage label and links to the articles (opened in a new tab, without a referrer).
   It reads only what the morning brief or `sec news` already saved (the last 36 hours), so the tab
   never asks GDELT for more; a topic with nothing saved says so. News data: the GDELT Project;
   outlet ratings: AllSides Media Bias Ratings, CC BY-NC 4.0.

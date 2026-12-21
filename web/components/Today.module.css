@@ -103,4 +103,12 @@ ul.notice li + li { margin-top: 4px; }
 .heldState[data-tone='accent'] { color: var(--accent); }
 .heldState[data-tone='ok'] { color: var(--ok); }
 .heldState[data-tone='due'] { color: var(--headline); }
-.heldActs { display: inline-flex; gap: 14px; justify-self: end; white-space: nowrap; }
+.heldActs { display: inline-flex; align-items: center; gap: 14px; justify-self: end; white-space: nowrap; }
+/* At least 24px tall to press (WCAG 2.5.8); the second action of a draft is quieter than the first. */
+.heldActs :global(.textlink) { min-height: 24px; }
+.heldActs :global(.textlink)[data-quiet] { color: var(--muted); }
+.heldActs :global(.textlink)[data-quiet]:hover { color: var(--body); }
+/* A closed row: what happened in its tone, the title stepping back, Undo for a few seconds. */
+.heldDone { font-size: 13px; color: var(--muted); }
+.heldDone[data-tone='ok'] { color: var(--ok); }
+.heldRow[data-closing] b { color: var(--muted); }

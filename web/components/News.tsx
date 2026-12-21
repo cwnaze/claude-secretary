@@ -20,8 +20,9 @@ const COVERAGE: Record<NewsCoverage, string> = {
 const SIDE: Record<string, 'left' | 'center' | 'right' | 'unrated'> = {
   left: 'left', 'lean-left': 'left', center: 'center', 'lean-right': 'right', right: 'right',
 };
+// The tag says the outlet's own AllSides rating, so "lean left" never reads as "left".
 const RATING_WORDS: Record<string, string> = {
-  left: 'Left', 'lean-left': 'Lean left', center: 'Center', 'lean-right': 'Lean right', right: 'Right', unrated: 'Not rated by AllSides',
+  left: 'left', 'lean-left': 'lean left', center: 'center', 'lean-right': 'lean right', right: 'right',
 };
 
 const GDELT = 'https://www.gdeltproject.org/';
@@ -48,6 +49,15 @@ function ago(iso: string | null | undefined, now: string): string | null {
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
 
+// A link that leaves the dashboard: a new tab, no referrer, and says so to a screen reader.
+function Out({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+      {children}<span className="visually-hidden"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
 function topicLine(t: NewsTopic, now: string): string {
   if (t.status === 'not_cached') return 'nothing saved yet';
   if (t.status === 'unavailable') return 'unavailable';
@@ -59,7 +69,7 @@ function Story({ st, now }: { st: NewsStory; now: string }) {
   const latest = ago(st.latest, now);
   return (
     <li className={s.story}>
-      <h3 className={s.headline}>{st.headline}</h3>
+      <h4 className={s.headline}>{st.headline}</h4>
       <p className={s.meta}>
         <span className={s.coverage} data-coverage={st.coverage}>{COVERAGE[st.coverage] ?? st.coverage}</span>
         {` · ${plural(st.outlets, 'outlet')}${latest ? ` · latest ${latest}` : ''}`}
@@ -70,9 +80,9 @@ function Story({ st, now }: { st: NewsStory; now: string }) {
           const href = safeUrl(h.url);
           return (
             <li key={h.url}>
-              <span className={s.lean} data-side={side} title={RATING_WORDS[h.lean] ?? RATING_WORDS.unrated}>{side === 'unrated' ? 'unrated' : side}</span>
+              <span className={s.lean} data-side={side}>{RATING_WORDS[h.lean] ?? 'unrated'}</span>
               <span>
-                {href ? <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{h.title}</a> : h.title}
+                {href ? <Out href={href}>{h.title}</Out> : h.title}
                 <span className={s.domain}>{h.domain}</span>
               </span>
             </li>
@@ -83,14 +93,20 @@ function Story({ st, now }: { st: NewsStory; now: string }) {
   );
 }
 
-function Topic({ t, open, now }: { t: NewsTopic; open: boolean; now: string }) {
+function emptyLine(t: NewsTopic, hours: number): string {
+  if (t.status === 'not_cached') return 'Nothing saved for this topic yet. The next morning brief fetches it.';
+  if (t.status === 'unavailable') return 'The last fetch for this topic didn’t get through. The next morning brief tries again.';
+  return `No stories in the last ${hours} hours.`;
+}
+
+function Topic({ t, open, now, hours }: { t: NewsTopic; open: boolean; now: string; hours: number }) {
   const stories = [...t.stories].sort(widest);
   return (
     <details className={s.topic} open={open}>
-      <summary>{t.label} <small>{topicLine(t, now)}</small></summary>
+      <summary><h3 className={s.topicName}>{t.label}</h3><small>{topicLine(t, now)}</small></summary>
       {stories.length
         ? <ol className={s.stories}>{stories.map((st) => <Story key={st.headlines[0]?.url ?? st.headline} st={st} now={now} />)}</ol>
-        : <p className="empty">{t.status === 'not_cached' ? 'Nothing saved for this topic yet. The next morning brief fetches it.' : 'No stories in the last 24 hours.'}</p>}
+        : <p className={`empty ${s.empty}`}>{emptyLine(t, hours)}</p>}
     </details>
   );
 }
@@ -118,6 +134,9 @@ export function News() {
     );
   }
   const saved = d.topics.filter((t) => t.stories.length);
+  const stories = saved.reduce((n, t) => n + t.stories.length, 0);
+  // Folded except one: the first topic that has stories (or the first, when none do).
+  const opened = Math.max(0, d.topics.findIndex((t) => t.stories.length));
   return (
     <>
       <TopBar current="/news" />
@@ -126,15 +145,16 @@ export function News() {
           <h1 className="page-title">The <em>news</em></h1>
           <span className="meta">last {d.window_hours} hours · {plural(saved.length, 'topic')}</span>
         </header>
-        <section className={s.part} aria-label="Topics">
+        <section className={`panel ${s.part}`} aria-labelledby="news-h">
+          <h2 id="news-h" className="plabel"><span>stories by topic</span><b>{stories}</b></h2>
           {d.not_cached_line && <p className={s.status}>{d.not_cached_line}</p>}
-          {d.topics.map((t, i) => <Topic key={t.key} t={t} open={i === 0} now={d.generated_at} />)}
+          {d.topics.map((t, i) => <Topic key={t.key} t={t} open={i === opened} now={d.generated_at} hours={d.window_hours} />)}
         </section>
         <footer className={s.credit}>
           <p>
-            News data: <a href={GDELT} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">The GDELT Project</a>.
-            {' '}Outlet leanings: <a href={ALLSIDES} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">AllSides Media Bias Ratings™</a> by AllSides.com,
-            {' '}licensed under <a href={LICENSE} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">CC BY-NC 4.0</a>{d.ratings_retrieved ? ` (retrieved ${d.ratings_retrieved})` : ''}.
+            News data: <Out href={GDELT}>The GDELT Project</Out>.
+            {' '}Outlet leanings: <Out href={ALLSIDES}>AllSides Media Bias Ratings™</Out> by AllSides.com,
+            {' '}licensed under <Out href={LICENSE}>CC BY-NC 4.0</Out>{d.ratings_retrieved ? ` (retrieved ${d.ratings_retrieved})` : ''}.
           </p>
           <p>Headlines are the outlets&rsquo; own words, not checked by Secretary. Outlets AllSides hasn&rsquo;t rated show as unrated.</p>
         </footer>
