@@ -11,6 +11,7 @@ import { obsidian } from '@/lib/obsidian';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
 import { ReadAloud } from './ReadAloud';
+import { Confirm, Outcome, RunButton, useAction } from './Action';
 import s from './Today.module.css';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -100,96 +101,93 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
 
 /* ---------- Day plan (#70, #101) ---------- */
 
-// The calendar is the plan: this panel shows only what the calendar still needs (events to add,
-// blocks to move or trim) and what the planner can't fix, each with one suggestion. When the
-// calendar already holds the day it is one quiet line. Applying follows permission_manage_calendar
-// like the other calendar writes: off only shows, ask confirms first, auto applies on the press.
-// The press carries the plan's change_id, so the server refuses if the plan changed since.
+// The calendar is the plan: this panel is a short list of what the calendar still needs (events to
+// add, blocks to move or shorten) and what the planner can't fix, each with one suggestion, then
+// one action. When the calendar already holds the day it is one quiet line. Applying goes through
+// POST /api/day/apply with permission_manage_calendar: off only shows, ask answers 428 and the
+// confirm step sends the yes, auto applies on the press. The press carries the plan's change_id, so
+// the server refuses (409 "changed") if the plan changed since it was shown.
 type PlanChange = NonNullable<NonNullable<HomeData['day_plan']>['changes']>[number];
 const PLAN_SHOWN = 4;
 const hm = (local: string) => local.slice(11, 16);
-function planChange(c: PlanChange): { title: string; sub: string; tag: string } {
-  if (c.op === 'add') return { title: c.title, sub: `${hm(c.start)}–${hm(c.end)}`, tag: 'add' };
-  return { title: c.title, sub: `${hm(c.to.start)}–${hm(c.to.end)}, was ${hm(c.from.start)}–${hm(c.from.end)}`, tag: c.what === 'moved' ? 'move' : 'shorten' };
+function planChange(c: PlanChange): { sub: string; tag: string } {
+  if (c.op === 'add') return { sub: `${hm(c.start)}–${hm(c.end)}`, tag: 'add' };
+  return { sub: `${hm(c.to.start)}–${hm(c.to.end)}, was ${hm(c.from.start)}–${hm(c.from.end)}`, tag: c.what === 'moved' ? 'move' : 'shorten' };
+}
+// "Add 2 events, move 1 and shorten 1 on your calendar?"
+function planAsk(changes: PlanChange[]) {
+  const adds = changes.filter((c) => c.op === 'add').length;
+  const moves = changes.filter((c) => c.op === 'update' && c.what === 'moved').length;
+  const trims = changes.length - adds - moves;
+  const parts = [adds && `add ${plural(adds, 'event')}`, moves && `move ${plural(moves, 'block')}`, trims && `shorten ${plural(trims, 'block')}`].filter(Boolean) as string[];
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] ?? '';
+  return `${cap(list)} on your calendar?`;
 }
 
-export function DayPlanPanel({ data, onChanged }: { data: HomeData; nowMin?: number; onChanged?: () => void }) {
+export function DayPlanPanel({ data, onChanged }: { data: HomeData; onChanged?: () => void }) {
   const [all, setAll] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const day = useAction<{ applied?: number }>('day/apply', () => { burst(pressed(), 'ok'); onChanged?.(); });
   const plan = data.day_plan;
   if (!plan?.enabled) return null;
   const changes = plan.changes ?? [];
+  const conflicts = plan.conflicts ?? [];
+  const failed = day.result && !day.result.ok ? day.result : null;
+  const made = day.result?.ok ? day.result.data.applied ?? 0 : 0;
   const level = plan.apply?.permission ?? data.permissions.manage_calendar;
   const connector = (plan.apply?.backend ?? data.calendar_backend) === 'connector';
-  const free = plan.free_min ? ` · ${duration(plan.free_min)} free` : '';
   if (plan.in_calendar && !plan.error && !plan.incomplete) {
     return (
       <section className="panel" aria-labelledby="plan-h">
-        <h2 id="plan-h" className="plabel"><span>day plan</span><b>in your calendar{free}</b></h2>
+        <h2 id="plan-h" className="plabel"><span>day plan</span><b>in your calendar{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
+        {made > 0 && <p className="visually-hidden" role="status">Done: {plural(made, 'change')} made. The day plan is in your calendar.</p>}
       </section>
     );
   }
-  const apply = async (confirmed: boolean) => {
-    setBusy(true); setError(null);
-    try {
-      const res = await fetch('/api/day/apply', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ date: plan.date ?? data.date, expect: plan.change_id ?? '', ...(confirmed ? { confirmed: true } : {}) }),
-      });
-      const body = await res.json().catch(() => null);
-      if (res.status === 428) { setConfirm(true); return; }
-      if (res.status === 409 && body?.error === 'changed') { setConfirm(false); onChanged?.(); throw new Error(body?.message || 'The calendar changed. Check the new changes.'); }
-      if (!res.ok) throw new Error(body?.message || 'The calendar was not changed.');
-      burst(pressed(), 'ok');
-      setConfirm(false);
-      onChanged?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'The calendar was not changed.');
-    } finally { setBusy(false); }
-  };
-  const locked = connector ? 'Your calendar is a connected calendar: ask Claude to make your day plan changes.'
-    : level === 'off' ? 'Changing your calendar is off in Settings, so these are only shown.' : null;
+  // A refused "changed" reloads the plan; a confirm step shown for an older plan is dropped.
+  const after = (r: { ok: boolean; error?: string } | undefined) => { if (r && !r.ok && r.error === 'changed') onChanged?.(); };
+  const press = () => { void day.run({ date: plan.date ?? data.date, expect: plan.change_id ?? '' }).then(after); };
+  const asking = !!day.pending && day.pending.body.expect === (plan.change_id ?? '');
+  const locked = connector ? 'Ask Claude to make these changes: this page can’t change a connected calendar.'
+    : level === 'off' ? 'Calendar changes are off in Settings, so these are only shown.' : null;
   const shown = all ? changes : changes.slice(0, PLAN_SHOWN);
-  const count = changes.length ? `${changes.length} ${changes.length === 1 ? 'change' : 'changes'}` : 'nothing to add';
+  const figure = [changes.length && plural(changes.length, 'change'), conflicts.length && plural(conflicts.length, 'conflict')].filter(Boolean).join(' · ') || 'nothing to change';
   return (
     <section className="panel" aria-labelledby="plan-h">
-      <h2 id="plan-h" className="plabel"><span>day plan</span><b>{count}{plan.conflicts.length ? ` · ${plan.conflicts.length} to sort out` : ''}{free}</b></h2>
+      <h2 id="plan-h" className="plabel"><span>day plan</span><b>{figure}</b></h2>
       {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
       {plan.incomplete && <p className={s.more}>Your connected calendar hasn&apos;t been read yet, so its events aren&apos;t in this plan.</p>}
-      {plan.conflicts.map((c) => (
-        <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}{c.suggestion ? <span className={s.planFix}>{c.suggestion}.</span> : null}</p>
-      ))}
-      {shown.length > 0 && (
-        <ul className={`rows ${s.gapTop}`} data-rows>
+      {conflicts.length + shown.length > 0 && (
+        <ul id="plan-rows" className={`rows ${s.gapTop}`} data-rows>
+          {conflicts.map((c) => (
+            <li key={`conflict-${c.item}-${c.reason}`} className={s.planRow}>
+              <span><b>{c.item}</b><span className="sub">{cap(c.reason)}</span>{c.suggestion ? <span className="sub">{cap(c.suggestion)}</span> : null}</span>
+              <span className="tag" data-tone="alert">conflict</span>
+            </li>
+          ))}
           {shown.map((c) => {
             const l = planChange(c);
             return (
-              <li key={`${c.op}-${c.title}-${c.op === 'add' ? c.start : c.to.start}`} className={s.planRow} data-kind={c.op === 'add' ? c.kind : 'event'}>
-                <span><b>{l.title}</b><span className="sub">{l.sub}</span></span>
-                <span className="tag" data-tone={c.op === 'add' ? 'muted' : 'accent'}>{l.tag}</span>
+              <li key={`${c.op}-${c.title}-${c.op === 'add' ? c.start : c.to.start}`} className={s.planRow}>
+                <span><b>{c.title}</b><span className="sub">{l.sub}</span></span>
+                <span className="tag">{l.tag}</span>
               </li>
             );
           })}
         </ul>
       )}
       {changes.length > PLAN_SHOWN && (
-        <button type="button" className={`btn ${s.gapTop}`} onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${changes.length}`}</button>
+        <button type="button" className={`btn ${s.gapTop}`} data-small aria-expanded={all} aria-controls="plan-rows" onClick={() => setAll(!all)}>
+          {all ? 'Show fewer' : `Show all ${changes.length} changes`}
+        </button>
       )}
-      {changes.length > 0 && (locked ? <p className={s.more}>{locked}</p> : (
+      {changes.length > 0 && (locked ? <p className={s.more}>{locked}</p> : asking ? (
+        <Confirm text={planAsk(changes)} yes={`Make ${plural(changes.length, 'change')}`} busy={day.busy} onYes={() => { void day.yes()?.then(after); }} onNo={day.no} />
+      ) : (
         <div className={s.actions}>
-          {confirm ? (
-            <>
-              <button type="button" className="btn" data-primary disabled={busy} aria-busy={busy || undefined} onClick={() => apply(true)}>{busy ? 'Saving…' : `Confirm ${count}`}</button>
-              <button type="button" className="btn" disabled={busy} onClick={() => setConfirm(false)}>Back</button>
-            </>
-          ) : (
-            <button type="button" className="btn" data-primary disabled={busy} aria-busy={busy || undefined} onClick={() => (level === 'auto' ? apply(false) : setConfirm(true))}>{busy ? 'Saving…' : 'Put these on your calendar'}</button>
-          )}
+          <RunButton primary busy={day.busy} onClick={press}>Put {changes.length === 1 ? 'this' : 'these'} on your calendar</RunButton>
         </div>
       ))}
-      {error && <p className={s.notice} role="alert">{error}</p>}
+      {failed ? <Outcome tone="alert">{failed.message}</Outcome> : made > 0 && <Outcome tone="ok">Done: {plural(made, 'change')} made.</Outcome>}
     </section>
   );
 }
