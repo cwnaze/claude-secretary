@@ -119,6 +119,10 @@ export class Reader {
   private ctx: AudioContext | null = null;
   private source: AudioBufferSourceNode | null = null;
   private aborts = new Set<AbortController>();
+  // Pause (#133): the Web Audio context is suspended (or speechSynthesis paused) and the queue waits.
+  private paused = false;
+  private resumers: (() => void)[] = [];
+  private pieceHold: { pause: () => void; resume: () => void } | null = null;
   spoken = '';
   // Build a Reader inside the click (or key press) that starts it: browsers only let sound start
   // from a user gesture, and the audio arrives after a fetch, when the gesture is over (#106).
@@ -139,6 +143,33 @@ export class Reader {
   }
 
   get provider(): TtsProvider { return this.browser ? 'browser' : this.opts.view.provider; }
+  get isPaused(): boolean { return this.paused; }
+  get isOver(): boolean { return this.ended; }
+
+  // Holds the sound where it is; resume() carries on from there. Nothing is lost or skipped.
+  pause() {
+    if (this.paused || this.cancelled || this.ended) return;
+    this.paused = true;
+    this.pieceHold?.pause();
+    if (canBrowserSpeak()) { try { window.speechSynthesis.pause(); } catch { /* fine */ } }
+    void this.ctx?.suspend().catch(() => {});
+  }
+
+  resume() {
+    if (!this.paused || this.cancelled) return;
+    this.paused = false;
+    if (canBrowserSpeak()) { try { window.speechSynthesis.resume(); } catch { /* fine */ } }
+    void this.ctx?.resume().catch(() => {});
+    this.pieceHold?.resume();
+    const go = this.resumers; this.resumers = [];
+    for (const r of go) r();
+  }
+
+  // Waits while paused, so the next piece doesn't start (or wake the context) during a pause.
+  private untilResumed(): Promise<void> {
+    if (!this.paused || this.cancelled) return Promise.resolve();
+    return new Promise((r) => { this.resumers.push(r); });
+  }
 
   push(text: string) {
     const t = text.trim();
@@ -157,6 +188,9 @@ export class Reader {
   cancel() {
     if (this.cancelled) return;
     this.cancelled = true;
+    this.paused = false;
+    const go = this.resumers; this.resumers = [];
+    for (const r of go) r();
     for (const a of this.aborts) a.abort();
     try { this.source?.stop(); } catch { /* not started */ }
     if (canBrowserSpeak()) window.speechSynthesis.cancel();
@@ -224,6 +258,8 @@ export class Reader {
     if (this.cancelled) return;
     if (got === null) { this.items.length = this.at; this.finished = true; this.playing = false; this.maybeEnd(); return; }
     if (got === 'browser') this.browser = true; // and every piece after this one
+    await this.untilResumed();
+    if (this.cancelled) return;
     if (!this.started) { this.started = true; this.opts.onStart?.(); }
     this.opts.onPiece?.();
     this.spoken += ` ${item.text}`;
@@ -237,6 +273,8 @@ export class Reader {
   private async play(buf: AudioBuffer): Promise<void> {
     const ctx = this.ctx;
     if (!ctx || this.cancelled) return;
+    await this.untilResumed();
+    if (this.cancelled) return;
     // A context the browser keeps suspended never plays and never ends: say so instead of hanging.
     if (ctx.state !== 'running') {
       await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
@@ -257,20 +295,30 @@ export class Reader {
       // piece also ends when the context leaves "running", or half a second after its own length.
       let timer: ReturnType<typeof setTimeout> | null = null;
       let over = false;
+      // How much of the piece is left, by the context's own clock (it stops while suspended).
+      let startedAt = 0;
+      const remainingMs = () => Math.max(0, (buf.duration - (ctx.currentTime - startedAt)) * 1000);
       const done = (stop: boolean) => {
         if (over) return;
         over = true;
         if (timer) clearTimeout(timer);
         if (ctx.onstatechange === leave) ctx.onstatechange = null;
+        if (this.pieceHold === hold) this.pieceHold = null;
         if (stop) { try { src.stop(); } catch { /* not started */ } } // so it can't play over the next piece if the context comes back
         if (this.source === src) this.source = null;
         resolve();
       };
-      const leave = () => { if ((ctx.state as string) !== 'running') done(true); };
+      // A context that leaves "running" ends the piece (#106), except a suspend we asked for (pause).
+      const leave = () => { if ((ctx.state as string) !== 'running' && !this.paused) done(true); };
+      const hold = {
+        pause: () => { if (timer) { clearTimeout(timer); timer = null; } },
+        resume: () => { if (!over && !timer) timer = setTimeout(() => done(true), remainingMs() + 500); },
+      };
       src.onended = () => done(false);
       ctx.onstatechange = leave;
       this.source = src;
-      try { src.start(); } catch { done(false); return; }
+      this.pieceHold = hold;
+      try { src.start(); startedAt = ctx.currentTime; } catch { done(false); return; }
       timer = setTimeout(() => done(true), buf.duration * 1000 + 500);
     });
   }

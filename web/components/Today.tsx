@@ -639,7 +639,7 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
       {mine ? (
         <>
           {b.summary && <p className={s.lead}>{b.summary}</p>}
-          {b.spoken && <ReadAloud text={b.spoken} auto={autoRead} onAuto={heard} label="Read the briefing aloud" />}
+          {b.spoken && <ReadAloud text={b.spoken} auto={autoRead} onAuto={heard} label="Read the briefing aloud" what="the briefing" />}
           {first && (
             <div className={s.section}>
               {first.heading && <h3 className={s.h3}>{first.heading}</h3>}
