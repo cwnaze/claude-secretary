@@ -8,7 +8,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { listen } from '../skills/secretary/scripts/lib/server.mjs';
-import { apiBase, applyTransactions, createPlaid, isTransient, PlaidError, mapCategory, mapTransaction, maskDigits, paymentLabel, plaidCreds, scrub, HOSTS } from '../skills/secretary/scripts/lib/plaid.mjs';
+import { apiBase, applyTransactions, createPlaid, importRules, isTransient, PlaidError, mapCategory, mapTransaction, maskDigits, paymentLabel, plaidCreds, scrub, HOSTS } from '../skills/secretary/scripts/lib/plaid.mjs';
 import { createLinkServer, linkCsp, sameOrigin } from '../skills/secretary/scripts/lib/plaid-link.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
 import { defaultSettings, loadConfig } from '../skills/secretary/scripts/lib/config.mjs';
@@ -55,6 +55,10 @@ function mockPlaid() {
     },
     c3: { added: [], modified: [], removed: [], next_cursor: 'c3', has_more: false },
   };
+  // What Plaid hands over for an empty cursor once all of the above happened: every live
+  // transaction as it is now (T1 posted as T1b, T3 at its new amount, T6 gone).
+  const replay = { added: [...pages[''].added.filter((x) => x.transaction_id !== 'T1'), ...pages.c1.added.filter((x) => x.transaction_id !== 'T6' && x.transaction_id !== 'T3'), ...pages.c2.added, ...pages.c2.modified],
+    modified: [], removed: [], next_cursor: 'c3', has_more: false };
   const srv = http.createServer((req, res) => {
     let b = ''; req.on('data', (c) => { b += c; });
     req.on('end', () => {
@@ -79,6 +83,7 @@ function mockPlaid() {
           if (body.access_token !== ACCESS) return fail(400, 'INVALID_ACCESS_TOKEN', 'bad');
           const c = body.cursor || '';
           if (st.syncFail > 0) { st.syncFail -= 1; return fail(500, 'INTERNAL_SERVER_ERROR', 'try again', 'API_ERROR'); }
+          if (c === '' && st.replay) return res.end(JSON.stringify(replay));
           if (c === 'c1' && !st.mutated) { st.mutated = true; return fail(400, 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION', 'changed'); }
           return res.end(JSON.stringify(pages[c] || pages.c3));
         }
@@ -154,6 +159,22 @@ test('plaid: category mapping (user map > detailed default > primary default) an
   assert.equal(mapTransaction({ ...base, personal_finance_category: null, amount: -5 }, { institution: 'B', settings: s }).skip, 'credit');
   const refund = mapTransaction({ ...base, personal_finance_category: null, amount: -5 }, { institution: 'B', settings: { ...s, plaid_include_credits: true } });
   assert.equal(refund.fields.amount, -5); assert.equal(refund.fields.refund, true);
+  // Card refunds (#131): imported by default on a credit account, whatever the primary category;
+  // payments onto the card and money into a bank account are not.
+  const card = { account_id: 'c', type: 'credit' }; const bank = { account_id: 'b', type: 'depository' };
+  const ref = (o = {}) => ({ ...base, amount: -25, merchant_name: 'Shop', personal_finance_category: { primary: 'GENERAL_MERCHANDISE', detailed: 'GENERAL_MERCHANDISE_OTHER' }, ...o });
+  const d = defaultSettings();
+  assert.equal(d.plaid_include_refunds, true);
+  assert.equal(mapTransaction(ref(), { institution: 'B', account: card, settings: d }).fields.refund, true);
+  assert.equal(mapTransaction(ref({ personal_finance_category: { primary: 'TRANSFER_IN', detailed: 'TRANSFER_IN_OTHER_TRANSFER_IN' } }), { institution: 'B', account: card, settings: d }).fields.amount, -25, 'a refund filed as TRANSFER_IN is still a refund');
+  assert.equal(mapTransaction(ref({ personal_finance_category: { primary: 'LOAN_PAYMENTS', detailed: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' } }), { institution: 'B', account: card, settings: d }).skip, 'category');
+  assert.equal(mapTransaction(ref({ personal_finance_category: { primary: 'TRANSFER_IN', detailed: 'TRANSFER_IN_ACCOUNT_TRANSFER' } }), { institution: 'B', account: card, settings: d }).skip, 'category');
+  assert.equal(mapTransaction(ref({ personal_finance_category: null, merchant_name: null, name: 'AUTOPAY PAYMENT - THANK YOU' }), { institution: 'B', account: card, settings: d }).skip, 'credit', 'a card payment by name is not a refund');
+  assert.equal(mapTransaction(ref(), { institution: 'B', account: bank, settings: d }).skip, 'credit', 'money into a bank account needs plaid_include_credits');
+  assert.equal(mapTransaction(ref(), { institution: 'B', account: card, settings: { ...d, plaid_include_refunds: false } }).skip, 'credit');
+  assert.equal(mapTransaction(ref(), { institution: 'B', account: card, settings: { ...d, plaid_skip_categories: ['GENERAL_MERCHANDISE_OTHER'] } }).skip, 'category', 'a detailed category the user lists still wins');
+  assert.notEqual(importRules(d), importRules({ ...d, plaid_include_refunds: false }));
+  assert.equal(importRules(d), importRules({ ...d, plaid_skip_categories: [...d.plaid_skip_categories].reverse() }));
   assert.deepEqual(validateSettings({ ...defaultSettings(), plaid_category_map: ['FOOD_AND_DRINK=food'] }), []);
   for (const bad of [{ plaid_category_map: ['food=FOOD'] }, { plaid_skip_categories: ['transfer out'] }, { plaid_sync_days: 0 }, { plaid_country_codes: ['USA'] }]) {
     assert.ok(validateSettings({ ...defaultSettings(), ...bad }).some((e) => /plaid_/.test(e)), JSON.stringify(bad));
@@ -263,7 +284,7 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
   const store = path.join(home, '.claude-secretary.plaid.json');
   const settingsFile = path.join(vault, 'Secretary', 'Settings.md');
   try {
-    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'plaid_category_map=FOOD_AND_DRINK_COFFEE=coffee', '--set', 'plaid_sync_days=45'])).code, 0);
+    assert.equal((await run(['init', '--non-interactive', '--vault', vault, '--set', 'plaid_category_map=FOOD_AND_DRINK_COFFEE=coffee', '--set', 'plaid_sync_days=45', '--set', 'plaid_include_refunds=false'])).code, 0);
 
     // Not configured: every command that needs Plaid refuses, without a network call.
     for (const args of [['plaid', 'sync'], ['plaid', 'link'], ['plaid', 'accounts']]) {
@@ -329,7 +350,7 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
     assert.equal(JSON.parse(fs.readFileSync(store, 'utf8')).items[0].cursor, '');
     assert.ok(!fs.existsSync(path.join(vault, 'Secretary', 'Expenses', daysAgo(2).slice(0, 7))) || !fs.readdirSync(path.join(vault, 'Secretary', 'Expenses', daysAgo(2).slice(0, 7))).length);
 
-    // First sync: T1 (pending), T3, T6 become notes. T2 transfer, T4 refund, T5 older than 30 days are skipped.
+    // First sync: T1 (pending), T3, T6 become notes. T2 transfer, T4 refund (refunds off here), T5 older than 30 days are skipped.
     const s1 = await run(['plaid', 'sync']);
     assert.equal(s1.code, 0, s1.err);
     const r1 = s1.json.items[0];
@@ -405,9 +426,32 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
     assert.equal((await run(['plaid', 'sync'])).code, 0, 'a lock left by a run that died is taken over');
     assert.ok(!fs.existsSync(`${store}.lock`), 'the lock is released');
 
+    // Turning card refunds on (#131): the next sync reads the history again and picks up the refund
+    // the earlier rule skipped (T4, on the card), once. Nothing else is made twice.
+    assert.equal((await run(['init', '--non-interactive', '--set', 'plaid_include_refunds=true'])).code, 0);
+    st.replay = true;
+    const s5 = await run(['plaid', 'sync']);
+    assert.equal(s5.code, 0, s5.err);
+    assert.equal(s5.json.items[0].replayed, true);
+    assert.equal(s5.json.items[0].created, 1);
+    assert.equal(s5.json.items[0].created_notes[0].vendor, 'Refund Co');
+    assert.equal(s5.json.items[0].created_notes[0].amount, -20);
+    notes = await find();
+    assert.equal(notes.length, 5);
+    assert.equal(byId('T4').refund, true); assert.equal(byId('T4').category, 'shopping');
+    assert.equal(byId('T6').status, 'removed', 'a removed note stays removed after the replay');
+    assert.equal(JSON.parse(fs.readFileSync(store, 'utf8')).items[0].cursor, 'c3');
+    const s6 = await run(['plaid', 'sync']);
+    assert.equal(s6.json.items[0].replayed, undefined, 'same rules: no replay');
+    assert.equal(s6.json.items[0].created, 0);
+    const s7 = await run(['plaid', 'resync']);
+    assert.equal(s7.code, 0, s7.err);
+    assert.equal(s7.json.items[0].replayed, true);
+    assert.equal(s7.json.items[0].created, 0, 'resync makes nothing twice');
+
     // Removed notes count nowhere; the summary and the dashboard see the posted amounts.
     const sum = await run(['expenses', 'summary', '--month', daysAgo(2).slice(0, 7)]);
-    if (daysAgo(2).slice(0, 7) === daysAgo(3).slice(0, 7)) assert.equal(sum.json.totals_by_currency.USD, 11.5);
+    if (daysAgo(2).slice(0, 7) === daysAgo(3).slice(0, 7)) assert.equal(sum.json.totals_by_currency.USD, -8.5, 'the refund nets against the spending');
     // The Expenses page (read-only) shows when banks last synced, never a token; removed notes are hidden.
     {
       const keep = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, SECRETARY_CONFIG: process.env.SECRETARY_CONFIG };
@@ -474,7 +518,7 @@ test('sec plaid: keys, link, sync idempotency, pending → posted, removed, mask
     assert.equal(un.json.revoked_at_plaid, true);
     assert.equal(got.at(-1).url, '/item/remove');
     assert.equal(JSON.parse(fs.readFileSync(store, 'utf8')).items.length, 0);
-    assert.equal((await find()).length, 4);
+    assert.equal((await find()).length, 5);
     assert.match((await run(['plaid', 'sync'])).err, /No bank linked/);
 
     // Every request went to the mock with the keys in headers, never in a URL.

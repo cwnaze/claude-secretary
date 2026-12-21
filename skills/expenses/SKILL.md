@@ -69,8 +69,12 @@ with `sec plaid status` (`configured`, linked `items` with `last_sync`).
   with `--dry-run`. New transactions become `source: plaid` notes; a pending charge
   that posts, or a changed amount, updates the same note; a transaction the bank drops
   gets `status: removed` (never deleted; excluded from totals). Running it twice
-  creates nothing new. Transfers and card payments are skipped (`plaid_skip_categories`),
-  as are refunds unless `plaid_include_credits` is true. Report counts in one line,
+  creates nothing new. Transfers and card payments are skipped (`plaid_skip_categories`).
+  Refunds to a credit card become negative expenses (`refund: true`, `plaid_include_refunds`);
+  other money in (pay, deposits) only with `plaid_include_credits`, and a bank's `skipped_note`
+  says when some was left out: mention it in one line. When those settings change, the next sync
+  reads each bank's history again (`replayed: true`) and picks up what was skipped before; nothing
+  is made twice. `sec plaid resync [<bank>]` does the same on request. Report counts in one line,
   then show the new ones as a table if there are a few.
 - **Categories**: if new notes land in categories that don't match the budget's
   `limit_*` names, suggest a `plaid_category_map` entry (e.g.

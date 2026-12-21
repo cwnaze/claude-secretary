@@ -197,6 +197,7 @@ Bank sync through Plaid (keys and bank tokens stay on this computer, never in th
   plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
   plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
   plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
+  plaid resync [<institution>] [--dry-run]   Read the bank's whole history again (picks up what earlier rules skipped; nothing is made twice)
   plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
                                  (--forget: drop it locally even if Plaid can't revoke it)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
@@ -1192,11 +1193,12 @@ async function plaidCommand(cfg, sub, rest, flags) {
         }
         out({ env: creds.env, items: rows }); return;
       }
-      case 'sync': {
+      case 'sync':
+      case 'resync': {
         const client = clientFor(cfg);
         const days = flags.days !== undefined && flags.days !== true ? Number(flags.days) : null;
         if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 730)) throw new Error('--days must be a whole number from 1 to 730');
-        const res = await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'] });
+        const res = await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'], resync: sub === 'resync' });
         out(res);
         // Some banks synced: exit 0, the failed ones are rows with `error`. None did: exit 1.
         if (res.failed && res.failed === res.items.length) throw new Exit(1, `Bank sync failed: ${res.items.map((i) => `${i.institution}: ${i.error}`).join('; ')}`);
@@ -1207,7 +1209,7 @@ async function plaidCommand(cfg, sub, rest, flags) {
         if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
         out(await unlinkItem(cfg, ref, { confirmed: !!flags.confirmed, forget: !!flags.forget })); return;
       }
-      default: throw new Error('Usage: plaid status|key|link|accounts|sync|unlink');
+      default: throw new Error('Usage: plaid status|key|link|accounts|sync|resync|unlink');
     }
   } catch (e) { throw hide(e); }
 }

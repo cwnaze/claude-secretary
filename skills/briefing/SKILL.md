@@ -307,6 +307,13 @@ mode** (no questions, drafts only, never `--confirmed`) and:
 - Note in Heads-up what you couldn't check (e.g. "Email not checked: connector
   tools not allowed in scheduled runs"), and any connector that needs signing
   in again ("Run /mcp to reconnect Gmail").
+- When two or more of the network sources failed with a timeout or "couldn't
+  reach" (bank sync, news, an email or calendar connector that didn't
+  respond), the network was most likely down when the run started: say it once
+  as the first Heads-up line ("The network wasn't up when this brief ran at
+  7:31, so the bank, news and email weren't checked; the next run tries
+  again.") instead of one line per source, and don't tell the user to fix or
+  reconnect any of them. A sign-in error is still its own line.
 - Write the note as usual, passing the body as a heredoc on the `sec` command
   itself (`sec note new ... --stdin <<'EOF'`) so it matches `Bash(sec *)`.
 - Don't offer next actions. Reply in at most 5 plain lines: the day's
