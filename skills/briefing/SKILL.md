@@ -258,7 +258,12 @@ starting with `>` and a bare `>` between paragraphs. Write it in scheduled runs 
   if it's blank. Then the day in one sentence.
 - **Then what it holds**, in flowing sentences: the first event and the day's shape,
   the 1–3 priorities, who needs a reply, what's due or waiting; money, people and
-  study only when they matter. Evening: what got done, what carries over, tomorrow's
+  study only when they matter. Walk through real events only: leave out every
+  event and `day_plan` item marked `routine` (getting up, showering, meals,
+  winding down, sleep, free time, plan travel), even though the written
+  Schedule lists them. A meal with a place or with someone, like a dinner
+  reservation, is a real event: read it. Travel can ride along with its event
+  ("leave by six forty for dinner at Ember"). Evening: what got done, what carries over, tomorrow's
   first thing. Weekly: big rocks and deadlines.
 - **News**, when the brief has it: "Over the last twenty-four hours, …", a sentence or
   two per story, widest coverage first. Mention a lean only where it matters

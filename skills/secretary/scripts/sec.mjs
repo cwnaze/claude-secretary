@@ -30,7 +30,7 @@ import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
 import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
-import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
+import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents, isRoutineItem } from './lib/dayplan.mjs';
 import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
@@ -727,7 +727,8 @@ async function main() {
       out({
         date, days, timezone: tz, calendar_backend: s.calendar_backend,
         calendar_note: s.calendar_backend === 'connector' ? 'Fetch events from the connected calendar tool; only extra feeds are included below.' : undefined,
-        events: fmtEvents(cal.events, tz, s.all_day_is_busy), calendar_warnings: cal.warnings,
+        // routine: getting up, meals, winding down… (#132): in the written Schedule, not read aloud.
+        events: fmtEvents(cal.events, tz, s.all_day_is_busy).map((e) => (isRoutineItem(e, s) ? { ...e, routine: true } : e)), calendar_warnings: cal.warnings,
         followups: followupsDue(cfg, 0, date),
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
@@ -873,7 +874,7 @@ async function speakCommand(cfg, sub, rest, flags) {
     const note = readNoteText(fs.readFileSync(f, 'utf8'));
     const title = path.basename(f, '.md');
     const type = String(note.data.type ?? '');
-    if (type === 'briefing') { text = briefingSpeech(note.body, { settings: cfg.settings, data: note.data, title }); plain = true; }
+    if (type === 'briefing') { text = briefingSpeech(note.body, { settings: cfg.settings, data: note.data, title, isRoutine: (t, n) => isRoutineItem({ title: t, location: n }, cfg.settings) }); plain = true; }
     else if (type === 'triage') { text = triageSpeech(note.body, String(note.data.date ?? title.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '').slice(0, 10) || undefined); plain = true; }
     else text = note.body;
     source = path.relative(cfg.vault, f);

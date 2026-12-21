@@ -10,6 +10,7 @@ import {
 } from '../skills/secretary/scripts/lib/speech-script.mjs';
 import { speakable } from '../skills/secretary/scripts/lib/tts.mjs';
 import { triageBuckets } from '../skills/secretary/scripts/lib/dashboard.mjs';
+import { isRoutineItem } from '../skills/secretary/scripts/lib/dayplan.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SKILL = fs.readFileSync(path.join(here, '..', 'skills', 'briefing', 'SKILL.md'), 'utf8');
@@ -239,4 +240,47 @@ test('speech: a time that ends a sentence keeps its full stop', () => {
   // No full stop is added mid-sentence.
   assert.equal(forTheEar('Meet at 9 a.m. tomorrow.'), "Meet at nine o'clock tomorrow.");
   assert.equal(forTheEar('Meet at 9 a.m., then lunch.'), "Meet at nine o'clock, then lunch.");
+});
+
+test('speech (#132): the walk through the day skips routines, keeps real events at mealtimes', () => {
+  // Which items are the day's frame.
+  for (const title of ['Shower', 'Get going', 'Breakfast', 'Lunch', 'Dinner', 'Wind down', 'Sleep', 'Commute', 'Travel to Ember']) {
+    assert.equal(isRoutineItem({ title }), true, title);
+  }
+  // A trip you booked is read, also when the planner files it as travel; the plan's own buffer isn't.
+  for (const title of ['Flight to Denver', 'Train to NYC']) {
+    assert.equal(isRoutineItem({ title }), false, title);
+    assert.equal(isRoutineItem({ kind: 'travel', title }), false, `${title} (planned)`);
+  }
+  assert.equal(isRoutineItem({ kind: 'travel', title: 'Travel to Ember', add: true }), true);
+  for (const item of [{ title: 'Dinner at Ember', location: 'Ember, 12 Main St' }, { title: 'Lunch with Sam' }, { title: 'EEL 3701 Lecture' }, { title: 'Dentist' }, { title: 'Spring break', allDay: true }]) {
+    assert.equal(isRoutineItem(item), false, item.title);
+  }
+  assert.equal(isRoutineItem({ kind: 'routine', title: 'Stretch' }), true, 'a plan item of kind routine');
+  assert.equal(isRoutineItem({ title: 'Stretch' }, { day_routines: ['Stretch 10 after wake'] }), true, "the user's own routine names");
+  const md = `# Monday, December 21
+
+Two things today.
+
+## Schedule
+| Time | Event | Notes |
+|---|---|---|
+| 07:00–07:20 | Get going | |
+| 07:20–07:35 | Shower | |
+| 07:35–07:55 | Breakfast | |
+| 09:00–09:50 | EEL 3701 Lecture | |
+| 12:00–12:30 | Lunch | |
+| 19:00–20:30 | Dinner | Ember, 12 Main St |
+| 22:30–23:00 | Wind down | |
+`;
+  const isRoutine = (t, n) => isRoutineItem({ title: t, location: n });
+  const said = spokenBrief(md, { name: 'Casey', kind: 'morning', date: '2026-12-21', isRoutine });
+  assert.doesNotMatch(said, /Shower|Get going|Breakfast|Lunch|Wind down/);
+  assert.match(said, /EEL 3701 Lecture/);
+  assert.match(said, /Dinner, Ember/, 'a dinner with a place is a real event');
+  assert.match(said, /two things on the calendar/);
+  // Without the predicate (older callers) every row is still read.
+  assert.match(spokenBrief(md, { name: 'Casey', kind: 'morning', date: '2026-12-21' }), /Shower/);
+  // The briefing's own Read aloud callout is used as written: the skill's rule covers it.
+  assert.match(briefingSpeech(`${md}\n> [!quote]- Read aloud\n> Good morning. Your lecture is at nine.\n`, { isRoutine }), /lecture is at nine/);
 });
