@@ -207,11 +207,19 @@ test('news: falls back to the last good result, then to unavailable', async () =
   assert.match(r.stale_line, /US news/);
   assert.ok(r.topics[0].stories.length > 0);
 
-  t += 48 * 3600000; // too old to use
+  t += 69 * 3600000; // Monday morning, the last good copy from Friday (#130): still used, labelled with its age
   const r2 = await newsRecap(S({ news_topics: ['us'] }), { fetchImpl: fakeFetch([new TypeError('fetch failed')]), sleep: noSleep(), now });
-  assert.equal(r2.topics[0].status, 'unavailable');
-  assert.deepEqual(r2.topics[0].stories, []);
-  assert.match(r2.unavailable_line, /News unavailable right now for US news/);
+  assert.equal(r2.topics[0].status, 'stale');
+  assert.ok(r2.topics[0].stories.length > 0);
+  assert.equal(r2.topics[0].reason, 'unreachable');
+  assert.match(r2.stale_line, /Older news for US news \(3 days old\): GDELT didn't answer this time/);
+  assert.equal(r2.unavailable_line, undefined);
+
+  freshCache(); // never fetched: unavailable, with the reason
+  const r3 = await newsRecap(S({ news_topics: ['us'] }), { fetchImpl: fakeFetch([new TypeError('fetch failed')]), sleep: noSleep(), now });
+  assert.equal(r3.topics[0].status, 'unavailable');
+  assert.deepEqual(r3.topics[0].stories, []);
+  assert.equal(r3.unavailable_line, "News unavailable right now for US news (GDELT couldn't be reached). The next brief tries again.");
 });
 
 test('news: a bad query is not retried; the deadline stops slow runs', async () => {
@@ -229,6 +237,28 @@ test('news: a bad query is not retried; the deadline stops slow runs', async () 
   assert.ok(slow.calls.length < 9, 'gives up before every retry of every topic');
   assert.ok(r2.topics.every((x) => x.status === 'unavailable'));
   assert.ok(t <= 20000);
+});
+
+test('news (#130): one slow topic no longer uses up every other topic\'s time', async () => {
+  freshCache();
+  let t = 0; const now = () => t;
+  const sleep = async (ms) => { t += ms; };
+  // AI never answers: each try costs its timeout, 20 s or what's left, on the clock (the real abort comes after 50 ms). The rest
+  // answer at once. Before, AI's three tries and backoff took 75 of the 90 s and later topics got none.
+  const fetchImpl = (url, init) => {
+    if (/artificial/.test(decodeURIComponent(String(url)))) {
+      return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => { t += Math.min(20000, 90000 - t); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); }));
+    }
+    return Promise.resolve(new Response(JSON.stringify(SAMPLE), { status: 200 }));
+  };
+  const keys = ['us', 'world', 'ai', 'tech', 'security', 'politics', 'business'];
+  const r = await newsRecap(S({ news_topics: keys }), { fetchImpl, sleep, now, spacingMs: 5000, timeoutMs: 50, deadlineMs: 90000 });
+  const by = Object.fromEntries(r.topics.map((x) => [x.key, x.status]));
+  assert.equal(by.ai, 'unavailable', JSON.stringify(r.topics.map((x) => [x.key, x.status, x.error])));
+  for (const k of keys.filter((k) => k !== 'ai')) assert.equal(by[k], 'ok', k);
+  assert.deepEqual(r.topics.map((x) => x.key), keys, 'output in the user\'s order');
+  assert.match(r.unavailable_line, /AI \(GDELT was too slow to answer\)/);
+  assert.ok(t <= 90000, `stayed inside the deadline (${t})`);
 });
 
 test('news: off returns nothing and fetches nothing', async () => {
@@ -275,7 +305,7 @@ test('news: sec news, sec news topics and briefing-data', async () => {
     const j = JSON.parse(r.stdout);
     assert.deepEqual(j.topics.map((t) => t.label), ['US news', 'Global trade', 'global supply chain']);
     assert.ok(j.topics.every((t) => t.status === 'ok' && t.stories.length));
-    assert.deepEqual(queries, [PRESETS.us.query, PRESETS.trade.query, '"global supply chain" sourcelang:english']);
+    assert.deepEqual(queries, [PRESETS.trade.query, '"global supply chain" sourcelang:english', PRESETS.us.query], 'broad topics are fetched last (#130); the output keeps the user\'s order');
 
     const one = JSON.parse((await runAsync(['news', '--topic', 'AI', '--stories', '2'], e2)).stdout);
     assert.deepEqual(one.topics.map((t) => t.key), ['ai']);
