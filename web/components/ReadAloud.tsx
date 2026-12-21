@@ -75,6 +75,8 @@ export function ReadAloud({ text, label = 'Read aloud', what = 'this', fresh = f
     reader.current = r;
     startReading(r, key, what);
     for (const f of early) f();
+    // It can end inside readAloud (nothing to play), before it was registered: don't leave the pill up.
+    if (r.isOver) readingEnded(r);
   };
   const stop = () => { reader.current = null; stopReading(); };
   // Latest start/onAuto for the auto effect below, without re-running it on every render.
