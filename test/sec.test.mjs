@@ -16,7 +16,7 @@ import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { createResend, apiBase, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
-import { briefingJobs, claudeArgs, cronLine, cronLines, plist, studyJob, triageJob, bankJob, scheduledJobs, KINDS, WAIT_FOR_NETWORK } from '../skills/secretary/scripts/lib/schedule.mjs';
+import { briefingJobs, claudeArgs, cronLine, cronLines, plist, studyJob, triageJob, bankJob, scheduledJobs, KINDS, WAIT_FOR_NETWORK, jobEnv, connectorLoginWarnings } from '../skills/secretary/scripts/lib/schedule.mjs';
 import { unattendedTools } from '../skills/secretary/scripts/lib/unattended.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -926,12 +926,33 @@ test('schedule: jobs, claude args and job files come from settings', () => {
   assert.doesNotMatch(sx, /\/bin\/sh/);
   assert.ok(!/['%]/.test(WAIT_FOR_NETWORK), 'the wait script fits inside a crontab line');
   if (process.platform !== 'win32') {
-    assert.match(cronLine(jobs[0], ctx), /&& SECRETARY_SCHEDULED=1 PATH='[^']+' '\/bin\/sh' '-c' 'n=0; while .*' 'claude-secretary-job' '\/usr\/local\/bin\/claude' '-p' /);
+    assert.match(cronLine(jobs[0], ctx), /&& SECRETARY_SCHEDULED=1 (\w+=\d+ )*PATH='[^']+' '\/bin\/sh' '-c' 'n=0; while .*' 'claude-secretary-job' '\/usr\/local\/bin\/claude' '-p' /);
   }
   const xmlText = plist(jobs[0], { ...ctx, cwd: '/v/A&B' });
   assert.match(xmlText, /<string>com\.cwnaze\.claude-secretary\.briefing\.morning<\/string>/);
   assert.match(xmlText, /<string>\/v\/A&amp;B<\/string>/);
   assert.equal((xmlText.match(/<key>Weekday<\/key>/g) || []).length, 2);
+});
+
+test('schedule (#128): jobs that read connectors wait for them; an API-key login is flagged', () => {
+  const st = defaultSettings(); // default connector inbox: the brief and triage read Gmail
+  const [morning] = briefingJobs(st);
+  const env = jobEnv(morning, { settings: st });
+  assert.deepEqual(env, { SECRETARY_SCHEDULED: '1', MCP_CONNECTION_NONBLOCKING: '0', MCP_CONNECT_TIMEOUT_MS: '20000', CLAUDE_CODE_MCP_STARTUP_WAIT_MS: '20000' });
+  assert.deepEqual(jobEnv(morning, { settings: { ...st, email_backend: 'none', email_inboxes: [] } }), { SECRETARY_SCHEDULED: '1' }, 'sec only: no wait');
+  assert.deepEqual(jobEnv(bankJob(st, { plaidLinked: 1 }), { settings: st, sec: '/opt/node/bin/sec' }), { SECRETARY_SCHEDULED: '1' });
+  const ctx = { claude: '/usr/local/bin/claude', cwd: '/v/Secretary', settings: st };
+  const x = plist(morning, ctx);
+  assert.match(x, /<key>MCP_CONNECTION_NONBLOCKING<\/key><string>0<\/string>/);
+  assert.match(x, /<key>CLAUDE_CODE_MCP_STARTUP_WAIT_MS<\/key><string>20000<\/string>/);
+  if (process.platform !== 'win32') assert.match(cronLine(morning, ctx), /&& SECRETARY_SCHEDULED=1 MCP_CONNECTION_NONBLOCKING=0 MCP_CONNECT_TIMEOUT_MS=20000 CLAUDE_CODE_MCP_STARTUP_WAIT_MS=20000 PATH=/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-cc-'));
+  assert.deepEqual(connectorLoginWarnings([morning], st, { configDir: dir }), [], 'no settings file: nothing to say');
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ apiKeyHelper: '/bin/key', env: { ANTHROPIC_API_KEY: 'x', OTHER: 'y' } }));
+  const w = connectorLoginWarnings([morning], st, { configDir: dir });
+  assert.equal(w.length, 2); assert.match(w[0], /apiKeyHelper/); assert.match(w[1], /ANTHROPIC_API_KEY/); assert.ok(!w.join().includes('OTHER'));
+  assert.deepEqual(connectorLoginWarnings([morning], { ...st, email_backend: 'none', email_inboxes: [] }, { configDir: dir }), [], 'no connector jobs: nothing to say');
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('schedule (#126): the network wait retries until claude.ai answers, then runs the job', { skip: process.platform === 'win32' }, () => {

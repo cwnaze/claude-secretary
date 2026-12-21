@@ -153,6 +153,35 @@ export const WAIT_FOR_NETWORK = 'n=0; while [ "$n" -lt 40 ]; do command -v curl 
   + 'curl -s -o /dev/null --head --max-time 5 https://claude.ai/ && break; n=$((n+1)); sleep 3; done; '
   + '[ "$n" -gt 0 ] && echo "claude-secretary: waited for the network ($n tries)"; exec "$@"';
 
+// Extra environment for a job (#128). A `claude -p` run starts its first turn after a short wait for
+// MCP servers (5 s by default), and a claude.ai connector (Gmail, Google Calendar) still connecting
+// then has no tools in that run: the brief said "the Gmail connector didn't respond". A job that
+// reads connectors waits up to 20 s for them first (Claude Code's own variables, as the connector
+// calendar sync does). Jobs that run `sec` alone, or claude with sec only, need nothing.
+export const CONNECTOR_WAIT_MS = 20000;
+export function jobEnv(job, { sec = null, settings }) {
+  const env = { SECRETARY_SCHEDULED: '1' };
+  if (SEC_JOBS[job.kind] && sec) return env;
+  if (!claudeArgs(job.kind, settings).some((a) => String(a).startsWith('mcp__'))) return env;
+  return { ...env, MCP_CONNECTION_NONBLOCKING: '0', MCP_CONNECT_TIMEOUT_MS: String(CONNECTOR_WAIT_MS), CLAUDE_CODE_MCP_STARTUP_WAIT_MS: String(CONNECTOR_WAIT_MS) };
+}
+
+// claude.ai connectors load only when Claude Code is signed in with a claude.ai account, not with an
+// API key (#128). A key set for every session in Claude Code's own settings would also apply to the
+// scheduled runs, which then read no mail and no calendar. Read-only look; [] when nothing's wrong or
+// no job uses a connector.
+export const API_KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'];
+export function connectorLoginWarnings(jobs, settings, { configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') } = {}) {
+  if (!jobs.some((j) => Object.keys(jobEnv(j, { settings })).includes('MCP_CONNECTION_NONBLOCKING'))) return [];
+  let st = null;
+  try { st = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')); } catch { return []; }
+  const out = [];
+  if (st?.apiKeyHelper) out.push('Claude Code\'s settings.json sets apiKeyHelper, so scheduled runs sign in with an API key and get no claude.ai connectors (Gmail, Google Calendar). Remove it, or use /login with your claude.ai account.');
+  const vars = API_KEY_VARS.filter((k) => st?.env && typeof st.env === 'object' && st.env[k]);
+  if (vars.length) out.push(`Claude Code's settings.json sets ${vars.join(', ')} in env, so scheduled runs don't use your claude.ai login and get no claude.ai connectors (Gmail, Google Calendar).`);
+  return out;
+}
+
 // What the scheduler runs: the job's own command, behind the network wait for NETWORK_JOBS.
 export function programArgs(job, ctx) {
   const args = jobArgs(job, ctx);
@@ -193,7 +222,7 @@ ${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
   <dict>
     <key>PATH</key><string>${xml(jobPath(claude, SEC_JOBS[job.kind] ? sec : null))}</string>
     <key>HOME</key><string>${xml(os.homedir())}</string>
-    <key>SECRETARY_SCHEDULED</key><string>1</string>
+${Object.entries(jobEnv(job, { sec, settings })).map(([k, v]) => `    <key>${k}</key><string>${xml(v)}</string>`).join('\n')}
   </dict>
   <key>StartCalendarInterval</key>
   <array>
@@ -219,7 +248,8 @@ export function cronLine(job, { claude, sec = null, cwd, settings }) {
     if (unsafeValue(v)) throw new Error(`Path "${v}" contains characters that can't go in a crontab line`);
   }
   const cmd = programArgs(job, { claude, sec: own, settings }).map(q).join(' ');
-  return `${job.minute} ${job.hour} * * ${job.weekdays.join(',')} cd ${q(cwd)} && SECRETARY_SCHEDULED=1 PATH=${q(jobPath(claude, own))} ${cmd} >> ${q(logPath(job.kind))} 2>&1 ${CRON_MARK} ${job.kind}`;
+  const env = Object.entries(jobEnv(job, { sec: own, settings })).map(([k, v]) => `${k}=${v}`).join(' ');
+  return `${job.minute} ${job.hour} * * ${job.weekdays.join(',')} cd ${q(cwd)} && ${env} PATH=${q(jobPath(claude, own))} ${cmd} >> ${q(logPath(job.kind))} 2>&1 ${CRON_MARK} ${job.kind}`;
 }
 
 function readCrontab() {
