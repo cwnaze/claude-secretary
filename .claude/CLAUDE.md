@@ -267,7 +267,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
      `day/apply` (#101: writes the day plan's change set to a remote-ics calendar, behind `checkGate()`; the body's `expect`
      is the `change_id` the page showed, 409 `changed` when the plan moved on),
-          `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault),
+     `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault),
      `held/followup-done|draft|dismiss` (#107, `lib/held.mjs`: `path` must be an open follow-up / held draft that
      findNotes lists, never an arbitrary file; edits frontmatter in place through setFields, so `resolveNotePath` and
      the vault check apply; `dismiss` must match a blocked Log.md row and only records it in the cache; each adds a
