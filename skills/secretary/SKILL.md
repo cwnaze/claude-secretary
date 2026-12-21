@@ -127,7 +127,7 @@ Every job also runs when the user asks in Claude Code
 
 When the user asks to hear something (their brief, the triage, a note, your last
 answer), read it with `sec speak`, the voice set by `tts_provider`:
-- a brief: `sec speak --briefing [YYYY-MM-DD]` (default: the latest);
+- a brief: `sec speak --briefing [YYYY-MM-DD]` (default: the latest; it reads the brief's *Read aloud* version, written for the ear);
 - a note: `sec speak --note "<path>"`;
 - anything you wrote: `sec speak --stdin <<'EOF'` … `EOF` (Markdown is fine; it is read as words).
 
@@ -180,7 +180,9 @@ Only when the user asks to update (or asks whether there is an update):
    (the guard asks the user to approve it too). It updates the plugin and the global npm
    package if there is one, then migrates Settings.md and the vault in place: it only adds
    or moves values, never changes what the user set, and keys stay on this computer.
-3. Tell the user to run `/reload-plugins` (or restart Claude Code) to load the new version.
+3. Tell the user to run `/reload-plugins` (or restart Claude Code) to load the new version, and
+   pass on the notes about the dashboard: one started by hand keeps the old version until
+   `sec ui restart` (offer to run it; it stops and restarts their dashboard).
 Outside Claude Code the same is `npx claude-secretary@latest update`.
 
 ## Changing settings

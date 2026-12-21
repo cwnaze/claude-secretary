@@ -35,6 +35,8 @@ Commands
   config      Run the setup wizard (vault, profile, calendar, permissions)
   check       Health check of vault, settings and calendar
   ui          Open the web dashboard on http://localhost:7410/ (actions follow your permissions)
+              ui status: the dashboards running here; ui restart [--port N]: move one to the
+              newest installed version (after an update)
   uninstall   Uninstall the plugin and remove its marketplace (vault kept unless --remove-vault)
 
 Options
@@ -194,7 +196,7 @@ async function update(flags) {
     if (!process.stdin.isTTY) throw new Error('updating needs --yes when not run interactively');
     if (!(await confirm('\nUpdate now? [y/N] '))) { console.log('Nothing was changed.'); return 1; }
   }
-  const res = applyUpdate(report, { stdio: 'inherit' });
+  const res = await applyUpdate(report, { stdio: 'inherit' });
   logUpdate(res);
   console.log(formatResult(res));
   return res.ok ? 0 : 1;
@@ -234,7 +236,9 @@ Then in Claude Code: "secretary check", or /${PLUGIN}:briefing to get your first
     case 'install': process.exit(installPlugin(flags) ? 0 : 1);
     case 'config': process.exit(runSec(['init']));
     case 'check': process.exit(runSec(['check']));
-    case 'ui': process.exit(runSec(['ui', '--open', ...(flags.port ? [`--port=${flags.port}`] : []), ...(flags.host ? [`--host=${flags.host}`] : [])]));
+    case 'ui':
+      if (pos[1] === 'status' || pos[1] === 'restart') process.exit(runSec(['ui', pos[1], ...(flags.port ? [`--port=${flags.port}`] : [])]));
+      process.exit(runSec(['ui', '--open', ...(flags.port ? [`--port=${flags.port}`] : []), ...(flags.host ? [`--host=${flags.host}`] : [])]));
     case 'uninstall': process.exit(await uninstall(flags));
     case 'update': process.exit(await update(flags));
     default:

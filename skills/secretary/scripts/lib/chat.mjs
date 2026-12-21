@@ -29,7 +29,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { permission, emailDraftOnly } from './config.mjs';
-import { sessionTools, pluginState } from './unattended.mjs';
+import { sessionTools, pluginState, calendarServer } from './unattended.mjs';
 import { classify } from './guard.mjs';
 import { logAction } from './vault.mjs';
 import { inboxes } from './email.mjs';
@@ -75,10 +75,7 @@ export const DENIED_SEC = [
 // write tools only at permission_manage_calendar: auto, or for one confirmed call at ask.
 export const CAL_READ_TOOLS = ['list_calendars', 'list_events', 'get_event', 'search_events'];
 export const CAL_WRITE_TOOLS = { add: 'create_event', update: 'update_event', delete: 'delete_event' };
-export function calendarServer(s) {
-  const v = String(s.calendar_connector ?? '').trim();
-  return /^[A-Za-z0-9_.-]{1,80}$/.test(v) ? v : 'claude_ai_Google_Calendar';
-}
+export { calendarServer };
 const calTool = (s, t) => `mcp__${calendarServer(s)}__${t}`;
 
 // Permission rules take absolute paths as "//abs/path" (forward slashes, also on Windows):
