@@ -356,7 +356,10 @@ used. Every job also works when you ask in Claude Code.
 ## Day planning (optional, off by default)
 With **day_planning: on**, \`sec day plan\`, the briefing and the dashboard lay out the whole day
 from waking up to bed, minute by minute: your calendar, travel around events with a place, your
-routines, and free time. New blocks are never booked over a routine.
+routines, and free time. The calendar is the plan: routines and travel go on it as events and
+flexible blocks (work, focus, the secretary's own) are moved or trimmed to make room, following
+permission_manage_calendar (auto makes the changes, ask asks first, off only shows them).
+Appointments with a place and events with other people stay put. New blocks are never booked over a routine.
 - **day_wake / day_bed** — on working days; **day_wake_weekend / day_bed_weekend** on the others.
 - **day_routines** — one per line, like "Lunch 30-45 11:30-13:30", "Shower 15 after wake" or
   "Wind down 30 before bed" (minutes, an optional longest length, and when). Lengths grow from

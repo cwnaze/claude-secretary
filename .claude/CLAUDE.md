@@ -63,7 +63,9 @@ skills/secretary/scripts/lib/
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
   goals.mjs     savings goals (#71): readGoals (`goals:` list, or legacy goal_* keys via legacyGoals), goalView (monthly needed, pace, state), goalsSummary for expenseSummary; new/set/add/migrate for `sec goals`
-  dayplan.mjs   optional day plan (#70, day_planning): parseRoutine, planFromEvents (events → travel → routines → free), planDay for `sec day plan`/briefing-data/GET /api/home, routineBusy for `ics free` and study busyFor
+  dayplan.mjs   optional day plan (#70, day_planning): parseRoutine, planFromEvents (events → routines on the calendar → travel → meals moved → new routines → work blocks trimmed → free)
+                returning a change set (#101: `changes` add/update, `conflicts` with a `suggestion`, `change_id`), planDay for `sec day plan`/briefing-data/GET /api/home,
+                applyDayPlan for `sec day apply`/POST /api/day/apply (remote-ics; connector: the calendar skill uses the connector's tools), routineBusy for `ics free` and study busyFor
   timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
   reflow.mjs    after an early Finish (#73): reflowPlan/reflow trim the block and pull the next work block in or leave the gap free (`sec time reflow`, POST /api/time/reflow); isBreak()
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
@@ -147,7 +149,7 @@ test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; das
      no output (auto / unclassified / secretary not set up). Unreadable config → deny gated calls.
      It also runs on `Bash`: `classifyBash()` in `lib/guard.mjs` (using sec's own `parseArgs`, unwrapping
      sh -c, eval and env/sudo/timeout/xargs-style wrappers) finds gated `sec` commands
-     (`email send`, `ics add|update|delete|publish`; never reads, `--dry-run` or `--help`) and
+     (`email send`, `ics add|update|delete|merge|publish`, `time reflow`, `day apply`; never reads, `--dry-run` or `--help`) and
      applies the same decisions. Under `ask` it prompts only when sec would act (`--confirmed`,
      or `ics publish`), since sec exits 4 otherwise. This matters because skills pre-allow
      `Bash(sec *)`, so without it a model could add `--confirmed` by itself.
@@ -259,6 +261,8 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      must name a timed block on today's calendar; the time is the server's clock.
   3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
      scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
+     `day/apply` (#101: writes the day plan's change set to a remote-ics calendar, behind `checkGate()`; the body's `expect`
+     is the `change_id` the page showed, 409 `changed` when the plan moved on),
      `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault).
      Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
      e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same
