@@ -319,3 +319,83 @@ test('news: the Settings page shows and saves the news settings, through validat
     for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+test('news: cache only (the News tab) never fetches, reads up to 36 hours of cache (#105)', async () => {
+  freshCache();
+  const f = fakeFetch([{ body: SAMPLE }]);
+  const empty = await newsRecap(S(), { fetchImpl: f, sleep: noSleep(), cacheOnly: true });
+  assert.equal(f.calls.length, 0);
+  assert.equal(empty.cache_only, true);
+  assert.deepEqual(empty.topics.map((t) => [t.key, t.status, t.stories.length]), [['us', 'not_cached', 0], ['world', 'not_cached', 0]]);
+  assert.match(empty.not_cached_line, /Nothing saved yet for US news, Breaking world news/);
+  assert.equal(empty.unavailable_line, undefined);
+
+  const t0 = Date.now();
+  await newsRecap(S(), { fetchImpl: f, sleep: noSleep(), now: () => t0 });
+  assert.equal(f.calls.length, 2);
+  for (const hours of [0, 2, 30]) {
+    const r = await newsRecap(S(), { fetchImpl: f, sleep: noSleep(), cacheOnly: true, now: () => t0 + hours * 3600000 });
+    assert.deepEqual(r.topics.map((t) => t.status), ['cached', 'cached'], `${hours} h later`);
+    assert.ok(r.topics[0].stories.length > 0);
+    assert.equal(r.not_cached_line, undefined);
+  }
+  assert.equal(f.calls.length, 2, 'an old cache is read, not refreshed');
+  const old = await newsRecap(S(), { fetchImpl: f, sleep: noSleep(), cacheOnly: true, now: () => t0 + 40 * 3600000 });
+  assert.deepEqual(old.topics.map((t) => t.status), ['not_cached', 'not_cached'], 'past the 36 hours sec news falls back to');
+  assert.equal(f.calls.length, 2);
+});
+
+test('news: GET /api/news returns sec news --cached and never asks GDELT (#105)', async () => {
+  const { createServer, listen } = await import('../skills/secretary/scripts/lib/server.mjs');
+  const { loadConfig } = await import('../skills/secretary/scripts/lib/config.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-news-api-'));
+  const { srv, queries, url } = await mockGdelt();
+  const env = { ...homeEnv(home), SECRETARY_CONFIG: path.join(home, '.claude-secretary.json'), SECRETARY_GDELT_API_URL: url, SECRETARY_NEWS_FAST: '1' };
+  const prev = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig() });
+  try {
+    const r = spawnSync(process.execPath, [SEC, 'init', '--non-interactive', '--vault', path.join(home, 'V')], { env: { ...process.env }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const port = await listen(server, 0);
+    const get = async () => { const res = await fetch(`http://127.0.0.1:${port}/api/news`); return { status: res.status, json: await res.json() }; };
+
+    let g = await get();
+    assert.equal(g.status, 200);
+    assert.equal(g.json.enabled, true);
+    assert.deepEqual(g.json.topics.map((t) => t.status), ['not_cached', 'not_cached']);
+    assert.match(g.json.not_cached_line, /next morning brief/);
+    assert.equal(queries.length, 0, 'an empty cache is reported, not filled');
+
+    const cached = await runAsync(['news', '--cached'], {});
+    assert.equal(cached.status, 0, cached.stderr);
+    assert.deepEqual(JSON.parse(cached.stdout).topics.map((t) => t.status), ['not_cached', 'not_cached']);
+    assert.equal(queries.length, 0);
+    assert.equal((await runAsync(['news', '--cached', '--refresh'], {})).status, 1);
+
+    const filled = await runAsync(['news'], {});
+    assert.equal(filled.status, 0, filled.stderr);
+    assert.equal(queries.length, 2);
+
+    g = await get();
+    assert.deepEqual(g.json.topics.map((t) => t.status), ['cached', 'cached']);
+    const story = g.json.topics[0].stories[0];
+    assert.ok(story.coverage && story.headlines.length && story.headlines.every((h) => /^https:\/\//.test(h.url) && h.lean));
+    assert.ok(g.json.attribution.some((a) => /AllSides/.test(a) && /NonCommercial/.test(a)));
+    const again = JSON.parse((await runAsync(['news', '--cached'], {})).stdout);
+    assert.deepEqual(again.topics.map((t) => t.stories), g.json.topics.map((t) => t.stories), 'the same as sec news --cached');
+    assert.equal(queries.length, 2, 'reading the tab asked GDELT nothing');
+
+    const post = await fetch(`http://127.0.0.1:${port}/api/news`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: '{}' });
+    assert.equal(post.status, 405);
+
+    const off = spawnSync(process.execPath, [SEC, 'init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'news=off'], { env: { ...process.env }, encoding: 'utf8' });
+    assert.equal(off.status, 0, off.stderr);
+    g = await get();
+    assert.equal(g.json.enabled, false);
+    assert.deepEqual(g.json.topics, []);
+  } finally {
+    server.close(); srv.close();
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});

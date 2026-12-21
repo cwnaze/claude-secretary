@@ -24,6 +24,8 @@ test('spend: past six categories the smallest fold into Other', opts, () => {
   assert.deepEqual(slices.map((x) => x.category), ['a', 'b', 'c', 'd', 'e', 'other']);
   assert.equal(slices[5].tone, null);
   assert.equal(slices[5].spent, 50 + 40 + 30);
+  assert.deepEqual(slices[5].folded, [{ category: 'f', spent: 50 }, { category: 'g', spent: 40 }, { category: 'h', spent: 30 }], 'Other says what it holds');
+  assert.equal(slices[0].folded, undefined);
   assert.equal(total, 100 + 90 + 80 + 70 + 60 + 50 + 40 + 30);
   assert.deepEqual(lib.spendSlices([]), { total: 0, slices: [] });
 });
@@ -34,12 +36,14 @@ test('spend: a real "other" category goes into the Other slice, never beside it'
   const { slices } = lib.spendSlices(cats);
   assert.deepEqual(slices.map((x) => [x.category, x.tone]), [['rent', 0], ['food', 1], ['fun', 2], ['transport', 3], ['gifts', 4], ['other', null]]);
   assert.equal(slices.at(-1).spent, 400 + 20);
+  assert.deepEqual(slices.at(-1).folded, [{ category: 'school', spent: 20 }], 'a real other is not listed as folded');
   assert.equal(slices.at(-1).key, lib.OTHER_KEY);
   assert.equal(new Set(slices.map((x) => x.key)).size, slices.length, 'unique keys');
   assert.equal(slices.filter((x) => x.category === 'other').length, 1);
   // Few categories: a real "other" is still the muted last slice, nothing else folded.
   const few = lib.spendSlices([{ category: 'Other', spent: 500 }, { category: 'food', spent: 100 }]).slices;
   assert.deepEqual(few.map((x) => [x.key, x.tone, x.spent]), [['food', 0, 100], [lib.OTHER_KEY, null, 500]]);
+  assert.equal(few.at(-1).folded, undefined, 'nothing folded, nothing to list');
 });
 
 test('spend: budget rings only for categories with a limit, levels match the meters', opts, () => {

@@ -75,7 +75,8 @@ skills/secretary/scripts/lib/
   study.mjs     study support (study_support: on): exam detection, scan, courses, plan placement, sync, reschedule, studyData() for `sec study status`, briefing-data and GET /api/study
   engram.mjs    optional engram app (#29), read-only: detectEngram (engram_home / $ENGRAM_CONFIG / ~/.engram.json, loopback URL only), plan/exam files (never answers), live stats via its API then node:sqlite read-only, matchPlan/mapSessions, attachEngram() for studyData. Tests set ENGRAM_CONFIG so a real install is never found
   news.mjs      news recap (1.2.0): GDELT DOC 2.0 fetch per topic (5 s spacing, retries, deadline, 60-min cache, stale fallback),
-                story grouping, AllSides lean tags from news-ratings.json (CC BY-NC 4.0, not MIT), `sec news`. Tests mock GDELT
+                story grouping, AllSides lean tags from news-ratings.json (CC BY-NC 4.0, not MIT), `sec news`; `cacheOnly`
+                (`sec news --cached`, GET /api/news for the News tab, #105) reads the cache only, never GDELT. Tests mock GDELT
                 ($SECRETARY_GDELT_API_URL, loopback only; SECRETARY_NEWS_FAST=1 drops the waits) in test/news.test.mjs
   dashboard.mjs homeData() for GET /api/home (events + typical_min, time log, briefing lead, drafts, blocked log rows, follow-ups, spend); contactsData() for GET /api/contacts; expensesData() for GET /api/expenses?month=YYYY-MM; inboxData() for GET /api/inbox
   chat.mjs      dashboard chat/voice: claude -p args, proposals, sessions (POST /api/chat/*)
@@ -83,12 +84,19 @@ skills/secretary/scripts/lib/
                 (POST /v1/text-to-speech/{voice}, xi-api-key), browser = the page's own speech; speakable() Markdown → words,
                 chunks(), synthesize() with the fallback chain (elevenlabs → kokoro → browser, tts_fallback), ElevenLabs key
                 (env ELEVENLABS_API_KEY > pointer elevenlabs_api_key), logFallback() → Log.md tts_fallback rows
+  speech-script.mjs  what a brief sounds like (#109): spokenSection() (the note's `> [!quote]- Read aloud` callout), forTheEar()
+                (times, dates, money, %, units, abbreviations, symbols in words; emoji/Markdown out), spokenBrief() (rule-based
+                script for briefs with no callout: greeting by kind + `name`, sections as spoken transitions), briefingSpeech(),
+                spokenTriage(). Used by `sec speak --briefing|--note` and dashboard.mjs `spoken`. Tests: test/speech-script.test.mjs
   audio.mjs     plays an MP3 for `sec speak` (afplay / mpg123 / ffplay / mpv / cvlc, argv only; $SECRETARY_AUDIO_PLAYER in tests)
   chat-files.mjs  dashboard chat only (SECRETARY_CHAT_SESSION): the guard's real-path, case-folded checks on file tools and the shell (protected files, sec-only shell)
   server.mjs    `sec ui`: http server (127.0.0.1 unless hosting auth is on), Host check, GET/HEAD except POST /api/settings and POST /api/timelog (allowed Origin + JSON + size cap), serves ui/ + /api/*
   hosting.mjs   cloud hosting: hostingConfig() (pointer/env: dashboard_auth, dashboard_public_url, access_team/aud, dashboard_hosts, password hash),
                 checkServe() (refuses a public URL or non-loopback bind with auth off), Cloudflare Access JWT verifier, scrypt passphrase + sessions,
                 systemd units and Caddyfile. Docs in docs/hosting.md, deploy files in deploy/ (not shipped to npm)
+  held.mjs      Today's Held for you (#107): followupDone / markDraft (setFields in place, only an open follow-up or held draft
+                that findNotes lists, by vault-relative path), dismissBlocked (Log.md row stays; dismissals in the cache,
+                held-dismissed.json, 600, never the vault), for POST /api/held/* and `sec followups done`, `sec drafts`
   dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
   study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
   pointer.mjs   atomic read-modify-write of ~/.claude-secretary.json (mode 600)
@@ -248,7 +256,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
   tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
   never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
-- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|chat`, all
+- Reads are open (`GET /api/home|contacts|study|expenses|inbox|news|features|bank|time|settings|chat`, all
   read-only); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
   (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
   capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must
@@ -261,7 +269,11 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      must name a timed block on today's calendar; the time is the server's clock.
   3. Actions (`POST /api/<action>`, `lib/dashboard-actions.mjs`, 4 KB cap): `study/preview|sync-courses|
      scan|plan|session|grade|whatif`, `bank/keys|link|sync|unlink`, `email/key|test`, `voice/key`, `schedule`, `time/reflow` (#73: trims a block finished early and pulls the next one in, behind `checkGate()`),
-     `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault).
+     `calendar/connector-sync` (read-only: refills the connector calendar cache, never writes the calendar or the vault),
+     `held/followup-done|draft|dismiss` (#107, `lib/held.mjs`: `path` must be an open follow-up / held draft that
+     findNotes lists, never an arbitrary file; edits frontmatter in place through setFields, so `resolveNotePath` and
+     the vault check apply; `dismiss` must match a blocked Log.md row and only records it in the cache; each adds a
+     Log.md row with status `marked`. They send nothing, so no permission gate and no chat proposal is needed).
      Each calls the same lib function the matching `sec` command calls (shared code lives in lib,
      e.g. `lib/study-book.mjs`, `unlinkItem()`, `storePlaidKeys()`, `storeInboxKey()`), with the same
      gate: `checkGate()` for calendar writes (`off` → 403, `ask` → 428 until `confirmed: true`),
