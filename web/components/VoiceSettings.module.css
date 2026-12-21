@@ -1,0 +1,11 @@
+/* Settings → Voice: the built-in Kokoro's set-up progress. The rest uses SettingsForm.module.css. */
+
+.progress { display: flex; flex-direction: column; gap: 8px; max-width: 32rem; }
+.step { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--body); }
+.amount { color: var(--muted); font-variant-numeric: tabular-nums; }
+.track { height: 6px; border-radius: 3px; background: var(--seam); overflow: hidden; }
+.fill { height: 100%; border-radius: 3px; background: var(--accent); transform-origin: left center; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .fill { transition: transform 300ms var(--ease); }
+}

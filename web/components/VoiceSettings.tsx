@@ -9,14 +9,15 @@
 // server: Kokoro from the source that reads, ElevenLabs with the stored key, which never comes to
 // the page). When the list can't be read, a quiet line says why and a text field keeps the ID typed.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { VoiceKey } from './Features';
 import { ReadAloud } from './ReadAloud';
-import { Confirm, Outcome, RunButton, useAction } from './Action';
+import { Busy, Confirm, Outcome, RunButton, useAction } from './Action';
 import { loadTts, type BuiltIn, type TtsView } from '@/lib/speech';
 import type { SettingValue } from '@/lib/types';
 import type { Field } from './SettingsForm';
 import s from './SettingsForm.module.css';
+import v from './VoiceSettings.module.css';
 
 const VOICE: Field = {
   key: 'voice', label: 'Talk to your secretary', kind: 'choice', options: [
@@ -37,7 +38,7 @@ const TTS: Field = {
 const TTS_BROWSER: Field[] = [
   { key: 'voice_name', label: 'Voice', hint: 'The voices this browser has. Other browsers use their default.', kind: 'voice' },
 ];
-const KOKORO_URL: Field = { key: 'tts_kokoro_url', label: 'Kokoro server', hint: 'Optional. Blank: engram when it runs, then a Kokoro server on port 8880 if one answers, then the built-in Kokoro. A server set here is tried after engram.', kind: 'text', placeholder: 'Automatic' };
+const KOKORO_URL: Field = { key: 'tts_kokoro_url', label: 'Kokoro server', hint: 'Optional. Left blank, engram reads when it runs, then a Kokoro server on port 8880 if one answers, then the built-in Kokoro. A server typed here comes after engram.', kind: 'text', placeholder: 'Automatic' };
 const KOKORO_VOICE: Field = { key: 'tts_kokoro_voice', label: 'Kokoro voice', kind: 'text' };
 const ELEVEN_VOICE: Field = { key: 'tts_elevenlabs_voice_id', label: 'ElevenLabs voice', kind: 'text' };
 const TTS_ELEVEN: Field[] = [
@@ -112,7 +113,8 @@ export function VoiceSettings({ draft, changes, version, set, rows }: {
   );
 }
 
-// Which Kokoro reads now, and the built-in Kokoro's one-time set-up.
+// Which Kokoro reads now, and the built-in Kokoro's one-time set-up: its size before it starts,
+// progress while it runs, and why it stopped if it failed.
 function KokoroSource({ tts, unsaved, onChange }: { tts: TtsView | null; unsaved: boolean; onChange: () => void }) {
   const src = tts?.kokoro?.source;
   const built = tts?.kokoro?.built_in;
@@ -123,6 +125,13 @@ function KokoroSource({ tts, unsaved, onChange }: { tts: TtsView | null; unsaved
     const t = setInterval(onChange, 1000);
     return () => clearInterval(t);
   }, [built?.state, onChange]);
+  // A set-up that finishes while the page is open says so once.
+  const was = useRef(built?.state);
+  const [justReady, setJustReady] = useState(false);
+  useEffect(() => {
+    if (was.current === 'setting_up' && built?.state === 'ready') setJustReady(true);
+    was.current = built?.state;
+  }, [built?.state]);
 
   let what: React.ReactNode;
   if (unsaved) what = <p className={s.sub}>Save to see which Kokoro reads.</p>;
@@ -130,36 +139,59 @@ function KokoroSource({ tts, unsaved, onChange }: { tts: TtsView | null; unsaved
   else if (src.kind === 'engram') what = <p className={s.sub}>Reading with <b>engram</b>’s voices{src.url ? ` (${src.url})` : ''}. The secretary loads no model of its own.</p>;
   else if (src.kind === 'server') what = <p className={s.sub}>Reading with the Kokoro <b>server</b> at {src.url}.</p>;
   else if (src.kind === 'built-in') what = <p className={s.sub}>Reading with the <b>built-in</b> Kokoro{built?.model?.source === 'engram' ? ', using engram’s model files' : ''}. It works offline.</p>;
-  else what = <p className={s.sub}>No Kokoro is answering yet: engram isn’t running and no Kokoro server answers. Until one does, the browser voice reads.</p>;
+  else what = <p className={s.sub}>No Kokoro is answering: engram isn’t running and no Kokoro server answers. Until one does, the browser voice reads.</p>;
 
   const showSetup = !unsaved && built && built.state !== 'ready' && src?.kind !== 'built-in';
   const p = built?.setup;
+  const mb = built?.download_mb;
+  // What the download holds, so the size is known before anything starts.
+  const parts = mb ? [
+    `runtime ${mb.runtime} MB`,
+    mb.model ? `model ${mb.model} MB` : 'engram’s model files reused',
+    ...(mb.encoder ? [`MP3 encoder ${mb.encoder} MB`] : []),
+  ].join(', ') : '';
   return (
     <div className={s.row}>
-      <div className={s.label}><span>Kokoro source</span><small>Checked again about once a minute, so starting or stopping engram switches it.</small></div>
+      <div className={s.label}><span>Kokoro source</span><small>Checked about once a minute, so starting or stopping engram switches it.</small></div>
       <div className={s.control}>
         {what}
-        {showSetup && built && built.state === 'setting_up' && (
-          <div role="status">
-            <p className={s.sub}>{p?.label ?? 'Setting up'}{p?.total ? ` · ${Math.round((p.loaded / p.total) * 100)}%` : ''}</p>
-            <progress max={p?.total || undefined} value={p?.total ? p.loaded : undefined} aria-label="Set-up progress" style={{ width: '100%', maxWidth: '40ch', accentColor: 'var(--accent)' }} />
-          </div>
-        )}
-        {showSetup && built && built.state !== 'setting_up' && (
+        {justReady && src?.kind === 'built-in' && <Outcome tone="ok">The built-in Kokoro is set up.</Outcome>}
+        {showSetup && built.state === 'setting_up' && <SetupProgress label={p?.label ?? 'Setting up'} loaded={p?.loaded ?? 0} total={p?.total ?? 0} />}
+        {showSetup && built.state !== 'setting_up' && mb && (
           <>
             <p className={s.sub}>
-              The built-in Kokoro runs on this computer with no server: a one-time download of about <b>{built.download_mb.total} MB</b>
-              {' '}(runtime {built.download_mb.runtime} MB{built.download_mb.model ? `, model ${built.download_mb.model} MB` : ', engram’s model files reused'}{built.download_mb.encoder ? `, MP3 encoder ${built.download_mb.encoder} MB` : ''}) into the plugin’s data folder.
+              Or run Kokoro here, with no server. It’s a one-time download of about <b>{mb.total} MB</b> ({parts}) into the plugin’s data folder.
               {src?.kind === 'engram' || src?.kind === 'server' ? ' Optional while engram or a server answers.' : ''}
             </p>
-            {built.state === 'failed' && built.setup?.error && <Outcome tone="alert">The set-up stopped: {built.setup.error}</Outcome>}
+            {built.state === 'failed' && <Outcome tone="alert">{built.setup?.error ? `The set-up stopped: ${built.setup.error}` : 'The set-up stopped before it finished.'} Nothing reads with it until it’s set up.</Outcome>}
             {setup.pending
-              ? <Confirm text={setup.pending.message} yes={`Download ${built.download_mb.total} MB and set up`} onYes={setup.yes} onNo={setup.no} busy={setup.busy} />
+              ? <Confirm text={setup.pending.message} yes={`Download ${mb.total} MB and set up`} onYes={setup.yes} onNo={setup.no} busy={setup.busy} />
               : <RunButton small busy={setup.busy} onClick={() => setup.run({})}>{built.state === 'failed' ? 'Try the set-up again' : 'Set up the built-in Kokoro'}</RunButton>}
             {setup.result && !setup.result.ok && <Outcome tone="alert">{setup.result.message}</Outcome>}
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+const MB = 1024 * 1024;
+// The set-up's step and, once the model download reports its size, how far it is. Installing the
+// runtime has no byte count, so that step shows the slow dots instead of an invented bar.
+function SetupProgress({ label, loaded, total }: { label: string; loaded: number; total: number }) {
+  // Before the model's big file reports its size, the total is only a few small files: no bar yet.
+  const known = total >= MB;
+  const pct = known ? Math.min(1, loaded / total) : 0;
+  const amount = known ? `${Math.round(loaded / MB)} of ${Math.round(total / MB)} MB` : '';
+  return (
+    <div className={v.progress}>
+      {/* Only the step is announced; the percentage changes every second. */}
+      <p className={v.step}><span role="status">{label}</span>{known ? <span className={v.amount} aria-hidden="true">{Math.round(pct * 100)}% · {amount}</span> : <Busy />}</p>
+      {known && (
+        <div className={v.track} role="progressbar" aria-label="Set-up progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct * 100)} aria-valuetext={amount}>
+          <div className={v.fill} style={{ transform: `scaleX(${Math.max(0.01, pct)})` }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -170,49 +202,65 @@ function VoiceRow({ f, provider, value, changed, onValue, hint, blank, listStale
   hint: string; blank: string; listStale?: boolean; version: string;
 }) {
   const [list, setList] = useState<VoiceList | null>(null);
+  const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState('');
   const [typing, setTyping] = useState(false);
+  const typedRef = useRef<HTMLInputElement>(null);
+  const wantFocus = useRef(false);
   const load = useCallback(async (refresh = false) => {
     setFailed('');
+    setLoading(true);
     try {
       const r = await fetch(`/api/tts/voices?provider=${provider}${refresh ? '&refresh=1' : ''}`, { cache: 'no-store' });
-      if (!r.ok) { setList(null); setFailed(`The voice list didn’t load (the dashboard answered ${r.status}).`); return; }
+      if (!r.ok) { setList(null); setFailed(`The voice list didn’t load (the dashboard answered ${r.status}). Type a voice ID instead.`); return; }
       setList((await r.json()) as VoiceList);
-    } catch { setList(null); setFailed('The voice list didn’t load: the dashboard server stopped answering.'); }
+    } catch { setList(null); setFailed('The voice list didn’t load: the dashboard server stopped answering. Type a voice ID instead.'); }
+    finally { setLoading(false); }
   }, [provider]);
   useEffect(() => { void load(); }, [load, version]);
 
   const voices = list?.voices ?? [];
   const listed = !value || voices.some((v) => v.id === value);
-  const typed = typing || (!!list && !listed) || (!list && !!failed) || voices.length === 0;
+  // The text field: picked "Other…", a saved ID the list doesn't have, or no list to pick from.
+  const typed = !loading && (typing || !listed || voices.length === 0);
+  // Picking "Other…" moves focus to the field it opens.
+  useEffect(() => { if (typed && wantFocus.current) { wantFocus.current = false; typedRef.current?.focus(); } }, [typed]);
   const id = `f-${f.key}`;
-  const note = failed || list?.error || '';
+  const picker = voices.length > 0 || loading;
+  const note = failed || list?.error || (!loading && !voices.length ? 'No voices are listed. Type a voice ID.' : '');
   return (
     <div className={s.row} data-changed={changed || undefined}>
       <div className={s.label}>
-        <label id={`${id}-l`} htmlFor={typed ? id : `${id}-pick`}>{f.label}</label>
+        <label id={`${id}-l`} htmlFor={picker ? `${id}-pick` : id}>{f.label}</label>
         <small id={`${id}-h`}>{hint}{list?.source ? ` Listed from: ${list.source}.` : ''}</small>
       </div>
       <div className={s.control}>
-        {voices.length > 0 && (
-          <select id={`${id}-pick`} className={s.input} aria-describedby={`${id}-h`} value={typed ? '__other' : value}
+        {picker && (
+          <select id={`${id}-pick`} className={s.input} aria-describedby={`${id}-h`} aria-busy={loading || undefined} disabled={loading}
+            value={loading ? '' : typed ? '__other' : value}
             onChange={(e) => {
-              if (e.target.value === '__other') { setTyping(true); return; }
+              if (e.target.value === '__other') { wantFocus.current = true; setTyping(true); return; }
               setTyping(false); onValue(f.key, e.target.value);
             }}>
-            <option value="">{blank}</option>
-            {voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
-            <option value="__other">Other (type an ID{provider === 'kokoro' ? ' or a mix' : ''})…</option>
+            {loading
+              ? <option value="">Loading voices…</option>
+              : <>
+                  <option value="">{blank}</option>
+                  {voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                  <option value="__other">Other (type an ID{provider === 'kokoro' ? ' or a mix' : ''})…</option>
+                </>}
           </select>
         )}
         {typed && (
-          <input id={id} className={s.input} type="text" spellCheck={false} aria-describedby={`${id}-h`} value={value}
+          <input id={id} ref={typedRef} className={s.input} type="text" spellCheck={false} autoComplete="off" aria-describedby={`${id}-h`}
+            aria-label={picker ? `${f.label} ID` : undefined} value={value}
             placeholder={provider === 'kokoro' ? 'af_heart, or af_bella(2)+af_sky' : 'A voice ID such as JBFqnCBsd6RMkjVDRZzb'}
             onChange={(e) => onValue(f.key, e.target.value.trim())} />
         )}
-        {(note || listStale) && (
-          <p className={s.sub} role="status">
-            {listStale ? 'Save to list the voices of the new server. ' : ''}{note}
+        {listStale && <p className={s.sub}>Save to list the new server’s voices.</p>}
+        {!listStale && !loading && note && (
+          <p className={s.sub}>
+            <span role="status">{note}</span>
             {' '}<button type="button" className={s.link} onClick={() => void load(true)}>Try again</button>
           </p>
         )}
