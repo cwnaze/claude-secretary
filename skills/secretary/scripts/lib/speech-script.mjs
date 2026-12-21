@@ -95,6 +95,9 @@ function parseTime(s) {
   if (ap === 'a' && h === 12) h = 0;
   return { h, m: min, padded: /^0\d|^\d{2}/.test(m[1]) && m[1].length === 2, ampm: !!ap };
 }
+// A time that ends a sentence ("at 9 a.m. Then…", "at 9am.") took the full stop with it: give it back
+// when the text ends there or a new sentence starts (a capital letter after the space).
+const keepStop = (all, at, str) => (/m\.$/i.test(all) && /^(?:\s*$|\s+\p{Lu})/u.test(str.slice(at + all.length)) ? '.' : '');
 const timeWords = (t, oclock) => `${clockWords(t.h, t.m, oclock && !dayPart(t))}${dayPart(t)}`;
 
 // ---------- dates ----------
@@ -204,16 +207,16 @@ export function forTheEar(text, { today } = {}) {
   });
   t = t.replace(/\b(Mon|Tues?|Wed|Thu(?:rs?)?|Fri|Sat|Sun)\b\.?(?=,|\s+(?:the\s+)?\d|\s+[A-Z][a-z]+\s+\d)/g, (w) => WEEKDAY_ABBR[w.replace('.', '')] || w);
   // Time ranges: "9:00–9:50" → "nine to nine fifty", "17:00-19:30" → "five to seven thirty in the evening".
-  t = t.replace(new RegExp(`(?<![\\d:])(${TIME_SRC})\\s*(?:[–—-]|\\bto\\b|\\buntil\\b)\\s*(${TIME_SRC})(?![\\w:])`, 'gi'), (all, a, b) => {
+  t = t.replace(new RegExp(`(?<![\\d:])(${TIME_SRC})\\s*(?:[–—-]|\\bto\\b|\\buntil\\b)\\s*(${TIME_SRC})(?![\\w:])`, 'gi'), (all, a, b, at, str) => {
     const x = parseTime(a); const y = parseTime(b);
     if (!x || !y) return all;
     const px = dayPart(x); const py = dayPart(y);
-    return `${clockWords(x.h, x.m)}${px && px !== py ? px : ''} to ${clockWords(y.h, y.m)}${py}`;
+    return `${clockWords(x.h, x.m)}${px && px !== py ? px : ''} to ${clockWords(y.h, y.m)}${py}${keepStop(all, at, str)}`;
   });
   // Single times: "9:00" → "nine o'clock", "14:30" → "two thirty", "19:15" → "seven fifteen in the evening".
-  t = t.replace(new RegExp(`(?<![\\d:.])(${TIME_SRC})(?![\\w:]|\\.\\d)`, 'gi'), (all, a) => {
+  t = t.replace(new RegExp(`(?<![\\d:.])(${TIME_SRC})(?![\\w:]|\\.\\d)`, 'gi'), (all, a, at, str) => {
     const x = parseTime(a);
-    return x ? timeWords(x, true) : all;
+    return x ? `${timeWords(x, true)}${keepStop(all, at, str)}` : all;
   });
   // Money.
   t = t.replace(/(~\s?|≈\s?|\babout\s+)?([$€£])\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?:\s?([kKmMbB])(?![A-Za-z]))?(?:\s?\/\s?(mo|month|yr|year|wk|week|day|hr|hour)\b)?/g,
@@ -314,7 +317,16 @@ export function withoutSpokenSection(md) {
 
 // ---------- the rule-based script ----------
 
-export const firstName = (name) => (String(name ?? '').trim().match(/^[\p{L}][\p{L}'’.-]*/u) || [''])[0].replace(/\.$/, '');
+// The given name to greet: leading honorifics ("Dr", "Mrs.") and initials ("J.", "J.R.") are skipped;
+// no name when nothing is left.
+const HONORIFICS = new Set(['dr', 'mr', 'mrs', 'ms', 'mx', 'prof']);
+export function firstName(name) {
+  for (const w of String(name ?? '').trim().split(/\s+/)) {
+    if (w.endsWith('.') || HONORIFICS.has(w.toLowerCase())) continue;
+    return (w.match(/^[\p{L}][\p{L}'’.-]*/u) || [''])[0].replace(/\.$/, '');
+  }
+  return '';
+}
 
 // Which brief it is: frontmatter kind, else the title.
 export function briefKind(data = {}, title = '') {

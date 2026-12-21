@@ -141,6 +141,16 @@ test('speech: greeting by kind and name, and no name when it is blank', () => {
   assert.equal(firstName('  Casey Smith '), 'Casey');
   assert.equal(firstName('José-María López'), 'José-María');
   assert.equal(firstName(''), '');
+  // Honorifics and initials are skipped; no name when nothing else is left.
+  assert.equal(firstName('Dr. Casey Smith'), 'Casey');
+  assert.equal(firstName('Prof Jane Doe'), 'Jane');
+  assert.equal(firstName('mrs. Ana Lee'), 'Ana');
+  assert.equal(firstName('J. R. Smith'), 'Smith');
+  assert.equal(firstName('J.R. Casey'), 'Casey');
+  assert.equal(firstName('Dr.'), '');
+  assert.equal(firstName('Mx J.'), '');
+  assert.match(spokenBrief(md, { name: 'Dr. Casey Smith', kind: 'morning', date: '2026-12-21' }), /^Good morning, Casey\. /);
+  assert.match(spokenBrief(md, { name: 'Dr.', kind: 'morning', date: '2026-12-21' }), /^Good morning\. It's/);
   assert.equal(briefKind({ kind: 'evening' }), 'evening');
   assert.equal(briefKind({}, 'Briefing 2026-12-20 evening'), 'evening');
   assert.equal(briefKind({}, 'Weekly 2026-12-14'), 'weekly');
@@ -218,4 +228,15 @@ test('skills: the briefing skill writes a spoken version and reads it', () => {
     const words = own.split(/\s+/).length;
     assert.ok(words >= 60 && words <= 300, `${words} words`);
   }
+});
+
+test('speech: a time that ends a sentence keeps its full stop', () => {
+  assert.equal(forTheEar('Meeting at 9 a.m. Then lunch.'), "Meeting at nine o'clock. Then lunch.");
+  assert.equal(forTheEar('Gym at 6am. After that, mail.'), "Gym at six o'clock. After that, mail.");
+  assert.equal(forTheEar('Class 9 a.m.–11 a.m. Then the lab.'), 'Class nine to eleven. Then the lab.');
+  assert.equal(forTheEar('Standup at 9 a.m.\n\nNext, mail.'), "Standup at nine o'clock.\n\nNext, mail.");
+  assert.equal(forTheEar('Done by 5 p.m.'), "Done by five o'clock.");
+  // No full stop is added mid-sentence.
+  assert.equal(forTheEar('Meet at 9 a.m. tomorrow.'), "Meet at nine o'clock tomorrow.");
+  assert.equal(forTheEar('Meet at 9 a.m., then lunch.'), "Meet at nine o'clock, then lunch.");
 });
