@@ -12,17 +12,30 @@ details.section {
   background: linear-gradient(180deg, var(--panel-top), var(--panel));
 }
 details.section[open] { padding-bottom: 8px; }
-details.section > .sum { align-items: baseline; gap: 16px; padding: 20px 0; margin: 0; }
-details.section[open] > .sum { padding-bottom: 10px; margin: 0; }
-/* The state is one word or two and never wraps onto its own line, so its late arrival (it comes from
-   /api/features) never moves the page under the stars (#65). */
+/* The whole row is the fold's hit area, out to the panel's edges; its focus ring follows the corners. */
+details.section > .sum {
+  align-items: baseline; gap: 16px; margin: 0 -28px; padding: 20px 28px;
+  border-radius: calc(var(--radius) - 1px);
+}
+details.section[open] > .sum { padding-bottom: 10px; margin-bottom: 0; border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; }
+/* The state is a word or two that never wraps. Its slot is held while /api/features loads (an
+   empty [data-pending] tag), so its late arrival never moves the page under the stars (#65). */
 .sum > .h2 { flex: 1 1 auto; min-width: 0; padding-bottom: 0; }
 .sum::after { align-self: center; }
 .state { flex: none; }
+.state[data-pending] { visibility: hidden; }
 .sum[data-changed] .h2::after {
   content: 'edited'; font: 400 10.5px/1 var(--mono); letter-spacing: 0.12em; color: var(--accent); align-self: center;
 }
-@media (prefers-reduced-motion: no-preference) { .state { animation: fade-in 360ms var(--ease) both; } }
+@media (prefers-reduced-motion: no-preference) { .state:not([data-pending]) { animation: fade-in 240ms var(--ease) both; } }
+/* Where the name, what it covers and the state can't share one line, the state takes its own (held)
+   line under them, so it never squeezes the name onto a new line as it arrives. */
+@media (max-width: 1000px) {
+  details.section > .sum { flex-wrap: wrap; row-gap: 6px; }
+  .sum > .h2 { flex-basis: 0; }
+  .sum::after { order: 1; }
+  .state { order: 2; flex-basis: 100%; }
+}
 .h2 {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; padding-bottom: 6px;
   font: 400 11px/1.5 var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted);
@@ -136,6 +149,7 @@ details.section[open] > .sum { padding-bottom: 10px; margin: 0; }
 
 @media (max-width: 760px) {
   details.section { padding: 0 20px; }
+  details.section > .sum { margin-inline: -20px; padding-inline: 20px; }
   details.section[open] { padding-bottom: 4px; }
   .row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .label { padding-top: 0; }

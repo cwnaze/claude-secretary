@@ -9,7 +9,7 @@ import { BankPanel } from './Bank';
 import { VoicePicker } from './VoicePicker';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
 import { useApi } from '@/lib/useApi';
-import { type Features, type SectionState, sectionStates } from '@/lib/features';
+import { type Features, type SectionState, STATE_SECTIONS, sectionStates } from '@/lib/features';
 import { initialOpen, sectionFromHash, sectionsOf } from '@/lib/fold';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
 import s from './SettingsForm.module.css';
@@ -424,7 +424,10 @@ export function SettingsForm() {
   const rows = (fields: Field[]) => fields.map((f) => <Row key={f.key} f={f} value={draft[f.key]} text={listText[f.key]} errors={fieldErrors[f.key]} changed={f.key in changes} onValue={set} onText={(k, t) => setListText((x) => ({ ...x, [k]: t }))} />);
   // Each section's fold state, its row's one-line state (from /api/features), and whether it holds
   // unsaved edits (a mark on its row, so an edit in a closed section is never out of sight).
-  const states: Record<string, SectionState> = feat.status === 'ready' ? sectionStates(feat.data) : {};
+  // While /api/features loads, a section that will get a state holds an empty slot for it, so the
+  // state's arrival moves nothing under the stars (#65).
+  const states: Record<string, SectionState> = feat.status === 'ready' ? sectionStates(feat.data)
+    : feat.status === 'loading' ? Object.fromEntries(STATE_SECTIONS.map((id) => [id, PENDING])) : {};
   const edited = new Set(sectionsOf(dirty, OWNER));
   const at = (id: string, state?: SectionState) => ({ id, open: open.includes(id), onToggle: toggle, state: state ?? states[id], changed: edited.has(id) });
 
@@ -660,6 +663,9 @@ function InboxEditor({ ib, n, saved, onChange, onRemove }: { ib: InboxDraft; n: 
   );
 }
 
+// A section's state while /api/features is still loading: an empty slot of the state's size.
+const PENDING: SectionState = { text: '', tone: undefined };
+
 // One folded section (#103). Its row is the summary: the name and what it covers, its state in a
 // word or two, and an "edited" mark while it holds unsaved edits. Folded content stays mounted,
 // so a closed section's edits still count and save with the rest (one save, one version check).
@@ -668,10 +674,11 @@ function Section({ id, title, aside, state, open, changed, onToggle, children }:
   onToggle: (id: string, open: boolean) => void; children: React.ReactNode;
 }) {
   return (
-    <details className={`panel ${s.section}`} aria-label={title} id={id} open={open} onToggle={(e) => onToggle(id, e.currentTarget.open)}>
+    <details className={`panel ${s.section}`} id={id} open={open} onToggle={(e) => onToggle(id, e.currentTarget.open)}>
       <summary className={s.sum} data-changed={changed || undefined}>
         <h2 className={s.h2}>{title}{aside && <small>{aside}</small>}</h2>
-        {state && state.text && <span className={`tag ${s.state}`} data-tone={state.tone}>{state.text}</span>}
+        {state === PENDING ? <span className={`tag ${s.state}`} data-pending aria-hidden="true">{'\u00a0'}</span>
+          : state && state.text && <span className={`tag ${s.state}`} data-tone={state.tone}>{state.text}</span>}
       </summary>
       {children}
     </details>

@@ -30,7 +30,11 @@ export function scheduleState(sc: Schedule): SectionState {
   return { text: sc.installed.length ? 'out of date' : 'not installed', tone: 'waiting' };
 }
 
-/** Each Settings section's state, keyed by the section's id. Sections with nothing to say are left out. */
+/** The sections that sectionStates() gives a state, so Settings can hold their slot while
+ *  /api/features loads and the late state moves nothing (#65). A test keeps the two in step. */
+export const STATE_SECTIONS = ['calendar', 'briefings', 'connections', 'bank', 'dayplan', 'time'] as const;
+
+/** Each Settings section's state, keyed by the section's id. */
 export function sectionStates(f: Features): Record<string, SectionState> {
   const keyless = f.email.inboxes.filter((i) => i.key === 'missing').length;
   const cal = f.calendar;

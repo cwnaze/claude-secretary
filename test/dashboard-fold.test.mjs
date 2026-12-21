@@ -53,6 +53,10 @@ test('features: each section says its state in a word or two', opts, () => {
   assert.deepEqual(st.time, { text: 'on · 1 block logged', tone: 'ok' });
 });
 
+test('features: STATE_SECTIONS lists exactly the sections that get a state (Settings holds their slot)', opts, () => {
+  assert.deepEqual([...features.STATE_SECTIONS].sort(), Object.keys(features.sectionStates(base)).sort());
+});
+
 test('features: missing pieces read as missing, with the tone that says so', opts, () => {
   const st = features.sectionStates({
     ...base,

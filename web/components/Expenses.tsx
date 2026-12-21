@@ -269,7 +269,7 @@ function BankLine({ b, today, onSynced }: { b: BankSync; today: string; onSynced
   }).join('; ');
   const when = b.last_sync
     ? `last synced ${b.last_sync.slice(0, 10) === today ? 'today' : shortDate(b.last_sync.slice(0, 10))} ${b.last_sync.slice(11, 16)}`.trim()
-    : 'not synced yet: press Sync now in Bank sync';
+    : 'not synced yet';
   const r = sync.result;
   return (
     <div className={s.bankLine}>

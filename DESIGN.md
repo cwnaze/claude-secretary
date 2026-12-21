@@ -433,7 +433,7 @@ One easing, `cubic-bezier(0.16, 1, 0.3, 1)`, plus a damped settle (`--settle`, a
 - **Bursts:** an ok outcome, Finish/Start, Save, Sync now or Book sessions throws 26 stars in ok and accent from where the control was pressed.
 - **Empty states:** a few stars drift behind the sentence at 12fps and rest after 20s; the pointer wakes them.
 - **Palette wash:** a pressed palette or mode change spreads the new look from the control in a widening circle (root view transition, 900ms) with a ring of stars in the new accent on its edge.
-- **Transitions:** tab changes cross-fade with the tab underline and the page title morphing as shared elements; folds reveal (320ms clip) and close after their content leaves (160ms); outcomes write in from the left; confirm strips rise.
+- **Transitions:** tab changes cross-fade with the tab underline and the page title morphing as shared elements; folds reveal (320ms clip) and close after their content leaves (160ms), and a fold that mounts open is formed by the page's materialize alone, with no second reveal; outcomes write in from the left; confirm strips rise.
 - **Data:** figures and tab counts count to new values (600ms); meters, readiness and time bars fill with scaleX (900ms) and glide on change.
 - **Hands:** buttons give to 0.96 and settle back; segments pop on select; focus rings draw in (outline offset 7px to 2px).
 
