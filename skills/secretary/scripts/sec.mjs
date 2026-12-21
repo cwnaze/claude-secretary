@@ -34,7 +34,7 @@ import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login a
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
-import { localKokoro } from './lib/kokoro-local.mjs';
+import { localKokoro, stopChildren, KILL_GRACE_MS } from './lib/kokoro-local.mjs';
 import { synthesize, ttsStatus, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
 import { playAudio, findPlayer } from './lib/audio.mjs';
 import { latestBriefing } from './lib/dashboard.mjs';
@@ -505,7 +505,17 @@ async function main() {
     const hosting = hostingConfig({ pointer: readPointer() || {}, env: process.env });
     const host = String(flags.host || process.env.SECRETARY_HOST || '127.0.0.1');
     checkServe(hosting, host); // refuses a public address or a non-loopback bind with no auth
-    const port = await listen(createServer({ hosting }), Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
+    const server = createServer({ hosting });
+    const port = await listen(server, Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
+    // Stopping the dashboard also stops a built-in Kokoro set-up (npm) or encode (ffmpeg) it started,
+    // so none is left running on its own.
+    for (const sig of ['SIGINT', 'SIGTERM']) {
+      process.once(sig, () => {
+        server.close();
+        setTimeout(() => process.exit(sig === 'SIGINT' ? 130 : 143), KILL_GRACE_MS + 500);
+        stopChildren().finally(() => process.exit(sig === 'SIGINT' ? 130 : 143));
+      });
+    }
     const url = `http://localhost:${port}/`;
     console.log(`Secretary dashboard: ${url}  (Ctrl-C to stop)`);
     if (hosting.auth !== 'off') console.log(`Listening on ${host}:${port}; sign-in: ${hosting.auth}${hosting.publicUrl ? `; public address: ${hosting.publicUrl}/` : ''}`);

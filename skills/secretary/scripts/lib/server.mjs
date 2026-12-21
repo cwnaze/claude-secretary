@@ -380,7 +380,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
       else res.end();
     }
   });
-  server.on('close', () => { links.close(); chats.closeAll(); });
+  server.on('close', () => { links.close(); chats.closeAll(); tts.local.close?.(); }); // close: stops a running npm/ffmpeg of the built-in Kokoro
   return server;
 }
 

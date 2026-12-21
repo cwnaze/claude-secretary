@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { VoiceKey } from './Features';
 import { ReadAloud } from './ReadAloud';
 import { Busy, Confirm, Outcome, RunButton, useAction } from './Action';
-import { loadTts, type BuiltIn, type TtsView } from '@/lib/speech';
+import { loadTts, voiceChoices, type BuiltIn, type TtsView } from '@/lib/speech';
 import type { SettingValue } from '@/lib/types';
 import type { Field } from './SettingsForm';
 import s from './SettingsForm.module.css';
@@ -219,9 +219,12 @@ function VoiceRow({ f, provider, value, changed, onValue, hint, blank, listStale
   }, [provider]);
   useEffect(() => { void load(); }, [load, version]);
 
+  // The saved value: what `value` is while the row is unchanged (it is the draft once edited).
+  const [saved, setSaved] = useState(changed ? '' : value);
+  if (!changed && saved !== value) setSaved(value);
   const voices = list?.voices ?? [];
-  const listed = !value || voices.some((v) => v.id === value);
-  // The text field: picked "Other…", a saved ID the list doesn't have, or no list to pick from.
+  const { current, listed } = voiceChoices(voices, value, saved);
+  // The text field: picked "Other…", a typed ID the list doesn't have, or no list to pick from.
   const typed = !loading && (typing || !listed || voices.length === 0);
   // Picking "Other…" moves focus to the field it opens.
   useEffect(() => { if (typed && wantFocus.current) { wantFocus.current = false; typedRef.current?.focus(); } }, [typed]);
@@ -246,6 +249,7 @@ function VoiceRow({ f, provider, value, changed, onValue, hint, blank, listStale
               ? <option value="">Loading voices…</option>
               : <>
                   <option value="">{blank}</option>
+                  {current && <option value={current}>{current} (current)</option>}
                   {voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
                   <option value="__other">Other (type an ID{provider === 'kokoro' ? ' or a mix' : ''})…</option>
                 </>}

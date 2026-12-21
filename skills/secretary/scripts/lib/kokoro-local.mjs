@@ -148,14 +148,65 @@ export function encodeWithLame(lame, pcm, rate = SAMPLE_RATE) {
   return Buffer.concat(parts);
 }
 
+// ---------- child processes ----------
+// npm and ffmpeg run with a hard deadline (SIGTERM, then SIGKILL after KILL_GRACE_MS), and every
+// one still running is tracked so the dashboard can stop them when it shuts down.
+export const NPM_DEADLINE_MS = 10 * 60000;
+export const KILL_GRACE_MS = 5000;
+// ffmpeg encodes 64 kbit/s mono far faster than real time: 30 s, plus half the audio's own length.
+export const ffmpegDeadline = (samples, rate = SAMPLE_RATE) => 30000 + Math.ceil((samples / rate) * 500);
+const children = new Set();
+
+function stopChild(c, grace = KILL_GRACE_MS) {
+  if (c.exitCode !== null || c.signalCode !== null) return;
+  try { c.kill('SIGTERM'); } catch { /* gone */ }
+  const t = setTimeout(() => { if (c.exitCode === null && c.signalCode === null) { try { c.kill('SIGKILL'); } catch { /* gone */ } } }, grace);
+  t.unref?.();
+  c.once('close', () => clearTimeout(t));
+}
+
+// Spawns a tracked child; `onDeadline` runs (and the child is stopped) if it outlives `deadline` ms,
+// `signal` stops it at once.
+// `group`: the engine's own set, so one engine's close stops only what it started.
+function tracked(cmd, args, opts, { deadline, grace = KILL_GRACE_MS, signal, onDeadline, onAbort, group }) {
+  const c = spawn(cmd, args, opts);
+  children.add(c); group?.add(c);
+  const timer = setTimeout(() => { onDeadline(); stopChild(c, grace); }, deadline);
+  timer.unref?.();
+  const abort = () => { onAbort?.(); stopChild(c, grace); };
+  signal?.addEventListener?.('abort', abort, { once: true });
+  const done = () => { children.delete(c); group?.delete(c); clearTimeout(timer); signal?.removeEventListener?.('abort', abort); };
+  c.once('close', done); c.once('error', done);
+  return c;
+}
+
+// Stops every npm/ffmpeg this process (or, given `group`, one engine) started that is still
+// running; resolves with how many once they are gone.
+export function stopChildren(grace = KILL_GRACE_MS, group = children) {
+  const all = [...group];
+  return Promise.all(all.map((c) => new Promise((r) => {
+    if (c.exitCode !== null || c.signalCode !== null) return r();
+    c.once('close', r); stopChild(c, grace);
+  }))).then(() => all.length);
+}
+export const runningChildren = () => children.size;
+
 // No ID3 tag or Xing frame, so pieces join back to back like the servers' MP3s.
-export function encodeWithFfmpeg(ffmpeg, pcm, rate = SAMPLE_RATE) {
+export function encodeWithFfmpeg(ffmpeg, pcm, rate = SAMPLE_RATE, { signal, deadline = ffmpegDeadline(pcm.length, rate), grace, group } = {}) {
   return new Promise((resolve, reject) => {
-    const c = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-f', 'f32le', '-ar', String(rate), '-ac', '1', '-i', 'pipe:0', '-f', 'mp3', '-b:a', '64k', '-id3v2_version', '0', '-write_xing', '0', 'pipe:1'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    if (signal?.aborted) return reject(new LocalKokoroError('cancelled', 'Cancelled'));
+    let why = '';
+    const c = tracked(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-f', 'f32le', '-ar', String(rate), '-ac', '1', '-i', 'pipe:0', '-f', 'mp3', '-b:a', '64k', '-id3v2_version', '0', '-write_xing', '0', 'pipe:1'], { stdio: ['pipe', 'pipe', 'pipe'] },
+      { deadline, grace, signal, group, onDeadline: () => { why = 'timeout'; }, onAbort: () => { why = 'cancelled'; } });
     const out = []; let err = '';
     c.stdout.on('data', (d) => out.push(d)); c.stderr.on('data', (d) => { err += d; });
+    c.stdin.on('error', () => { /* ffmpeg closed its input early: its exit says why */ });
     c.on('error', reject);
-    c.on('close', (code) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new LocalKokoroError('encode_failed', `ffmpeg could not make the MP3 (${err.trim().slice(0, 200) || `exit ${code}`})`))));
+    c.on('close', (code) => {
+      if (why === 'cancelled') return reject(new LocalKokoroError('cancelled', 'Cancelled'));
+      if (why === 'timeout') return reject(new LocalKokoroError('encode_failed', `ffmpeg did not finish the MP3 within ${Math.round(deadline / 1000)} s and was stopped`));
+      return code === 0 ? resolve(Buffer.concat(out)) : reject(new LocalKokoroError('encode_failed', `ffmpeg could not make the MP3 (${err.trim().slice(0, 200) || `exit ${code}`})`));
+    });
     c.stdin.end(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
   });
 }
@@ -178,14 +229,20 @@ export function installArgs(prefix, pkgs) {
   return ['install', '--prefix', prefix, '--no-save', '--no-audit', '--no-fund', '--ignore-scripts', '--loglevel', 'error', ...pkgs.map(([n, v]) => `${n}@${v}`)];
 }
 
-function runNpm(args) {
-  const [cmd, pre] = npmCommand();
+// `command` replaces npm (tests). The install is stopped after `deadline` (10 min): a stalled
+// network would otherwise leave the set-up "setting up" until the dashboard restarts.
+export function runNpm(args, { command = npmCommand(), deadline = NPM_DEADLINE_MS, grace, group } = {}) {
+  const [cmd, pre] = command;
   return new Promise((resolve, reject) => {
-    const c = spawn(cmd, [...pre, ...args], { stdio: ['ignore', 'ignore', 'pipe'], env: process.env });
+    let late = false;
+    const c = tracked(cmd, [...pre, ...args], { stdio: ['ignore', 'ignore', 'pipe'], env: process.env }, { deadline, grace, group, onDeadline: () => { late = true; } });
     let err = '';
     c.stderr.on('data', (d) => { err += d; });
     c.on('error', (e) => reject(new LocalKokoroError('npm_failed', `npm could not run (${e.code || e.message}). Node's npm is needed for the built-in Kokoro.`)));
-    c.on('close', (code) => (code === 0 ? resolve() : reject(new LocalKokoroError('npm_failed', `npm install failed (exit ${code}): ${err.trim().split('\n').slice(-3).join(' ').slice(0, 300)}`))));
+    c.on('close', (code) => {
+      if (late) return reject(new LocalKokoroError('npm_failed', `npm install did not finish within ${Math.round(deadline / 60000) || 1} min and was stopped (check the network, then try Set up again)`));
+      return code === 0 ? resolve() : reject(new LocalKokoroError('npm_failed', `npm install failed (exit ${code}): ${err.trim().split('\n').slice(-3).join(' ').slice(0, 300)}`));
+    });
   });
 }
 
@@ -226,6 +283,7 @@ export function createLocalKokoro({ dir, env = process.env, deps = {} } = {}) {
   const d = { ...REAL, ...deps };
   const where = () => layout(dir || dataDir(env));
   let model = null; let loading = null; let job = null; let queue = Promise.resolve();
+  const own = new Set(); // the npm/ffmpeg children this engine started
 
   const state = () => readJson(where().state);
   const runtimeOk = () => hasAll(where().runtime, RUNTIME);
@@ -270,9 +328,9 @@ export function createLocalKokoro({ dir, env = process.env, deps = {} } = {}) {
     const tell = (step, label, loaded = 0, total = 0) => { Object.assign(job, { step, label, loaded, total }); onProgress?.({ step, label, loaded, total }); };
     job.promise = (async () => {
       fs.mkdirSync(p.root, { recursive: true });
-      if (!runtimeOk()) { fs.mkdirSync(p.runtime, { recursive: true }); tell('runtime', `Installing the Kokoro runtime (about ${SIZES_MB.runtime} MB)`); await d.npm(installArgs(p.runtime, RUNTIME)); }
+      if (!runtimeOk()) { fs.mkdirSync(p.runtime, { recursive: true }); tell('runtime', `Installing the Kokoro runtime (about ${SIZES_MB.runtime} MB)`); await d.npm(installArgs(p.runtime, RUNTIME), { group: own }); }
       if (!runtimeOk()) throw new LocalKokoroError('npm_failed', 'npm finished but the Kokoro runtime is not there.');
-      if (!d.ffmpeg(env) && !encoderOk()) { fs.mkdirSync(p.encoder, { recursive: true }); tell('encoder', 'Installing the MP3 encoder (under 1 MB)'); await d.npm(installArgs(p.encoder, ENCODER)); }
+      if (!d.ffmpeg(env) && !encoderOk()) { fs.mkdirSync(p.encoder, { recursive: true }); tell('encoder', 'Installing the MP3 encoder (under 1 MB)'); await d.npm(installArgs(p.encoder, ENCODER), { group: own }); }
       model = null;
       let source = 'download'; let dtype = DTYPE; let reuseError = '';
       const eg = d.engramModel(cfg.settings, env);
@@ -331,18 +389,23 @@ export function createLocalKokoro({ dir, env = process.env, deps = {} } = {}) {
 
   // Text → MP3. Reads one at a time (one model); sentence by sentence through kokoro-js's own
   // splitter, since the model takes about 500 phonemes at once.
-  function speak(text, { voice = '', speed = 1 } = {}) {
+  // `signal` (the request's): a read waiting its turn is dropped, the sentences stop, ffmpeg is killed.
+  function speak(text, { voice = '', speed = 1, signal } = {}) {
+    const cancelled = () => new LocalKokoroError('cancelled', 'Cancelled');
     const run = async () => {
+      if (signal?.aborted) throw cancelled();
       if (!ready()) throw new LocalKokoroError('not_set_up', 'not set up');
       const tts = await getModel();
       const v = voiceFor(tts, voice);
       const pcm = [];
-      if (typeof tts.stream === 'function') { for await (const piece of tts.stream(String(text), { voice: v, speed })) pcm.push(piece.audio.audio); }
-      else pcm.push((await tts.generate(String(text), { voice: v, speed })).audio);
+      if (typeof tts.stream === 'function') {
+        for await (const piece of tts.stream(String(text), { voice: v, speed })) { if (signal?.aborted) throw cancelled(); pcm.push(piece.audio.audio); }
+      } else pcm.push((await tts.generate(String(text), { voice: v, speed })).audio);
+      if (signal?.aborted) throw cancelled();
       const all = new Float32Array(pcm.reduce((a, x) => a + x.length, 0));
       let at = 0; for (const x of pcm) { all.set(x, at); at += x.length; }
       const ff = d.ffmpeg(env);
-      if (ff) return d.encodeFfmpeg(ff, all, SAMPLE_RATE);
+      if (ff) return d.encodeFfmpeg(ff, all, SAMPLE_RATE, { signal, group: own });
       if (!encoderOk()) throw new LocalKokoroError('no_encoder', 'No MP3 encoder: install ffmpeg, or run the set-up again (`sec speak setup --confirmed`).');
       return encodeWithLame(await d.loadEncoder(where().encoder), all, SAMPLE_RATE);
     };
@@ -351,7 +414,7 @@ export function createLocalKokoro({ dir, env = process.env, deps = {} } = {}) {
     return r;
   }
 
-  return { status, setup, speak, ready, unload: () => { model = null; }, get dir() { return where().root; } };
+  return { status, setup, speak, ready, unload: () => { model = null; }, close: () => stopChildren(KILL_GRACE_MS, own), get dir() { return where().root; } };
 }
 
 // transformers' progress events (per file) → one loaded/total for the model step.

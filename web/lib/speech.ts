@@ -66,6 +66,15 @@ export function pieces(text: string, max = 600): string[] {
   return out;
 }
 
+// The voice picker in Settings (review on #116): the saved voice stays a choice ("<id> (current)")
+// when the source doesn't list it (engram's voice while engram is down, an ElevenLabs id not on the
+// account), so picking another voice doesn't lose it. `listed`: the picker can show `value` itself.
+export function voiceChoices(voices: { id: string }[], value: string, saved: string): { current: string; listed: boolean } {
+  const has = (x: string) => voices.some((v) => v.id === x);
+  const current = saved && !has(saved) ? saved : '';
+  return { current, listed: !value || has(value) || (!!current && value === current) };
+}
+
 type Item = { text: string; audio: Promise<AudioBuffer | 'browser' | null> | null };
 export type ReaderOpts = {
   view: TtsView;
@@ -94,7 +103,9 @@ export class Reader {
   spoken = '';
   // Build a Reader inside the click (or key press) that starts it: browsers only let sound start
   // from a user gesture, and the audio arrives after a fetch, when the gesture is over (#106).
-  constructor(private opts: ReaderOpts) {
+  private opts: ReaderOpts; // a plain field (not a parameter property), so Node's type stripping can load this file in tests
+  constructor(opts: ReaderOpts) {
+    this.opts = opts;
     this.browser = opts.view.provider === 'browser';
     const Ctx = audioCtor();
     if (!this.browser && Ctx) {
@@ -222,9 +233,26 @@ export class Reader {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(ctx.destination);
-      src.onended = () => { if (this.source === src) this.source = null; resolve(); };
+      // onended never fires if the browser suspends or interrupts the context mid-piece (WebKit's
+      // "interrupted", an output device change), which left the button stuck on Stop (#106). So the
+      // piece also ends when the context leaves "running", or half a second after its own length.
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let over = false;
+      const done = (stop: boolean) => {
+        if (over) return;
+        over = true;
+        if (timer) clearTimeout(timer);
+        if (ctx.onstatechange === leave) ctx.onstatechange = null;
+        if (stop) { try { src.stop(); } catch { /* not started */ } } // so it can't play over the next piece if the context comes back
+        if (this.source === src) this.source = null;
+        resolve();
+      };
+      const leave = () => { if ((ctx.state as string) !== 'running') done(true); };
+      src.onended = () => done(false);
+      ctx.onstatechange = leave;
       this.source = src;
-      try { src.start(); } catch { resolve(); }
+      try { src.start(); } catch { done(false); return; }
+      timer = setTimeout(() => done(true), buf.duration * 1000 + 500);
     });
   }
 

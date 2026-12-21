@@ -12,7 +12,7 @@ import {
   speakable, chunks, synthesize, validateTtsSettings, ttsView, fallbackChain, scrubElevenKey, validElevenKey, kokoroUrlError, TtsError, SKIP_MS,
   ttsStatus, listVoices, kokoroSource, forgetProbes, PROBE_TTL, logFallback,
 } from '../skills/secretary/scripts/lib/tts.mjs';
-import { createLocalKokoro, parseVoice, mixVoices, encodeWithLame, installArgs, RUNTIME, ENCODER, SIZES_MB, layout } from '../skills/secretary/scripts/lib/kokoro-local.mjs';
+import { createLocalKokoro, parseVoice, mixVoices, encodeWithLame, encodeWithFfmpeg, runNpm, stopChildren, runningChildren, ffmpegDeadline, installArgs, RUNTIME, ENCODER, SIZES_MB, layout } from '../skills/secretary/scripts/lib/kokoro-local.mjs';
 import { createServer, listen } from '../skills/secretary/scripts/lib/server.mjs';
 import { defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 
@@ -68,6 +68,15 @@ async function servers(t) {
   t.after(() => { m.kokoro.close(); m.eleven.close(); });
   return { ...m, kokoroUrl: `http://127.0.0.1:${kp}`, elevenUrl: `http://127.0.0.1:${ep}` };
 }
+
+// Every env a test passes carries the overrides above, so no read can reach the real engram
+// (~/.engram.json, :8765) or a real Kokoro server on :8880.
+const testEnv = (extra = {}) => ({
+  SECRETARY_ENGRAM_TTS_URL: process.env.SECRETARY_ENGRAM_TTS_URL,
+  SECRETARY_KOKORO_DEFAULT_URL: process.env.SECRETARY_KOKORO_DEFAULT_URL,
+  ENGRAM_CONFIG: process.env.ENGRAM_CONFIG,
+  ...extra,
+});
 
 const cfgWith = (settings, pointer = {}) => ({ settings: { ...defaultSettings(), ...settings }, pointer, vault: '/nowhere', rootDir: '/nowhere/Secretary' });
 
@@ -136,7 +145,7 @@ test('tts: kokoro posts the OpenAI-style speech request to the local server', as
 
 test('tts: elevenlabs sends the key header, voice, model and a clamped speed', async (t) => {
   const m = await servers(t);
-  const env = { SECRETARY_ELEVENLABS_API_URL: m.elevenUrl };
+  const env = testEnv({ SECRETARY_ELEVENLABS_API_URL: m.elevenUrl });
   const cfg = cfgWith({ tts_provider: 'elevenlabs', tts_elevenlabs_voice_id: 'JBFqnCBsd6RMkjVDRZzb', voice_rate: 1.4 }, { elevenlabs_api_key: EKEY });
   const r = await synthesize(cfg, 'Hello there.', { env });
   assert.equal(r.provider, 'elevenlabs');
@@ -174,7 +183,7 @@ test('tts: fallback chain follows the provider and tts_fallback', () => {
 test('tts: ElevenLabs out of quota falls back to Kokoro and says why', async (t) => {
   const m = await servers(t);
   m.mode.eleven = 429;
-  const env = { SECRETARY_ELEVENLABS_API_URL: m.elevenUrl };
+  const env = testEnv({ SECRETARY_ELEVENLABS_API_URL: m.elevenUrl });
   const cfg = cfgWith({ tts_provider: 'elevenlabs', tts_elevenlabs_voice_id: 'Voice1', tts_kokoro_url: m.kokoroUrl }, { elevenlabs_api_key: EKEY });
   const skip = new Map();
   const r = await synthesize(cfg, 'Read this.', { env, skip, now: 1000 });
@@ -196,13 +205,13 @@ test('tts: ElevenLabs out of quota falls back to Kokoro and says why', async (t)
 
 test('tts: a bad key, a missing key or ElevenLabs down also fall back', async (t) => {
   const m = await servers(t);
-  const env = { SECRETARY_ELEVENLABS_API_URL: m.elevenUrl };
+  const env = testEnv({ SECRETARY_ELEVENLABS_API_URL: m.elevenUrl });
   const base = { tts_provider: 'elevenlabs', tts_elevenlabs_voice_id: 'Voice1', tts_kokoro_url: m.kokoroUrl };
   const bad = await synthesize(cfgWith(base, { elevenlabs_api_key: 'sk_wrongwrongwrongwrongwrong' }), 'Hi.', { env });
   assert.equal(bad.provider, 'kokoro');
   assert.match(bad.reason, /401/);
   assert.ok(!bad.reason.includes('sk_wrongwrongwrongwrongwrong'), 'the key is scrubbed from the reason');
-  const none = await synthesize(cfgWith(base, {}), 'Hi.', { env: {} });
+  const none = await synthesize(cfgWith(base, {}), 'Hi.', { env: testEnv() });
   assert.equal(none.provider, 'kokoro');
   assert.match(none.reason, /No ElevenLabs API key/);
   m.mode.eleven = 500;
@@ -213,7 +222,7 @@ test('tts: a bad key, a missing key or ElevenLabs down also fall back', async (t
 test('tts: with Kokoro not running either, only the browser is left', async (t) => {
   const m = await servers(t);
   m.mode.eleven = 429;
-  const env = { SECRETARY_ELEVENLABS_API_URL: m.elevenUrl };
+  const env = testEnv({ SECRETARY_ELEVENLABS_API_URL: m.elevenUrl });
   // A port nothing listens on: Kokoro "not installed".
   const dead = http.createServer(); const port = await listen(dead, 0); await new Promise((r) => dead.close(r));
   const cfg = cfgWith({ tts_provider: 'elevenlabs', tts_elevenlabs_voice_id: 'Voice1', tts_kokoro_url: `http://127.0.0.1:${port}` }, { elevenlabs_api_key: EKEY });
@@ -227,11 +236,29 @@ test('tts: with Kokoro not running either, only the browser is left', async (t) 
   });
 });
 
+test('tts: an env passed without the engram/Kokoro overrides still never reaches the real ones', async (t) => {
+  // Probes stand in for "wherever the overrides point". A partial env (just the ElevenLabs URL, as
+  // callers pass) must still be steered by this process's overrides, not ~/.engram.json or :8765.
+  const hits = { engram: [], kokoro: [] };
+  const probe = (name) => http.createServer((req, res) => { hits[name].push(req.url); res.statusCode = 404; res.end('{}'); });
+  const pe = probe('engram'); const pk = probe('kokoro');
+  const ep = await listen(pe, 0); const kp = await listen(pk, 0);
+  const keep = { e: process.env.SECRETARY_ENGRAM_TTS_URL, k: process.env.SECRETARY_KOKORO_DEFAULT_URL };
+  process.env.SECRETARY_ENGRAM_TTS_URL = `http://127.0.0.1:${ep}`;
+  process.env.SECRETARY_KOKORO_DEFAULT_URL = `http://127.0.0.1:${kp}`;
+  forgetProbes();
+  t.after(() => { pe.close(); pk.close(); process.env.SECRETARY_ENGRAM_TTS_URL = keep.e; process.env.SECRETARY_KOKORO_DEFAULT_URL = keep.k; forgetProbes(); });
+  const f = fakeLocal();
+  await assert.rejects(synthesize(cfgWith({ tts_provider: 'kokoro' }), 'Hi.', { env: { SECRETARY_ELEVENLABS_API_URL: 'http://127.0.0.1:9' }, local: f.local }), (e) => e.code === 'browser');
+  assert.deepEqual(hits.engram, ['/v1/audio/voices'], 'engram is looked for where the override points');
+  assert.deepEqual(hits.kokoro, ['/v1/audio/voices'], 'the automatic Kokoro port is the override too');
+});
+
 test('tts: tts_fallback false keeps the provider\'s own error', async (t) => {
   const m = await servers(t);
   m.mode.eleven = 429;
   const cfg = cfgWith({ tts_provider: 'elevenlabs', tts_elevenlabs_voice_id: 'Voice1', tts_kokoro_url: m.kokoroUrl, tts_fallback: false }, { elevenlabs_api_key: EKEY });
-  await assert.rejects(synthesize(cfg, 'Hi.', { env: { SECRETARY_ELEVENLABS_API_URL: m.elevenUrl } }), /ElevenLabs answered 429/);
+  await assert.rejects(synthesize(cfg, 'Hi.', { env: testEnv({ SECRETARY_ELEVENLABS_API_URL: m.elevenUrl }) }), /ElevenLabs answered 429/);
   assert.ok(!m.got.some((g) => g.to === 'kokoro'), 'Kokoro is never asked');
 });
 
@@ -270,7 +297,7 @@ function fakeLocal({ ffmpeg = null, engram = null, failEngramLoad = false } = {}
     loadRuntime: async () => ({ KokoroTTS: FakeTTS, env: tenv }),
     loadEncoder: async () => ({ Mp3Encoder: class { encodeBuffer(b) { return new Uint8Array([0x49, b.length]); } flush() { return new Uint8Array([0xff]); } } }),
     ffmpeg: () => ffmpeg,
-    encodeFfmpeg: async (_f, pcm) => { calls.ffmpeg++; return Buffer.from(`ID3-ff-${pcm.length}`); },
+    encodeFfmpeg: async (_f, pcm, _rate, o) => { calls.ffmpeg++; calls.encodeOpts = o; if (o?.signal?.aborted) throw Object.assign(new Error('Cancelled'), { code: 'cancelled' }); return Buffer.from(`ID3-ff-${pcm.length}`); },
     engramModel: () => engram,
     readVoice: (_p, id) => new Float32Array(510 * 256).fill(id === 'af_bella' ? 3 : 0),
     writeVoice: (_p, id, vec) => calls.voicesWritten.set(id, vec),
@@ -373,7 +400,7 @@ test('tts: Kokoro reads with engram first, then the server, then the built-in, a
   const srv = await servers(t);
   const f = fakeLocal({ ffmpeg: '/usr/bin/ffmpeg' });
   await f.local.setup(kcfg());
-  const env = { SECRETARY_ENGRAM_TTS_URL: eg.kokoroUrl };
+  const env = testEnv({ SECRETARY_ENGRAM_TTS_URL: eg.kokoroUrl });
   const cfg = kcfg({ tts_kokoro_url: srv.kokoroUrl });
   const t0 = 1_000_000;
   const r1 = await synthesize(cfg, 'One.', { env, local: f.local, now: t0 });
@@ -409,12 +436,12 @@ test('tts: voice mixes reach engram, the server and the built-in', async (t) => 
   await f.local.setup(kcfg());
   const mix = 'af_bella(2)+af_sky';
   const cfg = kcfg({ tts_kokoro_url: srv.kokoroUrl, tts_kokoro_voice: mix });
-  await synthesize(cfg, 'Mixed.', { env: { SECRETARY_ENGRAM_TTS_URL: eg.kokoroUrl }, local: f.local });
+  await synthesize(cfg, 'Mixed.', { env: testEnv({ SECRETARY_ENGRAM_TTS_URL: eg.kokoroUrl }), local: f.local });
   assert.equal(eg.got.at(-1).body.voice, mix);
-  await synthesize(cfg, 'Mixed.', { env: { SECRETARY_ENGRAM_TTS_URL: 'http://127.0.0.1:9' }, local: f.local });
+  await synthesize(cfg, 'Mixed.', { env: testEnv({ SECRETARY_ENGRAM_TTS_URL: 'http://127.0.0.1:9' }), local: f.local });
   assert.equal(srv.got.at(-1).body.voice, mix);
   srv.mode.kokoro = 503;
-  await synthesize(cfg, 'Mixed.', { env: { SECRETARY_ENGRAM_TTS_URL: 'http://127.0.0.1:9' }, local: f.local });
+  await synthesize(cfg, 'Mixed.', { env: testEnv({ SECRETARY_ENGRAM_TTS_URL: 'http://127.0.0.1:9' }), local: f.local });
   assert.match(f.calls.generate.at(-1).voice, /^mix_/);
 });
 
@@ -448,7 +475,7 @@ test('tts: status says which Kokoro reads, with the download size before the set
   assert.equal(v.ready, true, 'the browser voice reads meanwhile');
   assert.match(v.message, /one-time download of about \d+ MB/);
   const eg = await servers(t); eg.mode.engram = true;
-  v = await ttsStatus(kcfg(), { local: f.local, env: { SECRETARY_ENGRAM_TTS_URL: eg.kokoroUrl } });
+  v = await ttsStatus(kcfg(), { local: f.local, env: testEnv({ SECRETARY_ENGRAM_TTS_URL: eg.kokoroUrl }) });
   assert.deepEqual(v.kokoro.source, { kind: 'engram', label: 'engram', url: eg.kokoroUrl });
   const srv = await servers(t);
   v = await ttsStatus(kcfg({ tts_kokoro_url: srv.kokoroUrl }), { local: f.local });
@@ -464,7 +491,7 @@ test('tts: voice lists come from the source that reads, and the ElevenLabs key s
   forgetProbes();
   const f = fakeLocal();
   const eg = await servers(t); eg.mode.engram = true;
-  let l = await listVoices(kcfg(), 'kokoro', { local: f.local, env: { SECRETARY_ENGRAM_TTS_URL: eg.kokoroUrl } });
+  let l = await listVoices(kcfg(), 'kokoro', { local: f.local, env: testEnv({ SECRETARY_ENGRAM_TTS_URL: eg.kokoroUrl }) });
   assert.equal(l.source, 'engram');
   assert.equal(l.voices[0].id, 'engram');
   assert.match(l.voices[0].label, /engram’s own voice \(af_heart\)/);
@@ -476,7 +503,7 @@ test('tts: voice lists come from the source that reads, and the ElevenLabs key s
   assert.ok(l.voices.length >= 20, 'nothing answers: the built-in voices');
   assert.match(l.error, /built-in/);
 
-  const env = { SECRETARY_ELEVENLABS_API_URL: srv.elevenUrl };
+  const env = testEnv({ SECRETARY_ELEVENLABS_API_URL: srv.elevenUrl });
   l = await listVoices(cfgWith({}, {}), 'elevenlabs', { env: { ...env, ELEVENLABS_API_KEY: '' } });
   assert.deepEqual(l.voices, []);
   assert.match(l.error, /API key first/);
@@ -748,4 +775,79 @@ test('skills: the core skill reads aloud with sec speak, never in scheduled runs
   assert.match(core, /## Reading aloud[\s\S]*sec speak --briefing[\s\S]*Never in scheduled runs/);
   const brief = fs.readFileSync(path.join(here, '..', 'skills', 'briefing', 'SKILL.md'), 'utf8');
   assert.match(brief, /tts_read_briefings[\s\S]*isn't `scheduled`[\s\S]*sec speak --note/);
+});
+
+// ---------- deadlines and shutdown for npm and ffmpeg (review on #116) ----------
+
+// A stand-in for npm that never finishes and ignores SIGTERM, so only the SIGKILL stops it.
+const STUCK = [process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"]];
+
+test('kokoro-local: an npm install that never ends is stopped at its deadline (SIGTERM, then SIGKILL)', async () => {
+  const t0 = Date.now();
+  await assert.rejects(runNpm(['install'], { command: STUCK, deadline: 300, grace: 300 }), (e) => {
+    assert.equal(e.code, 'npm_failed');
+    assert.match(e.message, /did not finish within .* was stopped/);
+    return true;
+  });
+  assert.ok(Date.now() - t0 < 5000, 'stopped, not left running');
+  assert.equal(runningChildren(), 0);
+});
+
+test('kokoro-local: stopping the dashboard stops a running npm install', async () => {
+  const run = runNpm(['install'], { command: STUCK, deadline: 60000, grace: 300 });
+  const failed = assert.rejects(run, (e) => e.code === 'npm_failed');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(runningChildren(), 1);
+  assert.equal(await stopChildren(300), 1);
+  await failed;
+  assert.equal(runningChildren(), 0);
+});
+
+test('kokoro-local: the set-up fails (and can start again) when npm is stopped at its deadline', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-kokoro-'));
+  const local = createLocalKokoro({ dir, deps: { npm: (args, o) => runNpm(args, { ...o, command: STUCK, deadline: 200, grace: 200 }), ffmpeg: () => null, engramModel: () => null } });
+  await assert.rejects(local.setup(), (e) => e.code === 'npm_failed');
+  assert.equal(local.status().state, 'failed');
+  assert.match(local.status().setup.error, /did not finish/);
+  // The engine's close (the dashboard's server close calls it) stops its own npm, and only its own.
+  const other = runNpm(['install'], { command: STUCK, deadline: 60000, grace: 200 });
+  const otherFailed = assert.rejects(other, (e) => e.code === 'npm_failed');
+  const slow = createLocalKokoro({ dir, deps: { npm: (args, o) => runNpm(args, { ...o, command: STUCK, deadline: 60000, grace: 200 }), ffmpeg: () => null, engramModel: () => null } });
+  const setup = assert.rejects(slow.setup(), (e) => e.code === 'npm_failed');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(runningChildren(), 2);
+  assert.equal(await slow.close(), 1, 'only the engine\'s own child');
+  await setup;
+  assert.equal(runningChildren(), 1);
+  await stopChildren(200);
+  await otherFailed;
+});
+
+test('kokoro-local: ffmpeg that hangs is killed at its deadline, and a Stop kills it at once', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ff-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ff = path.join(dir, 'ffmpeg');
+  fs.writeFileSync(ff, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+  const pcm = new Float32Array(2400);
+  await assert.rejects(encodeWithFfmpeg(ff, pcm, 24000, { deadline: 300, grace: 300 }), (e) => e.code === 'encode_failed' && /did not finish/.test(e.message));
+  const ctrl = new AbortController();
+  const t0 = Date.now();
+  const p = encodeWithFfmpeg(ff, pcm, 24000, { signal: ctrl.signal });
+  setTimeout(() => ctrl.abort(), 100);
+  await assert.rejects(p, (e) => e.code === 'cancelled');
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(runningChildren(), 0);
+  // The default deadline grows with the audio: 30 s plus half its length.
+  assert.equal(ffmpegDeadline(24000 * 60), 60000);
+});
+
+test('tts: the request\'s abort signal reaches the built-in Kokoro\'s encode, and a Stop is a cancel, not a fallback', async () => {
+  forgetProbes();
+  const f = fakeLocal({ ffmpeg: '/usr/bin/ffmpeg' });
+  await f.local.setup(kcfg());
+  const ctrl = new AbortController();
+  await synthesize(kcfg(), 'One.', { env: testEnv(), local: f.local, signal: ctrl.signal });
+  assert.equal(f.calls.encodeOpts.signal, ctrl.signal);
+  ctrl.abort();
+  await assert.rejects(synthesize(kcfg(), 'Two.', { env: testEnv(), local: f.local, signal: ctrl.signal }), (e) => e.code === 'cancelled');
 });

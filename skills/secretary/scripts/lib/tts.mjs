@@ -273,12 +273,24 @@ export const PROBE_TTL = { up: 60000, down: 20000 };
 const probes = new Map();
 export const forgetProbes = () => probes.clear();
 
+// The overrides that keep a read off the real engram and Kokoro (tests). A caller that passes its
+// own env (only tests do) often carries just the key it cares about, so a missing one is read
+// from this process's env instead of falling through to ~/.engram.json and the real ports.
+export const SOURCE_OVERRIDES = ['SECRETARY_ENGRAM_TTS_URL', 'SECRETARY_KOKORO_DEFAULT_URL', 'ENGRAM_CONFIG'];
+export function sourceEnv(env = process.env) {
+  if (!env || env === process.env) return process.env;
+  const out = { ...env };
+  for (const k of SOURCE_OVERRIDES) if (!Object.hasOwn(out, k) && process.env[k] !== undefined) out[k] = process.env[k];
+  return out;
+}
+
 // $SECRETARY_ENGRAM_TTS_URL (tests; on this machine only), else the engram install the secretary
 // knows (~/.engram.json, engram_home), else engram's port here.
 export function engramUrl(cfg, env = process.env) {
-  const own = loopbackUrl(String(env.SECRETARY_ENGRAM_TTS_URL || '').trim());
+  const e = sourceEnv(env);
+  const own = loopbackUrl(String(e.SECRETARY_ENGRAM_TTS_URL || '').trim());
   if (own) return own;
-  return detectEngram(cfg?.settings || {}, { env })?.url || ENGRAM_TTS_URL;
+  return detectEngram(cfg?.settings || {}, { env: e })?.url || ENGRAM_TTS_URL;
 }
 
 function voiceIds(j) {
@@ -312,6 +324,7 @@ export async function probeKokoro(url, { fetchImpl = fetch, now = Date.now(), fr
 
 // The steps to try, in order.
 export function kokoroSteps(cfg, env = process.env) {
+  env = sourceEnv(env);
   const eg = engramUrl(cfg, env);
   const manual = kokoroManual(cfg.settings);
   return [
@@ -381,7 +394,8 @@ export const KOKORO = {
       if (st.kind === 'built-in') {
         const bs = local.status(cfg);
         if (bs.state !== 'ready') { failures.push({ step: 'built-in', message: bs.state === 'setting_up' ? 'the built-in Kokoro is still being set up' : builtInNeeds(bs) }); continue; }
-        try { return await local.speak(text, { voice: kokoroVoice(s, 'built-in'), speed: speedOf(s) }); } catch (e) {
+        try { return await local.speak(text, { voice: kokoroVoice(s, 'built-in'), speed: speedOf(s), signal: opts.signal }); } catch (e) {
+          if (e.code === 'cancelled' || opts.signal?.aborted) throw new TtsError(499, 'cancelled', 'Cancelled');
           failures.push({ step: 'built-in', message: `the built-in Kokoro failed (${String(e.message || e).replace(/\s+/g, ' ').slice(0, 200)})` });
         }
       }
