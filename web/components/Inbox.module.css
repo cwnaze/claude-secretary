@@ -95,14 +95,13 @@ p.sub { margin-top: 8px; }
 .rowX { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 0; background: none; color: var(--muted); cursor: pointer; transition: background-color 160ms var(--ease), color 160ms var(--ease); }
 .rowX:hover { background: var(--seam); color: var(--headline); }
 .rowDone[data-error], .rowX[data-error] { color: var(--alert); }
-.rowDone:disabled, .rowX:disabled { opacity: 0.5; cursor: progress; }
+.rowDone[aria-disabled='true'], .rowX[aria-disabled='true'] { opacity: 0.5; cursor: progress; }
+.rowErr { flex-basis: 100%; font-size: 12.5px; color: var(--alert); text-align: right; }
+.acts { flex-wrap: wrap; justify-content: flex-end; }
 /* Earlier triages open in place (#123). */
 .past { display: flex; flex-direction: column; }
 .pastOne { border-top: 1px solid var(--seam); }
-.pastOne > summary { list-style: none; cursor: pointer; padding: 12px 0; display: flex; align-items: center; gap: 10px; }
-.pastOne > summary::-webkit-details-marker { display: none; }
-.pastOne > summary::before, .pastOne > summary::after { content: none !important; display: none !important; }
-.pastChev { flex: none; color: var(--accent); transition: transform 160ms var(--ease); }
-.pastOne[open] .pastChev { transform: rotate(90deg); }
+.pastOne > summary { cursor: pointer; padding: 12px 0; display: flex; align-items: center; color: var(--accent); }
+.pastOne > summary::before { flex: none; margin-right: 12px; }
 .pastOne > summary:hover b { color: var(--accent); }
-.pastBody { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 18px 24px; }
+.pastBody { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 18px 20px; }

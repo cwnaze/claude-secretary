@@ -279,7 +279,6 @@ export function Inbox() {
                 {data.history.map((h) => (
                   <details key={h.path} className={s.pastOne}>
                     <summary>
-                      <svg className={s.pastChev} width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
                       <span className={s.who}>
                         <b>{shortDate(h.date)}{h.created && h.created.length > 10 ? `, ${clockAmPm(minutesOf(h.created))}` : ''}</b>
                         <span className={s.sub}>{h.counts.filter((c) => c.count > 0).map((c) => `${c.count} ${(BUCKET_LABEL[c.name] ?? c.name).toLowerCase()}`).join(' · ') || 'No buckets recorded'}</span>
@@ -336,11 +335,15 @@ function InboxTag({ name }: { name?: string }) {
 function RowAct({ label, name, action, body, onDone, text = false }: { label: string; name: string; action: string; body: Record<string, unknown>; onDone: () => void; text?: boolean }) {
   const a = useAction(action, onDone);
   const failed = a.result && !a.result.ok ? a.result.message : null;
+  // aria-disabled, not disabled, while it runs: focus stays on the button. A failure is said in text.
   return (
-    <button type="button" className={text ? s.rowDone : s.rowX} aria-label={name} title={failed ?? name} disabled={a.busy} aria-busy={a.busy || undefined}
-      data-error={failed ? true : undefined} onClick={() => void a.run(body)}>
-      {text ? label : <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>}
-    </button>
+    <>
+      <button type="button" className={text ? s.rowDone : s.rowX} aria-label={name} title={name} aria-disabled={a.busy || undefined} aria-busy={a.busy || undefined}
+        data-error={failed ? true : undefined} onClick={() => { if (!a.busy) void a.run(body); }}>
+        {text ? label : <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>}
+      </button>
+      {failed && <span className={s.rowErr} role="alert">{failed}</span>}
+    </>
   );
 }
 

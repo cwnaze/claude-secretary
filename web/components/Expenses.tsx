@@ -259,13 +259,10 @@ export function Expenses() {
                   </tbody>
                 ))}
               </table>}
-              {hiddenCount > 0 && (
-                <button type="button" className={s.seeMore} aria-expanded={false} onClick={() => setAllDays(true)}>
-                  See the whole month <small>{hiddenCount} more {hiddenCount === 1 ? 'expense' : 'expenses'}</small>
+              {recentOnly && (
+                <button type="button" className={s.seeMore} aria-expanded={allDays} onClick={() => setAllDays((v) => !v)}>
+                  {allDays ? 'Show only the last 7 days' : <>See the whole month <small>{hiddenCount} more {hiddenCount === 1 ? 'expense' : 'expenses'}</small></>}
                 </button>
-              )}
-              {allDays && recentOnly && (
-                <button type="button" className={s.seeMore} aria-expanded onClick={() => setAllDays(false)}>Show only the last 7 days</button>
               )}
             </div>
           )}

@@ -324,7 +324,7 @@ export function Dial({ day, hover, onHover, onOpen, center }: {
     <div className={s.wrap} ref={wrap}>
       <div
         className={s.sky} tabIndex={order.length ? 0 : -1} role="group"
-        aria-label={`Day dial: ${order.length} timed ${order.length === 1 ? 'event' : 'events'}. Arrow keys step through them, Enter opens one. The agenda lists the same events.`}
+        aria-label={`Day dial: ${order.length} timed ${order.length === 1 ? 'event' : 'events'}. Arrow keys step through them, Enter opens one. The Agenda view lists the same events.`}
         style={{ width: size || undefined, height: size || undefined }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); step(1); }

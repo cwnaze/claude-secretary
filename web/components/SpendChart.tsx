@@ -9,7 +9,8 @@ import s from './SpendChart.module.css';
 // --tone-6), so every palette and mode works. The legend carries the amounts and percentages.
 // Budgets live in the same chart (#123): a thin outer arc over each budgeted slice fills as its
 // budget is used (accent near, alert over), and the legend row says "of $300 · $40 left".
-// Budgeted categories with nothing spent yet have no slice; they get a legend row only.
+// Budgeted categories without a slice of their own (nothing spent yet, or folded into Other) get a
+// legend row with their real spend and budget state.
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 const toneVar = (t: number | null) => (t === null ? 'var(--muted)' : `var(--tone-${t + 1})`);
@@ -43,7 +44,7 @@ export function SpendDonut({ categories, cur, label, budgets = [] }: { categorie
   const summary = `${label}: ${money(total, cur)} across ${slices.length} ${slices.length === 1 ? 'category' : 'categories'}. ` +
     slices.map((x, i) => { const u = budgetOf.get(x.category); return `${cap(x.category)} ${money(x.spent, cur)}, ${pct[i]}%${u ? ` of a ${money(u.limit, cur)} budget, ${status(u, cur)}` : ''}`; }).join('; ') + '.' +
     (foldedText ? ` Other includes ${foldedText}.` : '') +
-    (unspent.length ? ` Nothing spent yet: ${unspent.map((u) => `${u.category} (budget ${money(u.limit, cur)})`).join(', ')}.` : '');
+    (unspent.length ? ` ${unspent.map((u) => `${cap(u.category)}: ${money(u.spent, cur)} of a ${money(u.limit, cur)} budget, ${u.spent > 0 ? status(u, cur) : 'nothing spent yet'}`).join('; ')}.` : '');
   return (
     <figure className={s.split}>
       <svg className={s.donut} viewBox="0 0 140 140" role="img" aria-label={summary}>
@@ -78,12 +79,12 @@ export function SpendDonut({ categories, cur, label, budgets = [] }: { categorie
             );
           })}
           {unspent.map((u) => (
-            <li key={`u-${u.category}`} data-unspent>
+            <li key={`u-${u.category}`} data-unspent={u.spent > 0 ? undefined : true}>
               <span className={s.swatch} aria-hidden="true" />
               <b>{cap(u.category)}</b>
-              <span className={s.amt}>{money(0, cur)}</span>
+              <span className={s.amt}>{money(u.spent, cur)}</span>
               <span className={s.pct} />
-              <span className={s.bud}>of {money(u.limit, cur)} · nothing spent yet</span>
+              <span className={s.bud} data-level={u.spent > 0 ? u.level : undefined}>of {money(u.limit, cur)} · {u.spent > 0 ? `${status(u, cur)} (in Other)` : 'nothing spent yet'}</span>
             </li>
           ))}
         </ul>
