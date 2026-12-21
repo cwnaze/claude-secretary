@@ -34,7 +34,7 @@ import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login a
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
-import { localKokoro, stopChildren, KILL_GRACE_MS } from './lib/kokoro-local.mjs';
+import { localKokoro, stopChildrenOnSignals } from './lib/kokoro-local.mjs';
 import { synthesize, ttsStatus, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
 import { playAudio, findPlayer } from './lib/audio.mjs';
 import { latestBriefing } from './lib/dashboard.mjs';
@@ -507,15 +507,9 @@ async function main() {
     checkServe(hosting, host); // refuses a public address or a non-loopback bind with no auth
     const server = createServer({ hosting });
     const port = await listen(server, Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
-    // Stopping the dashboard also stops a built-in Kokoro set-up (npm) or encode (ffmpeg) it started,
-    // so none is left running on its own.
-    for (const sig of ['SIGINT', 'SIGTERM']) {
-      process.once(sig, () => {
-        server.close();
-        setTimeout(() => process.exit(sig === 'SIGINT' ? 130 : 143), KILL_GRACE_MS + 500);
-        stopChildren().finally(() => process.exit(sig === 'SIGINT' ? 130 : 143));
-      });
-    }
+    // Stopping the dashboard (Ctrl-C, a closed terminal, a service stop) also stops a built-in
+    // Kokoro set-up (npm) or encode (ffmpeg) it started, so none is left running on its own.
+    stopChildrenOnSignals(() => server.close());
     const url = `http://localhost:${port}/`;
     console.log(`Secretary dashboard: ${url}  (Ctrl-C to stop)`);
     if (hosting.auth !== 'off') console.log(`Listening on ${host}:${port}; sign-in: ${hosting.auth}${hosting.publicUrl ? `; public address: ${hosting.publicUrl}/` : ''}`);
@@ -811,6 +805,7 @@ async function speakCommand(cfg, sub, rest, flags) {
     out({ ...(await ttsStatus(cfg)), player: p ? path.basename(p[0]) : null }); return;
   }
   if (sub === 'setup') {
+    stopChildrenOnSignals(); // Ctrl-C stops npm too
     const local = localKokoro();
     const st = local.status(cfg);
     if (st.state === 'ready') { out({ ...st, note: 'The built-in Kokoro is already set up.' }); return; }
@@ -844,6 +839,7 @@ async function speakCommand(cfg, sub, rest, flags) {
   const key = elevenKey(cfg.pointer).key;
   let r;
   try {
+    stopChildrenOnSignals(); // Ctrl-C during a built-in read stops its ffmpeg too
     r = await synthesize(cfg, text, { ...(provider ? { provider } : {}) });
   } catch (e) {
     if (e instanceof TtsError) throw new Error(scrubElevenKey(e.message, key));

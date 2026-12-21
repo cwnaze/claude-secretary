@@ -76,7 +76,7 @@ test('reader: onended clears the backstop, so a piece that ends is not stopped',
 test('voice picker: a saved voice the source does not list stays a choice, marked current', opts, () => {
   const { voiceChoices } = speech;
   const kokoro = [{ id: 'af_heart' }, { id: 'af_bella' }];
-  // engram's own voice while the built-in list is shown: kept as "(current)" and selected.
+  // engram's own voice while the built-in list is shown: kept as "(not listed right now)" and selected.
   assert.deepEqual(voiceChoices(kokoro, 'engram', 'engram'), { current: 'engram', listed: true });
   // Another voice picked: the saved one is still offered, so it can be picked again.
   assert.deepEqual(voiceChoices(kokoro, 'af_bella', 'engram'), { current: 'engram', listed: true });
@@ -85,4 +85,21 @@ test('voice picker: a saved voice the source does not list stays a choice, marke
   // A saved voice the list has needs no extra choice; blank is the "Automatic" choice.
   assert.deepEqual(voiceChoices(kokoro, 'af_heart', 'af_heart'), { current: '', listed: true });
   assert.deepEqual(voiceChoices(kokoro, '', ''), { current: '', listed: true });
+});
+
+test('warm-up: only Kokoro asks the server to warm up, once every few minutes; never ElevenLabs', opts, async (t) => {
+  const keep = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => { calls.push({ url, method: init?.method, body: init?.body }); return new Response('{}', { status: 200 }); };
+  t.after(() => { globalThis.fetch = keep; });
+  const now = 1_000_000_000;
+  assert.equal(speech.warmVoice({ ...view, provider: 'elevenlabs' }, now), false);
+  assert.equal(speech.warmVoice({ ...view, provider: 'browser' }, now), false);
+  assert.equal(speech.warmVoice(null, now), false);
+  assert.equal(calls.length, 0, 'ElevenLabs and the browser voice are never warmed');
+  assert.equal(speech.warmVoice(view, now), true);
+  assert.equal(speech.warmVoice(view, now + 1000), false, 'a second button on the page does not warm again');
+  assert.deepEqual(calls, [{ url: '/api/tts/warm', method: 'POST', body: '{}' }]);
+  assert.equal(speech.warmVoice(view, now + speech.WARM_EVERY_MS + 1), true, 'warmed again after a while');
+  assert.equal(calls.length, 2);
 });

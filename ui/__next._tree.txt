@@ -1,7 +1,7 @@
-:HL["/_next/static/chunks/28kub6t88q0sg.css","style"]
+:HL["/_next/static/chunks/0k7czupop0-en.css","style"]
 :HL["/_next/static/chunks/04r512tdqd77e.css","style"]
 :HL["/_next/static/chunks/2f3dcgrd0mffr.css","style"]
 :HL["/fonts/archivo-latin-900-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 :HL["/fonts/archivo-latin-500-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 1:[["children",{"s":"__PAGE__","h":160}]]
-0:{"b":"Y3o1B_shc_O8VgL3XL-A-","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"UXUV9yWMIvKmnARwPOYI0","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

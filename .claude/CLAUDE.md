@@ -86,7 +86,8 @@ skills/secretary/scripts/lib/
                 (POST /v1/text-to-speech/{voice}, xi-api-key), browser = the page's own speech; speakable() Markdown → words,
                 chunks(), synthesize() with the fallback chain (elevenlabs → kokoro → browser, tts_fallback), ElevenLabs key
                 (env ELEVENLABS_API_KEY > pointer elevenlabs_api_key), logFallback() → Log.md tts_fallback rows,
-                ttsStatus() (source + built-in state for `sec speak status`/GET /api/tts), listVoices() for GET /api/tts/voices
+                ttsStatus() (source + built-in state for `sec speak status`/GET /api/tts), listVoices() for GET /api/tts/voices,
+                warmVoice() for POST /api/tts/warm (#118: Kokoro only, never ElevenLabs; once per source per 5 min)
   kokoro-local.mjs  the built-in Kokoro (#108): kokoro-js + transformers installed lazily (pinned, `npm install --prefix
                 <plugin data>/kokoro/runtime --no-save --ignore-scripts`), model downloaded or engram's reused, only by
                 `setup()` (Settings' Set up = POST /api/voice/setup, or `sec speak setup --confirmed`); reads load it with
@@ -314,7 +315,10 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      3 at once): returns an MP3 from Kokoro or ElevenLabs, 409 `browser` when only the page's own voice is left
      (the page then speaks it), and writes nothing but a `tts_fallback` Log.md row. `voice/key` (dashboard-actions)
      stores the ElevenLabs key like `email/key`. Read views `GET /api/tts` (key state, Kokoro source, built-in set-up
-     progress) and `GET /api/tts/voices?provider=` (voice lists, read here; the ElevenLabs key never goes to the page). The page side is
+     progress) and `GET /api/tts/voices?provider=` (voice lists, read here; the ElevenLabs key never goes to the page). `POST /api/tts/warm` (same-site, body `{}`)
+     warms Kokoro when a page that can speak opens: the built-in loads its model, engram or a Kokoro server reads one
+     word; never ElevenLabs (credits), nothing written. npm/ffmpeg children have deadlines and run in their own process
+     group, killed whole on timeout, Stop, server close and SIGINT/SIGTERM/SIGHUP (`stopChildrenOnSignals`). The page side is
      `web/lib/speech.ts` (`Reader`: fetches pieces ahead, plays with Web Audio, switches to `speechSynthesis` on 409);
      the chat's `Speaker` (`web/lib/voice.ts`) speaks replies through it, and `ReadAloud` buttons sit on the brief and triage. Tests: `test/tts.test.mjs`
      (Kokoro and ElevenLabs mocked on 127.0.0.1; never a real key).

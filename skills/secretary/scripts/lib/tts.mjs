@@ -580,3 +580,44 @@ export async function listVoices(cfg, provider, opts = {}) {
   }
   return { provider: 'browser', voices: [] };
 }
+
+// ---------- warm-up (#118) ----------
+// A page that can read aloud asks for this when it opens, so the first read starts sooner: the
+// built-in Kokoro loads its model in this process, and engram or a Kokoro server reads one word so
+// it loads its own (local, free). ElevenLabs is never asked here: every read there costs credits,
+// and it has nothing to load. Nothing is written, installed or downloaded. At most once per source
+// every WARM_TTL, one at a time, and a server gets WARM_MS to answer.
+export const WARM_TTL = 5 * 60000;
+export const WARM_MS = 20000;
+const warms = new Map();
+export const forgetWarms = () => warms.clear();
+
+export async function warmVoice(cfg, opts = {}) {
+  const provider = providerOf(cfg.settings);
+  if (provider !== 'kokoro') return { provider, warmed: false };
+  const now = opts.now ?? Date.now();
+  const local = opts.local || localKokoro();
+  const src = await kokoroSource(cfg, opts);
+  if (src.kind === 'none') return { provider, source: 'none', warmed: false };
+  const key = src.kind === 'built-in' ? 'built-in' : `${src.kind} ${src.url}`;
+  const hit = warms.get(key);
+  if (hit && (hit.pending || now - hit.at < WARM_TTL)) return { provider, source: src.label, warmed: true, cached: true };
+  const entry = { at: now, pending: true };
+  warms.set(key, entry);
+  try {
+    if (src.kind === 'built-in') await local.warm();
+    else {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), WARM_MS);
+      const stop = () => ctrl.abort();
+      opts.signal?.addEventListener?.('abort', stop, { once: true });
+      try {
+        await post(`${src.url}/v1/audio/speech`, {}, { model: 'kokoro', input: 'Hi.', voice: kokoroVoice(cfg.settings, src.kind), response_format: 'mp3', speed: speedOf(cfg.settings) }, { fetchImpl: opts.fetchImpl, signal: ctrl.signal });
+      } finally { clearTimeout(timer); opts.signal?.removeEventListener?.('abort', stop); }
+    }
+    return { provider, source: src.label, warmed: true };
+  } catch (e) {
+    warms.delete(key);
+    return { provider, source: src.label, warmed: false, error: String(e.message || e).replace(/\s+/g, ' ').slice(0, 200) };
+  } finally { entry.pending = false; }
+}
