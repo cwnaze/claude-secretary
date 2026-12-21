@@ -103,7 +103,7 @@ export function VoiceSettings({ draft, changes, version, set, rows }: {
         <div className={s.control}>
           {serverDirty
             ? <p className={s.sub}>Save to hear a sample with these settings.</p>
-            : <ReadAloud key={version} fresh text="Good morning. Here is how your briefings will sound." label="Play a sample"
+            : <ReadAloud key={version} fresh text="Good morning. Here is how your briefings will sound." label="Play a sample" what="the voice sample"
                 override={{ voice_name: String(draft.voice_name ?? ''), rate: Number(draft.voice_rate) || 1 }} />}
         </div>
       </div>

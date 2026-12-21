@@ -73,6 +73,51 @@ test('reader: onended clears the backstop, so a piece that ends is not stopped',
   assert.equal(made.ctx.onstatechange, null, 'the state listener is taken off');
 });
 
+test('reader (#133): pause holds the piece and the queue; resume carries on to the end', opts, async (t) => {
+  const { Ctx, made } = fakeAudio();
+  Ctx.prototype.suspend = function () { this.state = 'suspended'; this.onstatechange?.(); return Promise.resolve(); };
+  Ctx.prototype.resume = function () { if (this.state === 'suspended') { this.state = 'running'; this.onstatechange?.(); } return Promise.resolve(); };
+  install(t, Ctx);
+  const until = async (f, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((res) => setTimeout(res, 5)); } };
+  let ended = false;
+  const r = new speech.Reader({ view, onEnd: () => { ended = true; } });
+  r.push('First piece.'); r.push('Second piece.'); r.finish();
+  await until(() => made.sources[0]?.started);
+  made.ctx.currentTime = 0.05;
+  r.pause();
+  assert.equal(r.isPaused, true);
+  assert.equal(made.ctx.state, 'suspended');
+  made.sources[0].onended(); // the first piece had finished playing as the pause came
+  await new Promise((res) => setTimeout(res, 900)); // well past a piece's 0.2 s + 0.5 s backstop
+  assert.equal(made.sources.length, 1, 'the next piece waits while paused');
+  assert.equal(ended, false);
+  r.resume();
+  assert.equal(made.ctx.state, 'running');
+  await until(() => made.sources[1]?.started);
+  made.sources[1].onended();
+  await until(() => ended);
+  assert.equal(r.isOver, true);
+  assert.equal(made.sources[1].stopped, 0);
+});
+
+test('reader (#133): a pause mid-piece does not end the piece; cancel while paused ends at once', opts, async (t) => {
+  const { Ctx, made } = fakeAudio();
+  Ctx.prototype.suspend = function () { this.state = 'suspended'; this.onstatechange?.(); return Promise.resolve(); };
+  Ctx.prototype.resume = function () { if (this.state === 'suspended') { this.state = 'running'; this.onstatechange?.(); } return Promise.resolve(); };
+  install(t, Ctx);
+  const until = async (f, ms = 3000) => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((res) => setTimeout(res, 5)); } };
+  let ended = false;
+  const r = speech.readAloud('Only piece.', { view, onEnd: () => { ended = true; } });
+  await until(() => made.sources[0]?.started);
+  r.pause();
+  await new Promise((res) => setTimeout(res, 900));
+  assert.equal(made.sources[0].stopped, 0, 'the suspend we asked for does not end it, nor does the backstop');
+  assert.equal(ended, false);
+  r.cancel();
+  assert.equal(ended, true);
+  assert.equal(r.isOver, true);
+});
+
 test('voice picker: a saved voice the source does not list stays a choice, marked current', opts, () => {
   const { voiceChoices } = speech;
   const kokoro = [{ id: 'af_heart' }, { id: 'af_bella' }];

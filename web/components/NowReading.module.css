@@ -1,0 +1,33 @@
+/* The reading-aloud control (#133): a quiet pill to the left of the chat launcher. Flat, role
+   colours only; the accent is the one live dot. */
+.bar {
+  position: fixed; right: 96px; bottom: 32px; z-index: 40;
+  display: flex; align-items: center; gap: 4px;
+  max-width: min(360px, calc(100vw - 132px)); height: 44px; padding: 0 6px 0 14px;
+  background: linear-gradient(to bottom, var(--panel-top), var(--panel));
+  border: 1px solid color-mix(in srgb, var(--muted) 62%, var(--seam)); border-radius: 999px;
+  color: var(--body);
+}
+.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; }
+.bar[data-state='paused'] .dot, .bar[data-state='loading'] .dot { background: var(--muted); }
+.text { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; font-weight: 500; color: var(--body); }
+.state { font: 400 11px/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-right: 4px; }
+.btn {
+  flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--body); cursor: pointer;
+}
+.btn:hover:not(:disabled) { background: color-mix(in srgb, var(--headline) 7%, transparent); color: var(--headline); }
+.btn:disabled { color: var(--muted); cursor: default; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Keyframes are local here: a CSS module renames animation names, so the global ones can't be used. */
+@keyframes appear { from { opacity: 0; } }
+@keyframes pulse { from { opacity: 0.45; } to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .bar { animation: appear 160ms var(--ease); }
+  .bar[data-state='playing'] .dot { animation: pulse 1.4s var(--ease) infinite alternate; }
+}
+
+@media (max-width: 759px) {
+  .bar { right: 84px; bottom: 22px; max-width: calc(100vw - 116px); }
+}
