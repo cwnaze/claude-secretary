@@ -118,6 +118,22 @@ test('glance: over budget, overdue invoices, a close exam and a birthday stand o
   assert.deepEqual(plain.map((i) => i.text), ['€42 spent this month', 'Quiz today']);
 });
 
+test('glance: a category over its limit is an alert even with the total under', opts, () => {
+  const spend = (categories) => ({ month: '2026-12', currency: 'USD', count: 3, totals_by_currency: { USD: 400 }, categories });
+  const one = glance.glance(home({ spend: spend([
+    { category: 'food', spent: 350, limit: 300, remaining: -50 }, { category: 'rent', spent: 0, limit: 1000, remaining: 1000 },
+  ]) }), null, { money: usd });
+  assert.deepEqual(one.map((i) => [i.text, i.alert]), [['$350 of $1,300 budget, food over its limit', true]]);
+  const two = glance.glance(home({ spend: spend([
+    { category: 'food', spent: 350, limit: 300, remaining: -50 }, { category: 'fun', spent: 120, limit: 100, remaining: -20 },
+    { category: 'travel', spent: 90, limit: 100, remaining: 10 }, { category: 'rent', spent: 0, limit: 1000, remaining: 1000 },
+  ]) }), null, { money: usd });
+  assert.deepEqual(two.map((i) => [i.text, i.alert]), [['$560 of $1,500 budget, 2 categories over, travel near its limit', true]]);
+  // Exactly at the limit is near, not over.
+  const at = glance.glance(home({ spend: spend([{ category: 'food', spent: 300, limit: 300, remaining: 0 }, { category: 'rent', spent: 0, limit: 1000, remaining: 1000 }]) }), null, { money: usd });
+  assert.deepEqual(at.map((i) => [i.text, i.alert]), [['$300 of $1,300 budget, food near its limit', undefined]]);
+});
+
 test('time: a due date is said once, with the day word only when it adds something', opts, () => {
   assert.equal(time.dayAndDate('2027-07-08', '2026-12-20'), 'Jul 8');
   assert.equal(time.dayAndDate('2026-12-21', '2026-12-20'), 'tomorrow (Dec 21)');
