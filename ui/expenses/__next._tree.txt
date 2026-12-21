@@ -1,8 +1,8 @@
 :HL["/_next/static/chunks/28kub6t88q0sg.css","style"]
 :HL["/_next/static/chunks/04r512tdqd77e.css","style"]
-:HL["/_next/static/chunks/18lj7opzb5p9d.css","style"]
+:HL["/_next/static/chunks/1jykj572driyq.css","style"]
 :HL["/fonts/archivo-latin-900-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 :HL["/fonts/archivo-latin-500-normal.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"expenses","h":96,"c":"$Q2"}]]
-0:{"b":"s2hWgKosT1Z0x7EW_NWMw","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"F1C4QCdFMV5d-Cj73x9DS","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
