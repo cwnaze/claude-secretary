@@ -92,7 +92,6 @@ ul.notice li + li { margin-top: 4px; }
 }
 .timeLink { margin-top: 14px; font-size: 13px; }
 .timeLink a { color: var(--accent); }
-/* Day plan (#70): routines, travel and free time quieter than calendar events. */
+/* Day plan (#70, #101): only the calendar changes; new routines and travel quieter than moved blocks. */
 .planRow[data-kind='routine'] b, .planRow[data-kind='travel'] b { font-weight: 500; color: var(--body); }
-.planRow[data-kind='free'] b { font-weight: 400; color: var(--muted); }
-.planRow[data-now] b { color: var(--accent); }
+.planFix { display: block; margin-top: 2px; font-weight: 400; color: var(--muted); }

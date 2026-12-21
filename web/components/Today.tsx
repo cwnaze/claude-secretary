@@ -98,34 +98,98 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
   );
 }
 
-/* ---------- Day plan (#70) ---------- */
+/* ---------- Day plan (#70, #101) ---------- */
 
-const PLAN_TAG: Record<string, string> = { routine: 'routine', travel: 'travel', free: 'free', event: 'calendar' };
+// The calendar is the plan: this panel shows only what the calendar still needs (events to add,
+// blocks to move or trim) and what the planner can't fix, each with one suggestion. When the
+// calendar already holds the day it is one quiet line. Applying follows permission_manage_calendar
+// like the other calendar writes: off only shows, ask confirms first, auto applies on the press.
+// The press carries the plan's change_id, so the server refuses if the plan changed since.
+type PlanChange = NonNullable<NonNullable<HomeData['day_plan']>['changes']>[number];
+const PLAN_SHOWN = 4;
+const hm = (local: string) => local.slice(11, 16);
+function planChange(c: PlanChange): { title: string; sub: string; tag: string } {
+  if (c.op === 'add') return { title: c.title, sub: `${hm(c.start)}–${hm(c.end)}`, tag: 'add' };
+  return { title: c.title, sub: `${hm(c.to.start)}–${hm(c.to.end)}, was ${hm(c.from.start)}–${hm(c.from.end)}`, tag: c.what === 'moved' ? 'move' : 'shorten' };
+}
 
-// Wake to bed to the minute, with day_planning on: routines in a quieter style than calendar
-// events, free time as slack, conflicts the planner couldn't solve on top.
-export function DayPlanPanel({ data, nowMin }: { data: HomeData; nowMin: number }) {
+export function DayPlanPanel({ data, onChanged }: { data: HomeData; nowMin?: number; onChanged?: () => void }) {
+  const [all, setAll] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const plan = data.day_plan;
   if (!plan?.enabled) return null;
-  const items = plan.items.filter((x) => x.kind !== 'sleep');
-  const mins = (t: string) => minutesOf(t);
+  const changes = plan.changes ?? [];
+  const level = plan.apply?.permission ?? data.permissions.manage_calendar;
+  const connector = (plan.apply?.backend ?? data.calendar_backend) === 'connector';
+  const free = plan.free_min ? ` · ${duration(plan.free_min)} free` : '';
+  if (plan.in_calendar && !plan.error && !plan.incomplete) {
+    return (
+      <section className="panel" aria-labelledby="plan-h">
+        <h2 id="plan-h" className="plabel"><span>day plan</span><b>in your calendar{free}</b></h2>
+      </section>
+    );
+  }
+  const apply = async (confirmed: boolean) => {
+    setBusy(true); setError(null);
+    try {
+      const res = await fetch('/api/day/apply', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+        body: JSON.stringify({ date: plan.date ?? data.date, expect: plan.change_id ?? '', ...(confirmed ? { confirmed: true } : {}) }),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.status === 428) { setConfirm(true); return; }
+      if (res.status === 409 && body?.error === 'changed') { setConfirm(false); onChanged?.(); throw new Error(body?.message || 'The calendar changed. Check the new changes.'); }
+      if (!res.ok) throw new Error(body?.message || 'The calendar was not changed.');
+      burst(pressed(), 'ok');
+      setConfirm(false);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The calendar was not changed.');
+    } finally { setBusy(false); }
+  };
+  const locked = connector ? 'Your calendar is a connected calendar: ask Claude to make your day plan changes.'
+    : level === 'off' ? 'Changing your calendar is off in Settings, so these are only shown.' : null;
+  const shown = all ? changes : changes.slice(0, PLAN_SHOWN);
+  const count = changes.length ? `${changes.length} ${changes.length === 1 ? 'change' : 'changes'}` : 'nothing to add';
   return (
     <section className="panel" aria-labelledby="plan-h">
-      <h2 id="plan-h" className="plabel"><span>the day, to the minute</span><b>{plan.wake?.slice(11)}–{plan.bed?.slice(11)}{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
+      <h2 id="plan-h" className="plabel"><span>day plan</span><b>{count}{plan.conflicts.length ? ` · ${plan.conflicts.length} to sort out` : ''}{free}</b></h2>
       {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
-      {plan.incomplete && <p className={s.notice}>Your calendar comes from a connector, so its meetings aren&apos;t in this plan. Time shown as free may not be.</p>}
-      {plan.conflicts.map((c) => <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}</p>)}
-      <ul className={`rows ${s.gapTop}`} data-rows>
-        {items.map((x) => {
-          const now = data.date === data.now.slice(0, 10) && mins(x.start) <= nowMin && nowMin < (x.end.slice(0, 10) > x.start.slice(0, 10) ? 1440 : mins(x.end));
-          return (
-            <li key={`${x.kind}-${x.start}-${x.title}`} className={s.planRow} data-kind={x.kind} data-now={now || undefined}>
-              <span><b>{x.kind === 'free' ? 'Free' : x.title}</b><span className="sub">{x.start.slice(11)}–{x.end.slice(11)} · {duration(x.minutes)}{x.location ? ` · ${x.location}` : ''}</span></span>
-              <span className="tag" data-tone={x.kind === 'event' ? 'accent' : 'muted'}>{now ? 'now' : PLAN_TAG[x.kind] ?? x.kind}</span>
-            </li>
-          );
-        })}
-      </ul>
+      {plan.incomplete && <p className={s.more}>Your connected calendar hasn&apos;t been read yet, so its events aren&apos;t in this plan.</p>}
+      {plan.conflicts.map((c) => (
+        <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}{c.suggestion ? <span className={s.planFix}>{c.suggestion}.</span> : null}</p>
+      ))}
+      {shown.length > 0 && (
+        <ul className={`rows ${s.gapTop}`} data-rows>
+          {shown.map((c) => {
+            const l = planChange(c);
+            return (
+              <li key={`${c.op}-${c.title}-${c.op === 'add' ? c.start : c.to.start}`} className={s.planRow} data-kind={c.op === 'add' ? c.kind : 'event'}>
+                <span><b>{l.title}</b><span className="sub">{l.sub}</span></span>
+                <span className="tag" data-tone={c.op === 'add' ? 'muted' : 'accent'}>{l.tag}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {changes.length > PLAN_SHOWN && (
+        <button type="button" className={`btn ${s.gapTop}`} onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${changes.length}`}</button>
+      )}
+      {changes.length > 0 && (locked ? <p className={s.more}>{locked}</p> : (
+        <div className={s.actions}>
+          {confirm ? (
+            <>
+              <button type="button" className="btn" data-primary disabled={busy} aria-busy={busy || undefined} onClick={() => apply(true)}>{busy ? 'Saving…' : `Confirm ${count}`}</button>
+              <button type="button" className="btn" disabled={busy} onClick={() => setConfirm(false)}>Back</button>
+            </>
+          ) : (
+            <button type="button" className="btn" data-primary disabled={busy} aria-busy={busy || undefined} onClick={() => (level === 'auto' ? apply(false) : setConfirm(true))}>{busy ? 'Saving…' : 'Put these on your calendar'}</button>
+          )}
+        </div>
+      ))}
+      {error && <p className={s.notice} role="alert">{error}</p>}
     </section>
   );
 }

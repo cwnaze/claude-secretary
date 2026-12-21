@@ -161,7 +161,7 @@ export default function Home() {
         <div className={`${s.right} stagger`}>
           <NowPanel data={data} day={day} today={today} pending={pending} onTrack={track} onOpen={setOpen} onToday={stepper.today} />
           {early && day.isToday && <EarlyPanel key={early.done.key} data={data} early={early} onDone={(changed) => { setEarly(null); if (changed) setRefresh((n) => n + 1); }} />}
-          {day.isToday || data.day_plan ? <DayPlanPanel data={data} nowMin={day.nowMin} /> : null}
+          {day.isToday || data.day_plan ? <DayPlanPanel data={data} nowMin={day.nowMin} onChanged={() => setRefresh((n) => n + 1)} /> : null}
           <InboxLine data={data} today={today} />
           <div className={s.pair}>
             <HeldPanel data={data} today={today} />
