@@ -232,7 +232,14 @@ async function bankSync(cfg, body) {
   fields(body, ['institution']);
   const ref = text(body, 'institution', { max: 80 });
   const creds = plaidCreds(cfg.pointer);
-  try { return await syncAll(cfg, { client: clientFor(cfg), ref: ref || null }); } catch (e) { throw new ActionError(422, 'failed', scrubPlaid(e.message, [creds.clientId, creds.secret])); }
+  let res;
+  try { res = await syncAll(cfg, { client: clientFor(cfg), ref: ref || null }); } catch (e) { throw new ActionError(422, 'failed', scrubPlaid(e.message, [creds.clientId, creds.secret])); }
+  // A bank that didn't sync is its own row with `error` (#127). None synced: an error for the page.
+  // Some did: the failed ones read as "0 new" with a note, in the shape the page already shows.
+  const hide = (t) => scrubPlaid(t, [creds.clientId, creds.secret]);
+  if (res.failed && res.failed === res.items.length) throw new ActionError(422, 'failed', hide(res.items.map((i) => `${i.institution}: ${i.fix || i.error}`).join(' ')));
+  res.items = res.items.map((i) => (i.error ? { institution: i.institution, created: 0, updated: 0, removed: 0, error: hide(i.error), note: `didn't sync: ${hide(i.fix || i.error)}` } : i));
+  return res;
 }
 
 async function bankUnlink(cfg, body) {

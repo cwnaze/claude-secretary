@@ -25,7 +25,7 @@ import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeIn
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD, validAddress, addrList } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
-import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs } from './lib/schedule.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs, connectorLoginWarnings } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
@@ -197,6 +197,7 @@ Bank sync through Plaid (keys and bank tokens stay on this computer, never in th
   plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
   plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
   plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
+  plaid resync [<institution>] [--dry-run]   Read the bank's whole history again (picks up what earlier rules skipped; nothing is made twice)
   plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
                                  (--forget: drop it locally even if Plaid can't revoke it)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
@@ -772,8 +773,10 @@ async function main() {
     case 'schedule': {
       if (!sub || sub === 'show') {
         const other = otherJobs();
+        const wanted = scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 });
+        const warnings = connectorLoginWarnings(wanted, s);
         out({
-          scheduler: scheduler(), wanted: scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 }), installed: installedJobs(),
+          scheduler: scheduler(), wanted, installed: installedJobs(), ...(warnings.length ? { warnings } : {}),
           ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. Once `sec schedule install` covers them, remove each with `launchctl bootout gui/$(id -u) <file>` and delete the file.' } : {}),
           note: 'Run `sec schedule install` after changing briefing_*, triage_every_hours, work hours or study_scan_time, or linking a bank.',
         });
@@ -788,7 +791,8 @@ async function main() {
         }
         const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'], plaidLinked: plaidSummary()?.linked || 0 });
         if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.times.map((t) => t.time).join('/')}`).join(', ') || 'none' });
-        out(r); return;
+        const warnings = connectorLoginWarnings(r.jobs, s);
+        out(warnings.length ? { ...r, warnings } : r); return;
       }
       throw new Error('Usage: schedule show|install|remove');
     }
@@ -1192,18 +1196,23 @@ async function plaidCommand(cfg, sub, rest, flags) {
         }
         out({ env: creds.env, items: rows }); return;
       }
-      case 'sync': {
+      case 'sync':
+      case 'resync': {
         const client = clientFor(cfg);
         const days = flags.days !== undefined && flags.days !== true ? Number(flags.days) : null;
         if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 730)) throw new Error('--days must be a whole number from 1 to 730');
-        out(await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'] })); return;
+        const res = await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'], resync: sub === 'resync' });
+        out(res);
+        // Some banks synced: exit 0, the failed ones are rows with `error`. None did: exit 1.
+        if (res.failed && res.failed === res.items.length) throw new Exit(1, `Bank sync failed: ${res.items.map((i) => `${i.institution}: ${i.error}`).join('; ')}`);
+        return;
       }
       case 'unlink': {
         const ref = rest.join(' ');
         if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
         out(await unlinkItem(cfg, ref, { confirmed: !!flags.confirmed, forget: !!flags.forget })); return;
       }
-      default: throw new Error('Usage: plaid status|key|link|accounts|sync|unlink');
+      default: throw new Error('Usage: plaid status|key|link|accounts|sync|resync|unlink');
     }
   } catch (e) { throw hide(e); }
 }

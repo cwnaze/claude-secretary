@@ -12,11 +12,11 @@ import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secreta
 import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
 import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription, maskNumbers } from '../skills/secretary/scripts/lib/dashboard.mjs';
-import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/apple.mjs';
+import { mapAppleEvents, appleSupported, appleEventsWithCache, AppleAccessError, appleCachePath } from '../skills/secretary/scripts/lib/apple.mjs';
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { createResend, apiBase, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
-import { briefingJobs, claudeArgs, cronLine, cronLines, plist, studyJob, triageJob, bankJob, scheduledJobs, KINDS } from '../skills/secretary/scripts/lib/schedule.mjs';
+import { briefingJobs, claudeArgs, cronLine, cronLines, plist, studyJob, triageJob, bankJob, scheduledJobs, KINDS, WAIT_FOR_NETWORK, jobEnv, connectorLoginWarnings } from '../skills/secretary/scripts/lib/schedule.mjs';
 import { unattendedTools } from '../skills/secretary/scripts/lib/unattended.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -919,10 +919,62 @@ test('schedule: jobs, claude args and job files come from settings', () => {
     assert.match(cronLine(sj, { ...ctx, settings: stu }), /^30 6 \* \* 0,1,2,3,4,5,6 .*'-p' '\/secretary:study scan scheduled'.*# claude-secretary briefing study$/);
     assert.match(cronLine(sj, { ...ctx, sec: '/opt/node/bin/sec', settings: stu }), / '\/opt\/node\/bin\/sec' 'study' 'scan' >> /);
   }
+  // Jobs that need the internet wait for it first (#126); the study scan doesn't. All are marked scheduled.
+  const mx = plist(jobs[0], ctx);
+  assert.match(mx, /<array>\n    <string>\/bin\/sh<\/string>\n    <string>-c<\/string>\n    <string>n=0; while/);
+  assert.match(mx, /<key>SECRETARY_SCHEDULED<\/key><string>1<\/string>/);
+  assert.doesNotMatch(sx, /\/bin\/sh/);
+  assert.ok(!/['%]/.test(WAIT_FOR_NETWORK), 'the wait script fits inside a crontab line');
+  if (process.platform !== 'win32') {
+    assert.match(cronLine(jobs[0], ctx), /&& SECRETARY_SCHEDULED=1 (\w+=\d+ )*PATH='[^']+' '\/bin\/sh' '-c' 'n=0; while .*' 'claude-secretary-job' '\/usr\/local\/bin\/claude' '-p' /);
+  }
   const xmlText = plist(jobs[0], { ...ctx, cwd: '/v/A&B' });
   assert.match(xmlText, /<string>com\.cwnaze\.claude-secretary\.briefing\.morning<\/string>/);
   assert.match(xmlText, /<string>\/v\/A&amp;B<\/string>/);
   assert.equal((xmlText.match(/<key>Weekday<\/key>/g) || []).length, 2);
+});
+
+test('schedule (#128): jobs that read connectors wait for them; an API-key login is flagged', () => {
+  const st = defaultSettings(); // default connector inbox: the brief and triage read Gmail
+  const [morning] = briefingJobs(st);
+  const env = jobEnv(morning, { settings: st });
+  assert.deepEqual(env, { SECRETARY_SCHEDULED: '1', MCP_CONNECTION_NONBLOCKING: '0', MCP_CONNECT_TIMEOUT_MS: '20000', CLAUDE_CODE_MCP_STARTUP_WAIT_MS: '20000' });
+  assert.deepEqual(jobEnv(morning, { settings: { ...st, email_backend: 'none', email_inboxes: [] } }), { SECRETARY_SCHEDULED: '1' }, 'sec only: no wait');
+  assert.deepEqual(jobEnv(bankJob(st, { plaidLinked: 1 }), { settings: st, sec: '/opt/node/bin/sec' }), { SECRETARY_SCHEDULED: '1' });
+  const ctx = { claude: '/usr/local/bin/claude', cwd: '/v/Secretary', settings: st };
+  const x = plist(morning, ctx);
+  assert.match(x, /<key>MCP_CONNECTION_NONBLOCKING<\/key><string>0<\/string>/);
+  assert.match(x, /<key>CLAUDE_CODE_MCP_STARTUP_WAIT_MS<\/key><string>20000<\/string>/);
+  if (process.platform !== 'win32') assert.match(cronLine(morning, ctx), /&& SECRETARY_SCHEDULED=1 MCP_CONNECTION_NONBLOCKING=0 MCP_CONNECT_TIMEOUT_MS=20000 CLAUDE_CODE_MCP_STARTUP_WAIT_MS=20000 PATH=/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-cc-'));
+  assert.deepEqual(connectorLoginWarnings([morning], st, { configDir: dir }), [], 'no settings file: nothing to say');
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ apiKeyHelper: '/bin/key', env: { ANTHROPIC_API_KEY: 'x', OTHER: 'y' } }));
+  const w = connectorLoginWarnings([morning], st, { configDir: dir });
+  assert.equal(w.length, 2); assert.match(w[0], /apiKeyHelper/); assert.match(w[1], /ANTHROPIC_API_KEY/); assert.ok(!w.join().includes('OTHER'));
+  assert.deepEqual(connectorLoginWarnings([morning], { ...st, email_backend: 'none', email_inboxes: [] }, { configDir: dir }), [], 'no connector jobs: nothing to say');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('schedule (#126): the network wait retries until claude.ai answers, then runs the job', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-wait-'));
+  const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
+  const count = path.join(dir, 'count');
+  // A curl that fails twice and then answers; a sleep that returns at once.
+  fs.writeFileSync(path.join(bin, 'curl'), `#!/bin/sh\nn=$(cat "${count}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${count}"; [ $n -ge 3 ]\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const env = { PATH: `${bin}:/usr/bin:/bin` };
+  const r = spawnSync('/bin/sh', ['-c', WAIT_FOR_NETWORK, 'claude-secretary-job', 'echo', 'job ran'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /waited for the network \(2 tries\)\njob ran\n$/);
+  assert.equal(fs.readFileSync(count, 'utf8').trim(), '3');
+  // Never online: gives up after its tries and runs the job anyway.
+  fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\nexit 6\n', { mode: 0o755 });
+  const off = spawnSync('/bin/sh', ['-c', WAIT_FOR_NETWORK, 'claude-secretary-job', 'echo', 'job ran'], { env, encoding: 'utf8' });
+  assert.match(off.stdout, /\(40 tries\)\njob ran\n$/);
+  // Online at once: no message, just the job.
+  fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  assert.equal(spawnSync('/bin/sh', ['-c', WAIT_FOR_NETWORK, 'claude-secretary-job', 'echo', 'job ran'], { env, encoding: 'utf8' }).stdout, 'job ran\n');
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('schedule (#66): inbox triage and bank sync jobs, unattended tools, hand-made jobs left alone', () => {
@@ -949,7 +1001,7 @@ test('schedule (#66): inbox triage and bank sync jobs, unattended tools, hand-ma
   assert.deepEqual(claudeArgs('bank', gm).slice(-2), ['--allowedTools', 'Bash(sec *)']);
   const ctx = { claude: '/usr/local/bin/claude', cwd: '/v/Secretary', settings: gm };
   const bj = bankJob(gm, { plaidLinked: 1 });
-  assert.match(plist(bj, { ...ctx, sec: '/opt/node/bin/sec' }), /<string>\/opt\/node\/bin\/sec<\/string>\n    <string>plaid<\/string>\n    <string>sync<\/string>/, 'a global sec syncs without a model call');
+  assert.match(plist(bj, { ...ctx, sec: '/opt/node/bin/sec' }), /<string>claude-secretary-job<\/string>\n    <string>\/opt\/node\/bin\/sec<\/string>\n    <string>plaid<\/string>\n    <string>sync<\/string>/, 'a global sec syncs without a model call, after the network wait');
   const tx = plist(triageJob(gm), ctx);
   assert.equal((tx.match(/<key>Weekday<\/key>/g) || []).length, 5 * 3, 'one interval per day and time');
   assert.match(tx, /inbox-triage\.log/);
@@ -1142,6 +1194,44 @@ test('apple: EventKit rows map to the occurrences() event shape', () => {
   assert.equal(free.location, undefined);
   assert.equal(cancelled.status, 'CANCELLED');
   assert.equal(cancelled.source, 'apple:calendar');
+});
+
+test('apple (#129): a read with access saves 14 days; a run without access uses that copy', () => {
+  const keep = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-apple-'));
+  try {
+    const H = 3600000; const now = Date.UTC(2026, 11, 21, 12);
+    const ev = (uid, h) => ({ uid, summary: uid, start: now + h * H, end: now + (h + 1) * H });
+    const calls = [];
+    const granted = (from, to) => { calls.push([from, to]); return [ev('today', 2), ev('in3days', 72), ev('in20days', 480)].filter((e) => e.end > from && e.start < to); };
+    const denied = () => { throw new AppleAccessError('Apple Calendar access is not_determined.', 'not_determined'); };
+    // No copy yet and no access: a scheduled run says why, an interactive one keeps the old message.
+    assert.throws(() => appleEventsWithCache(now, now + 24 * H, { read: denied, now, scheduled: true }), /scheduled runs can't read Calendar\.app directly.*no saved copy/);
+    assert.throws(() => appleEventsWithCache(now, now + 24 * H, { read: denied, now, scheduled: false }), /access is not_determined/);
+    // A read with access returns its own window and saves the next 14 days (a second read).
+    const r = appleEventsWithCache(now, now + 24 * H, { read: granted, now });
+    assert.deepEqual(r.events.map((e) => e.uid), ['today']);
+    assert.equal(r.warning, undefined);
+    assert.equal(calls.length, 2);
+    const saved = JSON.parse(fs.readFileSync(appleCachePath(), 'utf8'));
+    assert.deepEqual(saved.events.map((e) => e.uid), ['today', 'in3days']);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(appleCachePath()).mode & 0o777, 0o600);
+    // Within the hour no second read.
+    appleEventsWithCache(now, now + 24 * H, { read: granted, now: now + 10 * 60000 });
+    assert.equal(calls.length, 3);
+    // Next morning, from launchd: the copy, with its age.
+    const later = now + 18 * H;
+    const s = appleEventsWithCache(now + 60 * H, now + 84 * H, { read: denied, now: later, scheduled: true });
+    assert.deepEqual(s.events.map((e) => e.uid), ['in3days']);
+    assert.match(s.warning, /Apple Calendar from a saved copy \(18 h ago\): scheduled runs start without an app/);
+    // Other calendars asked for than the copy holds: not used.
+    assert.throws(() => appleEventsWithCache(now, now + 24 * H, { read: denied, now: later, calendars: ['Work'], scheduled: true }), /no saved copy/);
+    // Any other error still throws.
+    assert.throws(() => appleEventsWithCache(now, now + H, { read: () => { throw new Error('osascript failed: boom'); }, now }), /boom/);
+  } finally {
+    fs.rmSync(process.env.XDG_CACHE_HOME, { recursive: true, force: true });
+    if (keep === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = keep;
+  }
 });
 
 test('CLI: calendar_apple setting is validated, names are a list', () => {

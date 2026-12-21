@@ -120,7 +120,7 @@ plaid_pending_id: <id>              # when a pending charge posted under a new i
 pending: true | false
 plaid_category: FOOD_AND_DRINK      # Plaid's category; `category` is yours to change
 plaid_category_detailed: FOOD_AND_DRINK_COFFEE
-refund: true                        # only with plaid_include_credits (negative amount)
+refund: true                        # a card refund (plaid_include_refunds), or other money in with plaid_include_credits (negative amount)
 status: removed                     # the bank dropped it; excluded from every total
 ```
 Money moved to savings is an expense with `category: savings` and `goal: <goal name>` (matched

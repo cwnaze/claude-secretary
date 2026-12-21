@@ -50,7 +50,7 @@ backends", "Several inboxes" and "Bank sync" below.
 | `google_calendar` | off | Pointer file only, set with `sec cal google on\|off`. `api` reads Google Calendar through its API with incremental sync (live, unlike the secret iCal link) in `ics list/free`, briefings and the dashboard. Writes still go through the connector |
 | `google_calendar_ids` | [primary] | Pointer file only (`sec cal google calendars a,b`). Which Google calendars the API reads |
 | `google_client_id` | — | Pointer file only (`sec cal google setup --client-id`). Your own OAuth client, type Desktop app. Its secret and the refresh token are in the OS secret store, never here |
-| `calendar_apple` | off | `macos` = also read Apple Calendar (Calendar.app) directly via EventKit. macOS only; other systems skip it with a warning, so a synced Settings.md is safe on a PC |
+| `calendar_apple` | off | `macos` = also read Apple Calendar (Calendar.app) directly via EventKit. macOS only; other systems skip it with a warning, so a synced Settings.md is safe on a PC. Scheduled runs can't read Calendar.app themselves (macOS gives calendar access to the app you granted it to, and launchd jobs start without one), so each read that has access saves the next 14 days to `~/.cache/claude-secretary/apple-events.json` (mode 600) and a scheduled brief uses that copy, saying how old it is |
 | `calendar_apple_names` | [] | Calendar titles to read with `calendar_apple` (case-insensitive); empty = all |
 | `all_day_is_busy` | false | Whether all-day events block scheduling |
 
@@ -291,7 +291,8 @@ In Settings.md:
 |---|---|---|
 | `plaid_category_map` | [] | `PLAID_CATEGORY=category` pairs mapping Plaid's [personal finance categories](https://plaid.com/documents/transactions-personal-finance-category-taxonomy.csv) to your budget categories (the `limit_*` names), e.g. `FOOD_AND_DRINK_COFFEE=coffee, TRAVEL=trips`. A detailed category beats its primary one. Unmapped ones use built-in defaults (food, groceries, shopping, transport, travel, utilities, rent, health, entertainment, …) |
 | `plaid_skip_categories` | TRANSFER_IN, TRANSFER_OUT, LOAN_PAYMENTS_CREDIT_CARD_PAYMENT | Plaid categories (primary or detailed) never imported, so moving money between your own accounts and paying the card aren't counted as spending |
-| `plaid_include_credits` | false | Also import money coming in (refunds) as negative expenses with `refund: true` |
+| `plaid_include_refunds` | true | Import refunds to a credit card as negative expenses with `refund: true`, so they net against the category's spending. Card payments and transfers onto the card stay out. A refund Plaid files under `TRANSFER_IN` takes the category of the last purchase from that merchant. Only a detailed category listed in `plaid_skip_categories` keeps a refund out |
+| `plaid_include_credits` | false | Also import other money coming in (pay, deposits, refunds to a bank account) as negative expenses with `refund: true` |
 | `plaid_sync_days` | 30 | History window (1–730). `sec plaid link` asks Plaid for this many days (at least 30, Plaid's minimum), and sync never makes notes for transactions dated before the day the bank was linked minus this many days, even when Plaid delivers older history later. `sec plaid sync --days N` uses "the last N days" instead for one run |
 | `plaid_country_codes` | US | Countries offered in Plaid Link (two-letter codes) |
 | `plaid_sync_on_briefing` | true | When a bank is linked, briefings run `sec plaid sync` first |
