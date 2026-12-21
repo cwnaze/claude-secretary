@@ -302,7 +302,9 @@ mode** (no questions, drafts only, never `--confirmed`) and:
   and *Drafts waiting for you*; link the triage note.
 - Note in Heads-up what you couldn't check (e.g. "Email not checked: connector
   tools not allowed in scheduled runs"), and any connector that needs signing
-  in again ("Run /mcp to reconnect Gmail").
+  in again ("Run /mcp to reconnect Gmail"). A connector that didn't answer
+  gets the core skill's retry at the end of the run first, and "/mcp" is only
+  for a sign-in error.
 - When two or more of the network sources failed with a timeout or "couldn't
   reach" (bank sync, news, an email or calendar connector that didn't
   respond), the network was most likely down when the run started: say it once

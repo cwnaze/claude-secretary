@@ -25,7 +25,7 @@ import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeIn
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD, validAddress, addrList } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
-import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs } from './lib/schedule.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs, connectorLoginWarnings } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
@@ -772,8 +772,10 @@ async function main() {
     case 'schedule': {
       if (!sub || sub === 'show') {
         const other = otherJobs();
+        const wanted = scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 });
+        const warnings = connectorLoginWarnings(wanted, s);
         out({
-          scheduler: scheduler(), wanted: scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 }), installed: installedJobs(),
+          scheduler: scheduler(), wanted, installed: installedJobs(), ...(warnings.length ? { warnings } : {}),
           ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. Once `sec schedule install` covers them, remove each with `launchctl bootout gui/$(id -u) <file>` and delete the file.' } : {}),
           note: 'Run `sec schedule install` after changing briefing_*, triage_every_hours, work hours or study_scan_time, or linking a bank.',
         });
@@ -788,7 +790,8 @@ async function main() {
         }
         const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'], plaidLinked: plaidSummary()?.linked || 0 });
         if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.times.map((t) => t.time).join('/')}`).join(', ') || 'none' });
-        out(r); return;
+        const warnings = connectorLoginWarnings(r.jobs, s);
+        out(warnings.length ? { ...r, warnings } : r); return;
       }
       throw new Error('Usage: schedule show|install|remove');
     }
