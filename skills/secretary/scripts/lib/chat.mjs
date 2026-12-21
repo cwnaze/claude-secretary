@@ -647,8 +647,8 @@ export function createChatManager({
     return Array.isArray(j) && j[0] ? j[0] : null;
   }
 
-  async function execute(cfg, p) {
-    const r = await run(process.execPath, [secPath, ...proposalArgs(p)], { env: { ...env, SECRETARY_SOURCE: SOURCE }, timeoutMs: 120000, cwd: cfg.vault });
+  async function execute(cfg, p, { force = false } = {}) {
+    const r = await run(process.execPath, [secPath, ...proposalArgs(p), ...(force ? ['--force'] : [])], { env: { ...env, SECRETARY_SOURCE: SOURCE }, timeoutMs: 120000, cwd: cfg.vault });
     const j = secJson(r.out);
     if (r.status === 0 && j) {
       const published = j.published === false && j.publish ? ' Saved, but the upload failed; `sec ics publish` retries it.' : '';
@@ -810,7 +810,41 @@ export function createChatManager({
 
   function closeAll() { for (const t of [...sessions.keys()]) drop(t); }
 
-  return { status, message, reset, closeAll, sessions, limits: L };
+  // Needs your input (#120): the user picked one of a conflict's fixes on Today. That pick is their
+  // yes, so each change is made the way a confirmed chat proposal is: `sec ics` with the calendar
+  // file (forced, since the user chose to change that very event), or one turn per change with a
+  // one-time pass for the connector's write tool. Calendar changes off: nothing is made.
+  async function applyChanges(changes, { signal } = {}) {
+    let cfg;
+    try { cfg = getConfig(); } catch (e) { throw new ChatError(503, 'not_set_up', e.message); }
+    if (calLevel(cfg.settings) === 'off') throw new ChatError(409, 'calendar_off', 'Calendar changes are off in Settings (permission_manage_calendar), so nothing was changed.');
+    let ps;
+    try { ps = changes.map((c) => checkProposal(c)); } catch (e) { if (e instanceof ProposalError) throw new ChatError(400, 'bad_change', `That fix is not usable: ${e.message}.`); throw e; }
+    if (ps.some(isStudy)) throw new ChatError(400, 'bad_change', 'Only calendar events can be changed here.');
+    const results = [];
+    if (remoteIcs(cfg.settings)) {
+      for (const p of ps) {
+        const r = await execute(cfg, p, { force: p.action !== 'add' });
+        results.push({ ok: r.ok, message: r.message });
+        if (!r.ok) break;
+      }
+      return { ok: results.every((r) => r.ok), results };
+    }
+    const st = await status();
+    if (!st.available) throw new ChatError(503, st.reason, st.message);
+    const sess = newSession();
+    try {
+      for (const p of ps) {
+        let got = null;
+        await confirmConnector(sess, cfg, p, (e) => { if (e.type === 'action') got = { ok: !!e.ok, message: e.text }; }, signal);
+        results.push(got ?? { ok: false, message: 'The calendar connector did not answer.' });
+        if (!results.at(-1).ok) break;
+      }
+    } finally { drop(sess.token); }
+    return { ok: results.every((r) => r.ok), results };
+  }
+
+  return { status, message, reset, closeAll, sessions, applyChanges, limits: L };
 }
 
 // A tool call that saves an email draft: `sec email draft …` or a connector's create/update-draft tool.

@@ -19,6 +19,7 @@ import { findNotes, setFields, resolveNotePath, logAction } from './vault.mjs';
 import { logRows } from './views.mjs';
 import { todayIn, formatLocal } from './tz.mjs';
 import { cacheDir } from './calendar.mjs';
+import { parseFrontmatter } from './yaml.mjs';
 
 export class HeldError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -44,6 +45,21 @@ export function heldNote(cfg, rel, kind) {
   const vaultReal = fs.realpathSync(cfg.vault);
   if (!fs.realpathSync(abs).startsWith(vaultReal + path.sep)) throw new HeldError(400, 'bad_path', 'Refusing a note outside the vault');
   return { abs, rel: hit.path, title: hit.title };
+}
+
+// One held draft in full, for the Inbox's Review (#120): who, subject and the body as written.
+// Read only. `external` is where else the draft lives (e.g. "gmail:<draft id>").
+export function draftView(cfg, rel) {
+  const n = heldNote(cfg, rel, 'draft');
+  const raw = fs.readFileSync(n.abs, 'utf8');
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw);
+  const fm = m ? parseFrontmatter(m[1]) : {};
+  const s = (v) => (v === null || v === undefined ? '' : String(v));
+  return {
+    path: n.rel, title: n.title, to: s(fm.to), cc: s(fm.cc), subject: s(fm.subject) || n.title,
+    inbox: s(fm.inbox), in_reply_to: s(fm.in_reply_to), external: s(fm.external), created: s(fm.created),
+    body: (m ? raw.slice(m[0].length) : raw).trim().slice(0, 50000),
+  };
 }
 
 // `sec followups done <path>` / `sec drafts sent|discard <path>` take any path sec note set takes.
@@ -93,10 +109,27 @@ function writeDismissed(all) {
   try { fs.chmodSync(f, 0o600); } catch { /* best effort */ }
 }
 
-// Keys of the blocked Log.md rows this vault's user dismissed.
+// Keys of what this vault's user dismissed: blocked Log.md rows (rowKey) and, from Needs your
+// input (#120), any other item by its own key ("conflict:<id>", "draft:<path>", "followup:<path>").
 export function dismissedKeys(cfg) {
   const list = readDismissed()[cfg.rootDir];
-  return new Set(Array.isArray(list) ? list.filter((r) => r && typeof r === 'object').map(rowKey) : []);
+  return new Set(Array.isArray(list) ? list.filter((r) => r && typeof r === 'object').map((r) => (typeof r.key === 'string' ? r.key : rowKey(r))) : []);
+}
+
+export const ITEM_KEY = /^(conflict:[0-9a-f]{12}|draft:[^\u0000-\u001f]{1,400}|followup:[^\u0000-\u001f]{1,400})$/;
+
+// Hides one item from Needs your input. The note or conflict itself is untouched: a draft stays a
+// draft, a follow-up stays open, a conflict stays on the calendar as it is.
+export function dismissItem(cfg, key, { now = Date.now() } = {}) {
+  if (!ITEM_KEY.test(String(key))) throw new HeldError(400, 'bad_key', 'That is not an item from Needs your input.');
+  const all = readDismissed();
+  const cutoff = formatLocal(now - KEEP_DAYS * 86400000, cfg.settings.timezone);
+  const mine = (Array.isArray(all[cfg.rootDir]) ? all[cfg.rootDir] : []).filter((r) => r && typeof r === 'object' && String(r.at || '') >= cutoff);
+  if (mine.some((r) => r.key === key)) return { dismissed: true, already: true };
+  mine.push({ key, at: formatLocal(now, cfg.settings.timezone) });
+  all[cfg.rootDir] = mine.slice(-MAX_DISMISSED);
+  writeDismissed(all);
+  return { dismissed: true };
 }
 
 export function dismissBlocked(cfg, { when, action, target }, { now = Date.now() } = {}) {
@@ -105,7 +138,7 @@ export function dismissBlocked(cfg, { when, action, target }, { now = Date.now()
   const all = readDismissed();
   const cutoff = formatLocal(now - KEEP_DAYS * 86400000, cfg.settings.timezone);
   const mine = (Array.isArray(all[cfg.rootDir]) ? all[cfg.rootDir] : []).filter((r) => r && typeof r === 'object' && String(r.at || '') >= cutoff);
-  if (mine.some((r) => rowKey(r) === rowKey(row))) return { dismissed: true, already: true };
+  if (mine.some((r) => typeof r.key !== 'string' && rowKey(r) === rowKey(row))) return { dismissed: true, already: true };
   mine.push({ when: row.when, action: row.action, target: row.target, at: formatLocal(now, cfg.settings.timezone) });
   all[cfg.rootDir] = mine.slice(-MAX_DISMISSED);
   writeDismissed(all);

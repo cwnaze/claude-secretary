@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { TopBar, homeCounts } from '@/components/TopBar';
 import { Dial } from '@/components/Dial';
-import { Agenda, BriefingPanel, DayPlanPanel, EarlyPanel, type Early, GlanceLine, HeldPanel, InboxLine, NowPanel, Stepper, dayName, useStepper } from '@/components/Today';
+import { Agenda, BriefingPanel, EarlyPanel, type Early, GlanceLine, HeldPanel, InboxLine, NowPanel, Stepper, dayName, useStepper } from '@/components/Today';
 import { EventDetails } from '@/components/EventDetails';
 import { Loading, Message } from '@/components/Message';
 import { useHome } from '@/lib/useHome';
@@ -161,7 +161,6 @@ export default function Home() {
         <div className={`${s.right} stagger`}>
           <NowPanel data={data} day={day} today={today} pending={pending} onTrack={track} onOpen={setOpen} onToday={stepper.today} />
           {early && day.isToday && <EarlyPanel key={early.done.key} data={data} early={early} onDone={(changed) => { setEarly(null); if (changed) setRefresh((n) => n + 1); }} />}
-          {day.isToday || data.day_plan ? <DayPlanPanel data={data} onChanged={() => setRefresh((n) => n + 1)} /> : null}
           <InboxLine data={data} today={today} />
           <HeldPanel data={data} today={today} onChanged={() => setRefresh((n) => n + 1)} />
           {/* Ledger, study and people live on their own tabs (#103): one quiet line links to them. */}

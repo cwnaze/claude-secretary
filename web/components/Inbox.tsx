@@ -8,7 +8,59 @@ import { clockAmPm, fromCreated, minutesOf, relativeDay, shortDate, unlink } fro
 import type { InboxData, Level, LogRow, MailFollowup, TriageBucket } from '@/lib/types';
 import { ReadAloud } from './ReadAloud';
 import { Fold, Quiet, andList } from './Fold';
+import { useEffect, useRef, useState } from 'react';
+import { act } from '@/lib/act';
 import s from './Inbox.module.css';
+
+// Review draft (#120): Needs your input links here with ?draft=<path>. The draft in full, then
+// what the user can do with it from here. Nothing on this page sends email.
+type DraftFull = { path: string; title: string; to: string; cc: string; subject: string; inbox: string; external: string; created: string; body: string };
+
+function readDraftParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  const p = new URLSearchParams(window.location.search).get('draft');
+  return p && p.length <= 400 ? p : null;
+}
+
+function DraftReview({ path, vault, sendLine, onClose, onDone }: { path: string; vault: string; sendLine: string; onClose: () => void; onDone: () => void }) {
+  const st = useApi<DraftFull>(`/api/draft?path=${encodeURIComponent(path)}`);
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<{ ok: boolean; text: string } | null>(null);
+  const head = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { head.current?.focus(); }, []);
+  const mark = async (status: 'sent' | 'discarded') => {
+    setBusy(true);
+    const r = await act('held/draft', { path, status });
+    setBusy(false);
+    if (r.ok) { setOutcome({ ok: true, text: status === 'sent' ? 'Marked as sent.' : 'Ignored. The note stays in your vault.' }); setTimeout(onDone, 900); }
+    else setOutcome({ ok: false, text: r.message });
+  };
+  return (
+    <section className={`${s.part} ${s.review}`} aria-labelledby="review-h">
+      <h2 id="review-h" className={s.h2} tabIndex={-1} ref={head}>Review draft <button type="button" className={s.total} onClick={onClose}>Close</button></h2>
+      {st.status === 'loading' && <p className={s.sub}>Loading the draft…</p>}
+      {(st.status === 'offline' || st.status === 'not_set_up') && <p className={s.sub}>That draft isn&rsquo;t waiting anymore. It may have been sent or ignored already.</p>}
+      {st.status === 'ready' && (
+        <>
+          <dl className={s.headers}>
+            <dt>To</dt><dd>{unlink(st.data.to) || '—'}</dd>
+            {st.data.cc && <><dt>Cc</dt><dd>{unlink(st.data.cc)}</dd></>}
+            <dt>Subject</dt><dd>{st.data.subject}</dd>
+          </dl>
+          <div className={s.body}>{st.data.body}</div>
+          <p className={s.sub}>{sendLine}{st.data.external.startsWith('gmail:') ? ' It is also in your Gmail drafts.' : ''}</p>
+          <div className={s.reviewActs}>
+            {st.data.external.startsWith('gmail:') && <a className="btn" data-small href="https://mail.google.com/mail/#drafts" target="_blank" rel="noopener noreferrer">Open in Gmail</a>}
+            <a className="btn" data-small href={obsidian(vault, st.data.path)}>Edit in Obsidian</a>
+            <button type="button" className="btn" data-small disabled={busy} onClick={() => void mark('sent')}>I sent it</button>
+            <button type="button" className="textlink" data-quiet disabled={busy} onClick={() => void mark('discarded')}>Ignore</button>
+          </div>
+          {outcome && <p className={s.sub} role="status" data-tone={outcome.ok ? 'ok' : 'alert'}>{outcome.text}</p>}
+        </>
+      )}
+    </section>
+  );
+}
 
 type Tone = 'alert' | 'hold' | 'ok' | 'due';
 
@@ -46,7 +98,11 @@ function dueLine(f: MailFollowup, today: string): { text: string; tone: Tone } |
 }
 
 export function Inbox() {
-  const state = useApi<InboxData>('/api/inbox');
+  const [refresh, setRefresh] = useState(0);
+  const state = useApi<InboxData>('/api/inbox', refresh);
+  const [review, setReview] = useState<string | null>(null);
+  useEffect(() => { setReview(readDraftParam()); }, []);
+  const closeReview = () => { setReview(null); window.history.replaceState(null, '', '/inbox'); };
 
   if (state.status === 'not_set_up') {
     return (
@@ -123,6 +179,8 @@ export function Inbox() {
             {data.inboxes.length > 1 && <> Covers {data.inboxes.length} inboxes: {data.inboxes.map((i) => i.name).join(', ')}.</>}
           </p>
 
+          {review && <DraftReview key={review} path={review} vault={vault} sendLine={send.line} onClose={closeReview} onDone={() => { closeReview(); setRefresh((n) => n + 1); }} />}
+
           {needsYou > 0 && (
             <div className={s.part}>
               <h2 className={s.h2}>Waiting on you</h2>
@@ -139,7 +197,7 @@ export function Inbox() {
                 {data.drafts.map((d) => (
                   <li key={d.path} className={s.line}>
                     <span className={s.who}>
-                      <a href={obsidian(vault, d.path)}><b>{d.subject || d.title}</b></a>
+                      <a href={`/inbox?draft=${encodeURIComponent(d.path)}`} onClick={(e) => { e.preventDefault(); setReview(d.path); window.history.replaceState(null, '', `/inbox?draft=${encodeURIComponent(d.path)}`); }}><b>{d.subject || d.title}</b></a>
                       <span className={s.sub}>
                         <InboxTag name={d.inbox} />
                         {[d.to && `To ${unlink(d.to)}`, d.cc && `cc ${unlink(d.cc)}`, d.channel !== 'email' && d.channel,

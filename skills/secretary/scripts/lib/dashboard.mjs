@@ -266,16 +266,17 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     connector: connectorStatus(st, now), // calendar_backend: connector (#64): cache age, error, stale
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
-    drafts,
+    drafts: drafts.filter((d) => !dismissed.has(`draft:${d.path}`)),
     blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))),
     sent_today: log.filter((r) => r.status === 'done').length,
-    followups: followupsDue(cfg, 0, day),
+    followups: (() => { const f = followupsDue(cfg, 0, day); return { ...f, due: f.due.filter((n) => !dismissed.has(`followup:${n.path}`)) }; })(),
     people: peopleDue(cfg, 7, day),
     invoices: invoicesDue(cfg, 7, day),
     spend,
     permissions: Object.fromEntries(ACTIONS.map((a) => [a, permission(st, a)])),
     // Minute-by-minute day plan (#70), only with day_planning: on.
-    ...(dayPlanningOn(st) ? { day_plan: await planDay(cfg, day, { events: cal.events }).catch((e) => ({ enabled: true, items: [], conflicts: [], error: e.message })) } : {}),
+    // Its conflicts go to Needs your input (#120); the plan itself is the calendar.
+    ...(dayPlanningOn(st) ? { day_plan: await planDay(cfg, day, { events: cal.events }).then((p) => ({ ...p, conflicts: (p.conflicts || []).filter((c) => !dismissed.has(`conflict:${c.id}`)), ...(p.change_id && dismissed.has(`conflict:${p.change_id}`) ? { changes_dismissed: true } : {}) })).catch((e) => ({ enabled: true, items: [], conflicts: [], error: e.message })) } : {}),
   };
 }
 

@@ -27,7 +27,7 @@ import {
 } from './plaid.mjs';
 import { createLinkServer } from './plaid-link.mjs';
 import { logAction } from './vault.mjs';
-import { followupDone, markDraft, dismissBlocked, HeldError } from './held.mjs';
+import { followupDone, markDraft, dismissBlocked, HeldError, dismissItem } from './held.mjs';
 import { formatLocal } from './tz.mjs';
 import fs from 'node:fs';
 
@@ -431,12 +431,18 @@ function heldDismiss(cfg, body, { now }) {
   return dismissBlocked(cfg, { when, action, target }, { ...(now ? { now } : {}) });
 }
 
+// Needs your input (#120): hide one item (a conflict, a draft, a follow-up) from Today's panel.
+function inputDismiss(cfg, body, { now }) {
+  fields(body, ['key']);
+  return dismissItem(cfg, text(body, 'key', { required: true, max: 420 }), { ...(now ? { now } : {}) });
+}
+
 // ---------- dispatch ----------
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
   'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'voice/setup', 'schedule', 'time/reflow', 'day/apply', 'calendar/connector-sync',
-  'held/followup-done', 'held/draft', 'held/dismiss',
+  'held/followup-done', 'held/draft', 'held/dismiss', 'input/dismiss',
 ];
 
 export async function runAction(cfg, name, body, { links, now, connectorClaude, kokoro } = {}) {
@@ -463,6 +469,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude, 
       case 'held/followup-done': return heldFollowupDone(cfg, body, { now });
       case 'held/draft': return heldDraft(cfg, body, { now });
       case 'held/dismiss': return heldDismiss(cfg, body, { now });
+      case 'input/dismiss': return inputDismiss(cfg, body, { now });
       // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing
       // written to the calendar or the vault. One at a time, at most every 30 seconds.
       case 'calendar/connector-sync': {

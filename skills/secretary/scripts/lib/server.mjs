@@ -20,6 +20,9 @@
 // GET /api/home also says which version this server runs and, when a newer one is installed on
 // disk (an update ran while it was up), restart_needed: true (lib/running.mjs).
 
+import { planDay, applyDayPlan, DayPlanError } from './dayplan.mjs';
+import { logAction } from './vault.mjs';
+import { dismissItem, draftView, HeldError } from './held.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -111,8 +114,9 @@ export function resolveStatic(uiDir, urlPath) {
 
 const ACTION_ROUTES = new Map(ACTION_NAMES.map((n) => [`/api/${n}`, n]));
 const CHAT_ROUTES = ['/api/chat/message', '/api/chat/reset'];
+const INPUT_ROUTE = '/api/input/resolve';
 const WRITES = ['/api/settings', '/api/timelog', '/api/tts', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
-const POST_ONLY = ['/api/timelog', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const POST_ONLY = ['/api/timelog', '/api/tts/warm', INPUT_ROUTE, ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
 
 // Read aloud: at most this much text per request (the page sends a briefing a few sentences at a
 // time) and this many requests at once, so a stuck page can't run up an ElevenLabs bill.
@@ -262,6 +266,54 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           throw e;
         }
       }
+      // Needs your input (#120): the user picked one of a day-plan conflict's fixes. The server
+      // plans the day again, finds that conflict by id and makes that option's changes (none: the
+      // conflict is just put away). The page never sends the changes themselves.
+      if (req.method === 'POST' && url.pathname === INPUT_ROUTE) {
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Only the dashboard page can do this.' });
+        let body;
+        try { body = await readJson(req, 2 * 1024); } catch (e) { return json(res, e.status || 400, { error: e.code || 'bad_json', message: e.message }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: 'bad_request', message: 'Expected a JSON object' });
+        for (const k of Object.keys(body)) if (!['date', 'id', 'option'].includes(k)) return json(res, 400, { error: 'unknown', message: `Unknown field "${k}"` });
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.date)) || !/^([0-9a-f]{12}|plan:[0-9a-f]{12})$/.test(String(body.id)) || ![0, 1].includes(body.option)) return json(res, 400, { error: 'bad_request', message: 'date, id and option (0 or 1) are required' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        const plan = await planDay(cfg, body.date, { now: clock() });
+        // "plan:<change_id>": put the day plan's own changes (travel, routines, moved blocks) on the
+        // calendar, exactly the set the page showed.
+        if (String(body.id).startsWith('plan:')) {
+          if (`plan:${plan.change_id}` !== body.id || !plan.changes?.length) return json(res, 409, { error: 'changed', message: 'The plan changed since the page showed it. The page has the latest.' });
+          if (body.option !== 0) return json(res, 400, { error: 'bad_option', message: 'There is no such option.' });
+          const proposals = plan.changes.map((c) => (c.op === 'add'
+            ? { action: 'add', summary: c.title, start: c.start.slice(0, 16), end: c.end.slice(0, 16), description: 'Planned by the secretary' }
+            : { action: 'update', uid: c.event_id || c.uid, start: c.to.start.slice(0, 16), end: c.to.end.slice(0, 16) }));
+          if (cfg.settings.calendar_backend === 'remote-ics') {
+            try {
+              const r = await applyDayPlan(cfg, body.date, { confirmed: true, expect: plan.change_id, now: clock() });
+              return json(res, 200, { ok: true, results: [{ ok: true, message: `Made ${r.applied ?? proposals.length} changes.` }], label: 'Put on your calendar' });
+            } catch (e) { if (e instanceof DayPlanError) return json(res, 409, { error: e.code, message: e.message }); throw e; }
+          }
+          try {
+            const r = await chats.applyChanges(proposals);
+            return json(res, r.ok ? 200 : 502, { ...r, label: 'Put on your calendar', ...(r.ok ? {} : { error: 'not_made', message: r.results.at(-1)?.message || 'Not every change was made.' }) });
+          } catch (e) { if (e instanceof ChatError) return json(res, e.status, { error: e.code, message: e.message }); throw e; }
+        }
+        const c = (plan.conflicts || []).find((x) => x.id === body.id);
+        if (!c) return json(res, 409, { error: 'changed', message: 'That conflict isn’t there anymore: the calendar changed. The page has the latest.' });
+        const opt = (c.options || [])[body.option];
+        if (!opt) return json(res, 400, { error: 'bad_option', message: 'There is no such option.' });
+        if (!opt.changes.length) { dismissItem(cfg, `conflict:${c.id}`, { now: clock() }); return json(res, 200, { ok: true, results: [], label: opt.label }); }
+        const ctrl = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+        try {
+          const r = await chats.applyChanges(opt.changes, { signal: ctrl.signal });
+          try { logAction(cfg, { action: 'conflict_resolved', target: c.item, summary: `${opt.label} (picked on the dashboard)`, status: r.ok ? 'done' : 'failed' }); } catch { /* best effort */ }
+          return json(res, r.ok ? 200 : 502, { ...r, label: opt.label, ...(r.ok ? {} : { error: 'not_made', message: r.results.at(-1)?.message || 'The change was not made.' }) });
+        } catch (e) {
+          if (e instanceof ChatError) return json(res, e.status, { error: e.code, message: e.message });
+          throw e;
+        }
+      }
       if (req.method === 'POST' && CHAT_ROUTES.includes(url.pathname)) {
         if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'The chat only works from the dashboard page.' });
         if (url.pathname === '/api/chat/message') return await chatMessage(req, res, chats);
@@ -318,6 +370,16 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           const date = url.searchParams.get('date');
           if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, 400, { error: 'bad_date', message: 'date must be YYYY-MM-DD' });
           return json(res, 200, { ...(await homeData(cfg, { date, now: clock(), refresh: url.searchParams.get('refresh') === '1' })), ...versionInfo() });
+        }
+        // One held draft in full, for the Inbox's Review draft (#120). Read only; the path must be a
+        // draft the dashboard lists.
+        if (url.pathname === '/api/draft') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          try { return json(res, 200, draftView(cfg, url.searchParams.get('path') || '')); } catch (e) {
+            if (e instanceof HeldError) return json(res, e.status, { error: e.code, message: e.message });
+            throw e;
+          }
         }
         if (url.pathname === '/api/contacts') {
           let cfg;
