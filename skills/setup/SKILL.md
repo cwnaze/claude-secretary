@@ -104,7 +104,7 @@ otherwise. Keep it to as few rounds as possible:
    imported as expenses automatically. It needs their own Plaid account
    (dashboard.plaid.com; Sandbox is free for trying it, Production needs Plaid's
    approval). Ask for the environment (`plaid_env`: `sandbox` or `production`).
-   Best: they paste them into the dashboard (`sec ui` → Expenses → Bank sync, which can also
+   Best: they paste them into the dashboard (`sec ui` → Settings → Bank sync, which can also
    link the bank), or run `printf '%s %s' "<client_id>" "<secret>" | sec plaid key set --env <env>`
    themselves so the secret never enters the chat; if they paste them to you, pass
    `--set plaid_client_id=... --set plaid_secret=... --set plaid_env=...`: written only to

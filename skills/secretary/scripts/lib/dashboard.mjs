@@ -15,6 +15,7 @@ import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRow
 import { plaidSummary } from './plaid.mjs';
 import { MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
 import { briefingSpeech, spokenTriage, withoutSpokenSection } from './speech-script.mjs';
+import { dismissedKeys, rowKey } from './held.mjs';
 
 // First prose paragraph of a note body: skips headings, callouts, lists and embeds.
 export function leadParagraph(body) {
@@ -242,6 +243,8 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
   const log = logRows(cfg, day);
   const spend = expenseSummary(cfg, day.slice(0, 7));
+  // Blocked actions the user dismissed from Held for you (#107); Log.md still has them.
+  const dismissed = dismissedKeys(cfg);
 
   return {
     date: day,
@@ -264,7 +267,7 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
     drafts,
-    blocked: log.filter((r) => r.status === 'blocked'),
+    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))),
     sent_today: log.filter((r) => r.status === 'done').length,
     followups: followupsDue(cfg, 0, day),
     people: peopleDue(cfg, 7, day),

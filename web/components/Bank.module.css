@@ -1,4 +1,4 @@
-/* Bank sync (#47): keys, linked banks, Link a bank. One panel, used on Expenses and Settings. */
+/* Bank sync (#47): keys, linked banks, Link a bank. Set up on Settings, in its folded Bank sync section (#103). */
 .bank { display: flex; flex-direction: column; gap: 12px; }
 .lead { margin-top: 4px; max-width: 62ch; color: var(--body); text-wrap: pretty; }
 .steps { margin-top: 4px; padding-left: 20px; list-style: decimal; color: var(--muted); font-size: 14px; max-width: 64ch; }

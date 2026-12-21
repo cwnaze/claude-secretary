@@ -8,10 +8,12 @@ export type ActOk<T> = { ok: true; data: T };
 export type ActFail = { ok: false; status: number; error: string; message: string };
 export type ActResult<T> = ActOk<T> | ActFail;
 
-export async function act<T = Record<string, unknown>>(name: string, body: Record<string, unknown> = {}): Promise<ActResult<T>> {
+// `keepalive` lets a write that was already chosen finish while the page closes (Held for you's undo window).
+export async function act<T = Record<string, unknown>>(name: string, body: Record<string, unknown> = {}, opts: { keepalive?: boolean } = {}): Promise<ActResult<T>> {
   try {
     const res = await fetch(`/api/${name}`, {
       method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      ...(opts.keepalive ? { keepalive: true } : {}),
     });
     const json = await res.json().catch(() => null);
     if (res.ok && json) return { ok: true, data: json as T };
