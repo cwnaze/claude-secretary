@@ -1,13 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { burst, pressed } from '@/lib/sky';
 import type { CalEvent, Followup, HomeData, Level } from '@/lib/types';
 import type { StudyData } from '@/lib/study';
 import { type Day, type Placed, type TrackAction, duration, hhmm, trackFor } from '@/lib/day';
-import { addDays, fromCreated, isoWeek, minutesOf, money, monthName, relativeDay, shortDate, unlink } from '@/lib/time';
+import { addDays, fromCreated, isoWeek, minutesOf, money, relativeDay, shortDate, unlink } from '@/lib/time';
+import { glance } from '@/lib/glance';
 import { obsidian } from '@/lib/obsidian';
+import { act } from '@/lib/act';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
 import { ReadAloud } from './ReadAloud';
@@ -307,98 +309,182 @@ function followupLine(f: Followup): string {
   return who ? `for ${who}` : 'to do';
 }
 
-export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
+type HeldAct = { label: string; name: string; action: string; body: Record<string, unknown>; done: string; quiet?: boolean };
+type HeldRow = { key: string; title: string; state: string; tone: string; sub: string; href?: string; acts: HeldAct[] };
+type Closing = { act: HeldAct; title: string; phase: 'undo' | 'saving' | 'done' };
+
+// How long a closed row offers Undo before the note is changed. Nothing on the page can reverse
+// a change once it is written, so the write waits; a page that closes first still writes it.
+const UNDO_MS = 6000;
+
+// Quiet rows (#103): the state as the first words under the title, small text actions, no buttons.
+// Mark done / I sent it / Discard edit the note in place; Dismiss hides a blocked action here
+// (Log.md keeps it). Nothing here sends anything (#107).
+export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: string; onChanged?: () => void }) {
   const send = SEND[data.permissions.send_email] ?? SEND.off;
-  const rows: { key: string; title: string; sub: string; tag: string; tone: string; href?: string }[] = [
-    ...data.blocked.map((r) => ({
-      key: `b-${r.when}-${r.target}`, title: `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`,
-      sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`, tag: 'blocked', tone: 'alert',
-    })),
+  const [closing, setClosing] = useState<Record<string, Closing>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [said, setSaid] = useState('');
+  const timers = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; r: HeldRow; a: HeldAct }>());
+  const listRef = useRef<HTMLUListElement>(null);
+  const headRef = useRef<HTMLHeadingElement>(null);
+  const changed = useRef(onChanged); changed.current = onChanged;
+
+  const rows: HeldRow[] = [
+    ...data.blocked.map((r) => {
+      const title = `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`;
+      return {
+        key: `b-${r.when}-${r.action}-${r.target}`, title,
+        state: 'blocked', tone: 'alert', sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`,
+        acts: [{ label: 'Dismiss', name: `Dismiss “${title}” at ${r.when.slice(11, 16)}`, action: 'held/dismiss', body: { when: r.when, action: r.action, target: r.target }, done: 'Dismissed' }],
+      };
+    }),
     ...data.followups.due.map((f) => ({
       key: f.path, title: f.title, href: obsidian(data.vault, f.path),
-      sub: `${followupLine(f)}${f.overdue_days ? ` · ${plural(f.overdue_days, 'day')} late` : ''}`,
-      tag: f.overdue_days ? 'overdue' : 'due today', tone: f.overdue_days ? 'alert' : 'due',
+      state: f.overdue_days ? `${plural(f.overdue_days, 'day')} late` : 'due today', tone: f.overdue_days ? 'alert' : 'due', sub: followupLine(f),
+      acts: [{ label: 'Mark done', name: `Mark “${f.title}” done`, action: 'held/followup-done', body: { path: f.path }, done: 'Marked done' }],
     })),
-    ...data.drafts.map((d) => ({
-      key: d.path, title: d.subject || d.title, href: obsidian(data.vault, d.path),
-      sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
-      tag: send.tag, tone: send.tone,
-    })),
+    ...data.drafts.map((d) => {
+      const title = d.subject || d.title;
+      return {
+        key: d.path, title, href: obsidian(data.vault, d.path),
+        state: send.tag, tone: send.tone,
+        sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
+        acts: [
+          { label: 'I sent it', name: `I sent “${title}” myself`, action: 'held/draft', body: { path: d.path, status: 'sent' }, done: 'Marked sent' },
+          { label: 'Discard', name: `Discard the draft “${title}” (the note stays)`, action: 'held/draft', body: { path: d.path, status: 'discarded' }, done: 'Discarded', quiet: true },
+        ],
+      };
+    }),
   ];
   const waiting = data.followups.waiting_on_others;
-  const shown = rows.slice(0, waiting > 0 ? 4 : 5);
+  const open = rows.filter((r) => !closing[r.key]);
+  const first = new Set(open.slice(0, waiting > 0 ? 4 : 5).map((r) => r.key));
+  // A closed row stays, with what happened (and Undo for a few seconds), until the data reloads.
+  const shown = rows.filter((r) => closing[r.key] || first.has(r.key));
+  const hidden = open.length - first.size;
+
+  const rowEl = (key: string) => [...(listRef.current?.querySelectorAll<HTMLLIElement>('li[data-key]') ?? [])].find((li) => li.dataset.key === key);
+  const focusIn = (key: string, sel: string) => requestAnimationFrame(() => rowEl(key)?.querySelector<HTMLElement>(sel)?.focus());
+  // Focus leaves a row before its controls go: the next row with a control, else the one before, else the heading.
+  const moveFocusFrom = (key: string) => {
+    const li = rowEl(key);
+    if (!li || !li.contains(document.activeElement)) return;
+    const ctl = (el: Element | null) => el?.querySelector<HTMLElement>('button:not([disabled]), a[href]') ?? null;
+    let next: Element | null = li.nextElementSibling;
+    while (next && !ctl(next)) next = next.nextElementSibling;
+    let prev: Element | null = li.previousElementSibling;
+    while (!next && prev && !ctl(prev)) prev = prev.previousElementSibling;
+    (ctl(next) ?? ctl(prev) ?? headRef.current)?.focus();
+  };
+
+  const commit = async (r: HeldRow, a: HeldAct, keepalive = false) => {
+    timers.current.delete(r.key);
+    if (keepalive) { void act(a.action, a.body, { keepalive: true }); return; }
+    moveFocusFrom(r.key);
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'saving' } }));
+    const res = await act(a.action, a.body);
+    if (!res.ok) {
+      setClosing(({ [r.key]: _, ...rest }) => rest);
+      setError(`“${r.title}” wasn’t changed. ${res.message}`);
+      return;
+    }
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'done' } }));
+    setSaid(`${a.done}: ${r.title}.`);
+    setTimeout(() => changed.current?.(), 900);
+  };
+  const choose = (r: HeldRow, a: HeldAct) => {
+    setError(null);
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'undo' } }));
+    timers.current.set(r.key, { timer: setTimeout(() => void commit(r, a), UNDO_MS), r, a });
+    setSaid(`${a.done}: ${r.title}. Undo is there for a few seconds.`);
+    focusIn(r.key, 'button[data-undo]');
+  };
+  const undo = (r: HeldRow) => {
+    const t = timers.current.get(r.key);
+    if (t) clearTimeout(t.timer);
+    timers.current.delete(r.key);
+    setClosing(({ [r.key]: _, ...rest }) => rest);
+    setSaid(`Kept: ${r.title}.`);
+    focusIn(r.key, 'button');
+  };
+  // Forget closed rows once the reloaded data no longer lists them (so one that comes back reads as open).
+  useEffect(() => {
+    const keys = new Set(rows.map((r) => r.key));
+    setClosing((c) => {
+      const stale = Object.keys(c).filter((k) => c[k].phase === 'done' && !keys.has(k));
+      if (!stale.length) return c;
+      const next = { ...c }; for (const k of stale) delete next[k]; return next;
+    });
+    // rows is rebuilt from data on every render; data is what changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  // A choice still in its undo window is written when the page closes or the panel goes away.
+  useEffect(() => {
+    const all = timers.current;
+    const flush = () => { for (const t of [...all.values()]) { clearTimeout(t.timer); void commit(t.r, t.a, true); } };
+    window.addEventListener('pagehide', flush);
+    return () => { window.removeEventListener('pagehide', flush); flush(); };
+    // commit only reads its arguments and refs; one listener for the panel's life.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
-      <h2 id="held-h" className="plabel"><span>held for you</span><b><Ticker value={rows.length} format={String} /></b></h2>
-      {rows.length === 0 && !waiting ? (
+      <h2 id="held-h" className="plabel" tabIndex={-1} ref={headRef}><span>held for you</span><b><Ticker value={open.length} format={String} /></b></h2>
+      {shown.length === 0 && !waiting ? (
         <p className={`empty ${s.gapTop}`}>Nothing held: no drafts, nothing due{data.date === today ? ' today' : ''}, nothing blocked.</p>
       ) : (
-        <ul className={`rows ${s.gapTop}`} data-rows>
-          {shown.map((r) => (
-            <li key={r.key}>
-              <span>
-                {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
-                <span className="sub">{r.sub}</span>
-              </span>
-              <span className="tag" data-tone={r.tone}>{r.tag}</span>
-            </li>
-          ))}
+        <ul className={`rows ${s.gapTop}`} data-rows ref={listRef}>
+          {shown.map((r) => {
+            const c = closing[r.key];
+            return (
+              <li key={r.key} data-key={r.key} data-closing={c ? c.phase : undefined} className={s.heldRow}>
+                <span>
+                  {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
+                  <span className="sub"><span className={s.heldState} data-tone={r.tone}>{r.state}</span>{r.sub ? ` · ${r.sub}` : ''}</span>
+                </span>
+                <span className={s.heldActs}>
+                  {c ? (
+                    <>
+                      <span className={s.heldDone} data-tone={c.phase === 'done' ? 'ok' : undefined}>{c.act.done}</span>
+                      {c.phase === 'undo' && <button type="button" className="textlink" data-undo aria-label={`Undo: ${c.act.done.toLowerCase()}, ${r.title}`} onClick={() => undo(r)}>Undo</button>}
+                    </>
+                  ) : r.acts.map((a) => (
+                    <button key={a.label} type="button" className="textlink" data-quiet={a.quiet || undefined} aria-label={a.name} onClick={() => choose(r, a)}>{a.label}</button>
+                  ))}
+                </span>
+              </li>
+            );
+          })}
           {waiting > 0 && (
             <li>
               <span><b>{waiting === 1 ? 'One reply' : `${waiting} replies`} you&rsquo;re waiting on</b><span className="sub">tracked as follow-ups</span></span>
-              <span className="tag" data-tone="waiting">waiting</span>
             </li>
           )}
         </ul>
       )}
-      <p className={s.more}>{rows.length > shown.length && `${rows.length - shown.length} more · `}<Link href="/inbox">Open the inbox</Link></p>
+      <p className="visually-hidden" role="status" aria-live="polite">{said}</p>
+      {error && <Outcome tone="alert">{error}</Outcome>}
+      <p className={s.more}>{hidden > 0 && `${hidden} more · `}<Link href="/inbox">Open the inbox</Link></p>
     </section>
   );
 }
 
-/* ---------- Ledger and study ---------- */
+/* ---------- The other tabs, in one quiet line (#103) ---------- */
 
-export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<StudyData, { enabled: true }> | null }) {
-  const cur = data.spend.currency || 'USD';
-  const total = data.spend.totals_by_currency[cur] ?? 0;
-  const budgeted = data.spend.categories.filter((c) => c.limit);
-  const limit = budgeted.reduce((t, c) => t + (c.limit ?? 0), 0);
-  const spentIn = budgeted.reduce((t, c) => t + c.spent, 0);
-  const ratio = limit > 0 ? spentIn / limit : 0;
-  const over = data.spend.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit);
-  const top = data.spend.categories.find((c) => c.spent > 0);
-  const inv = data.invoices[0];
-  const whole = (n: number) => money(Math.round(n), cur).replace(/\.00$/, '');
-  const lines = [
-    limit > 0 && total !== spentIn && `${money(total, cur)} in all, with unbudgeted spending`,
-    top && `Most on ${top.category}: ${money(top.spent, cur)}`,
-    inv && `${inv.direction === 'receivable' ? 'Owed to you' : 'You owe'} ${money(inv.amount, inv.currency || cur)}, due ${relativeDay(inv.due, data.date)}`,
-    data.spend.reimbursable_outstanding > 0 && `${money(data.spend.reimbursable_outstanding, cur)} to be paid back`,
-  ].filter(Boolean) as string[];
-  const exam = study?.exams[0];
-  const n = study?.next_session;
+// "$300 of $500 budget · 5 days to CS101 midterm · 2 people to reach this week", each part a link
+// to its tab, and nothing at all when none of them has anything. Replaces the Ledger, Study and
+// People panels, which repeated their own tabs.
+export function GlanceLine({ data, study }: { data: HomeData; study: Extract<StudyData, { enabled: true }> | null }) {
+  const items = glance(data, study, { money });
+  if (!items.length) return null;
   return (
-    <section className={`panel ${s.ledger}`} aria-labelledby="ledger-h">
-      <h2 id="ledger-h" className="plabel"><span>ledger</span><Link href="/expenses">{monthName(data.spend.month)}</Link></h2>
-      <p className={s.fig}><Ticker value={limit > 0 ? spentIn : total} format={whole} />{limit > 0 ? <em> of {whole(limit)}</em> : <em> so far</em>}</p>
-      {limit > 0 && (
-        <div className={s.swatches} data-strip role="img" aria-label={`${money(spentIn, cur)} of ${money(limit, cur)} budget used${ratio > 1 ? ', over budget' : ''}`}>
-          {Array.from({ length: 10 }, (_, i) => <i key={i} data-on={i < Math.round(Math.min(ratio, 1) * 10) || undefined} data-over={ratio > 1 || undefined} />)}
-        </div>
-      )}
-      {over.length > 0 && <p className={s.alertLine}>{over.map((c) => `${cap(c.category)} ${money(c.spent, cur)} of ${money(c.limit!, cur)}`).join(' · ')}</p>}
-      {lines.length > 0 ? <ul className={s.lines}>{lines.map((l) => <li key={l}>{l}</li>)}</ul>
-        : <p className={`empty ${s.lines}`}>{data.spend.count === 0 ? 'Nothing logged this month. Share a receipt with Claude.' : plural(data.spend.count, 'expense')}</p>}
-      {study && (
-        <div className={s.study}>
-          <h2 className="plabel"><span>study</span><Link href="/study">{exam ? exam.course : 'courses'}</Link></h2>
-          {exam ? (
-            <p className={s.bigFig}><Ticker value={exam.days} format={(n) => String(Math.round(n))} /><em> {exam.days === 1 ? 'day' : 'days'} to {exam.title.startsWith(exam.course) ? exam.title.slice(exam.course.length).trim() || exam.title : exam.title}</em></p>
-          ) : <p className={`empty ${s.gapTop}`}>No exams in the next 30 days.</p>}
-          {n && <p className="sub">{n.now ? 'Studying now' : `Next session ${relativeDay(n.start.slice(0, 10), study.today)} ${n.start.slice(11, 16)}`} · {n.title}</p>}
-        </div>
-      )}
-    </section>
+    <p className={`quiet ${s.glance}`}>
+      {items.map((it, i) => (
+        <span key={it.key}>{i > 0 && ' · '}<Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link></span>
+      ))}
+    </p>
   );
 }
 
@@ -406,15 +492,8 @@ export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<St
 
 export function InboxLine({ data, today }: { data: HomeData; today: string }) {
   const tri = data.triage;
-  if (!tri) {
-    return (
-      <section className={`panel ${s.inbox}`} aria-labelledby="inbox-h">
-        <h2 id="inbox-h" className="plabel"><span>inbox</span><Link href="/inbox">not triaged</Link></h2>
-        <p className={s.line}>nothing <em>sorted yet.</em></p>
-        <p className="sub">Ask Claude to &ldquo;go through my inbox&rdquo; and the triage lands here.</p>
-      </section>
-    );
-  }
+  // Not triaged yet: one quiet line, not a panel (#103).
+  if (!tri) return <p className="empty quiet"><Link href="/inbox">Your inbox</Link> isn&rsquo;t triaged yet. Ask Claude to &ldquo;go through my inbox&rdquo; and the triage lands here.</p>;
   const by = Object.fromEntries(tri.buckets.map((b) => [b.name, b.count]));
   const total = tri.buckets.reduce((t, b) => t + b.count, 0);
   const urgent = (by.Urgent ?? 0) + (by.Suspicious ?? 0);
@@ -615,27 +694,6 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
   );
 }
 
-
-export function PeoplePanel({ data }: { data: HomeData }) {
-  const people = [
-    ...data.people.birthdays.map((p) => ({ key: `b-${p.path}`, path: p.path, name: p.name, line: p.in_days === 0 ? 'birthday today' : `birthday ${relativeDay(p.date, data.date)}`, tone: p.in_days === 0 ? 'accent' : 'due', tag: p.in_days === 0 ? 'today' : 'soon' })),
-    ...data.people.reconnect.map((p) => ({ key: `r-${p.path}`, path: p.path, name: p.name, line: p.last_contact ? `last in touch ${shortDate(p.last_contact)}` : 'no contact logged yet', tone: 'waiting', tag: 'reconnect' })),
-  ];
-  if (!people.length) return null;
-  return (
-    <section className="panel" aria-labelledby="people-h">
-      <h2 id="people-h" className="plabel"><span>people</span><Link href="/contacts">{people.length} this week</Link></h2>
-      <ul className={`rows ${s.gapTop}`} data-rows>
-        {people.slice(0, 4).map((p) => (
-          <li key={p.key}>
-            <span><a href={obsidian(data.vault, p.path)}><b>{p.name}</b></a><span className="sub">{p.line}</span></span>
-            <span className="tag" data-tone={p.tone}>{p.tag}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
 
 /* ---------- The dial panel's frame: label, stepper, day title ---------- */
 

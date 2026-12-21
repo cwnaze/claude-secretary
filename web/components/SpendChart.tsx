@@ -2,13 +2,12 @@
 
 import type { Category } from '@/lib/types';
 import { money } from '@/lib/time';
-import { budgetUse, donutCenter, percents, spendSlices } from '@/lib/spend';
+import { donutCenter, percents, spendSlices } from '@/lib/spend';
 import s from './SpendChart.module.css';
 
-// #63: the month's spending split as a donut, and each budget as a small ring. Drawn in SVG with the
-// theme's tokens (--tone-1 … --tone-6, --headline, --accent, --alert), so every palette and mode
-// works. The legend carries the amounts and percentages; the meters and lists below stay the
-// text version of the same figures.
+// #63: the month's spending split as a donut. Drawn in SVG with the theme's tokens (--tone-1 …
+// --tone-6), so every palette and mode works. The legend carries the amounts and percentages.
+// Budgets are drawn once, as the bars under it (#103: the rings that repeated them are gone).
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 const toneVar = (t: number | null) => (t === null ? 'var(--muted)' : `var(--tone-${t + 1})`);
@@ -54,32 +53,5 @@ export function SpendDonut({ categories, cur, label }: { categories: Category[];
         </ul>
       </figcaption>
     </figure>
-  );
-}
-
-export function BudgetRings({ categories, cur }: { categories: Category[]; cur: string }) {
-  const use = budgetUse(categories);
-  if (!use.length) return null;
-  const R = 17; const C = 2 * Math.PI * R;
-  return (
-    <ul className={s.rings} aria-label="Budget used by category">
-      {use.map((u) => {
-        const filled = Math.max(0, Math.min(u.ratio, 1)) * C;
-        const words = u.level === 'over' ? `${money(u.spent - u.limit, cur)} over` : `${Math.round(u.ratio * 100)}% used`;
-        return (
-          <li key={u.category} data-level={u.level}>
-            <svg viewBox="0 0 44 44" className={s.ring} role="img" aria-label={`${cap(u.category)}: ${money(u.spent, cur)} of ${money(u.limit, cur)}, ${words}`}>
-              <circle cx="22" cy="22" r={R} className={s.ringTrack} />
-              {filled > 0 && (
-                <circle cx="22" cy="22" r={R} className={s.ringFill} strokeDasharray={`${filled} ${C - filled}`} transform="rotate(-90 22 22)" />
-              )}
-              <text x="22" y="22" className={s.ringPct}>{u.ratio > 9.99 ? '999+' : Math.round(u.ratio * 100)}</text>
-            </svg>
-            <span className={s.ringName}>{cap(u.category)}</span>
-            <span className={s.ringWords}>{words}</span>
-          </li>
-        );
-      })}
-    </ul>
   );
 }
