@@ -242,15 +242,53 @@ export function parseFetchOutput(stdout) {
   return { events: body.events };
 }
 
+// The run's stdout, read as it arrives, keeping only what readStream() uses: the init line, the
+// result line, up to five tool-result lines that carry an error, and any text that isn't a
+// stream line (an older `--output-format json` answer). stream-json --verbose also prints every
+// raw list_events result, which on a busy calendar runs to many MB; those lines are dropped (a
+// line past LINE_CAP unread), so their size can never push the answer out.
+const LINE_CAP = 8 * 1024 * 1024; const OTHER_CAP = 4 * 1024 * 1024; const MAX_ERROR_LINES = 5;
+export function streamKeeper() {
+  const kept = []; let buf = ''; let skipping = false; let other = 0; let errLines = 0;
+  const take = (line) => {
+    const l = line.trim();
+    if (!l) return;
+    let j = null;
+    if (l.startsWith('{')) { try { j = JSON.parse(l); } catch { j = null; } }
+    if (!j || typeof j !== 'object' || typeof j.type !== 'string') {
+      if (other < OTHER_CAP) { kept.push(l.slice(0, OTHER_CAP - other)); other += l.length; }
+      return;
+    }
+    if ((j.type === 'system' && j.subtype === 'init') || j.type === 'result') kept.push(l);
+    else if (j.type === 'user' && errLines < MAX_ERROR_LINES && Array.isArray(j.message?.content) && j.message.content.some((b) => b?.type === 'tool_result' && b.is_error)) { kept.push(l); errLines++; }
+  };
+  return {
+    push(chunk) {
+      let text = String(chunk);
+      for (;;) {
+        const nl = text.indexOf('\n');
+        if (nl < 0) {
+          if (!skipping) { buf += text; if (buf.length > LINE_CAP) { buf = ''; skipping = true; } }
+          return;
+        }
+        if (!skipping) take(buf + text.slice(0, nl));
+        buf = ''; skipping = false; text = text.slice(nl + 1);
+      }
+    },
+    end() { if (!skipping) take(buf); buf = ''; skipping = false; return kept.join('\n'); },
+  };
+}
+
 function run(cmd, args, { cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
-    let out = ''; let err = ''; let done = false; let child;
-    try { child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { resolve({ status: -1, out, err: e.message }); return; }
+    const keeper = streamKeeper(); let err = ''; let done = false; let child;
+    try { child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { resolve({ status: -1, out: '', err: e.message }); return; }
+    child.stdout.setEncoding('utf8');
     const t = setTimeout(() => { if (!done) child.kill('SIGKILL'); }, timeoutMs);
-    child.stdout.on('data', (c) => { if (out.length < 4 * 1024 * 1024) out += c; });
+    child.stdout.on('data', (c) => keeper.push(c));
     child.stderr.on('data', (c) => { if (err.length < 64 * 1024) err += c; });
-    child.on('error', (e) => { if (!done) { done = true; clearTimeout(t); resolve({ status: -1, out, err: e.message }); } });
-    child.on('close', (code) => { if (!done) { done = true; clearTimeout(t); resolve({ status: code ?? -1, out, err }); } });
+    child.on('error', (e) => { if (!done) { done = true; clearTimeout(t); resolve({ status: -1, out: keeper.end(), err: e.message }); } });
+    child.on('close', (code) => { if (!done) { done = true; clearTimeout(t); resolve({ status: code ?? -1, out: keeper.end(), err }); } });
   });
 }
 
@@ -366,14 +404,28 @@ export function baseUid(uid) {
   const t = String(uid ?? '').trim().toLowerCase();
   return t ? t.replace(/@google\.com$/, '').replace(/_\d{8}(t\d{6}z?)?$/, '') : '';
 }
-const isInstance = (uid) => /_\d{8}(t\d{6}z?)?(@google\.com)?$/i.test(String(uid ?? '').trim());
+const INSTANCE = /_(\d{4})(\d{2})(\d{2})(?:t(\d{2})(\d{2})(\d{2})(z?))?(?:@google\.com)?$/i;
+const isInstance = (uid) => INSTANCE.test(String(uid ?? '').trim());
+// An instance id's original start (the occurrence's slot in the series, which a move doesn't
+// change): { ms } for <id>_20261224T170000Z, { day } for an all-day <id>_20261224, else null.
+export function instanceStart(uid, tz) {
+  const m = String(uid ?? '').trim().match(INSTANCE);
+  if (!m) return null;
+  const [, y, mo, d, h, mi, sec, z] = m;
+  if (h === undefined) return { day: `${y}-${mo}-${d}` };
+  const ms = z ? Date.UTC(+y, +mo - 1, +d, +h, +mi, +sec) : zonedToUtc(+y, +mo, +d, +h, +mi, +sec, tz);
+  return Number.isFinite(ms) ? { ms } : null;
+}
 
 // Merge the connector cache's events (from cachedEvents(), each with `at`) into the events read
 // from the other sources (feeds, the Google API, the main file, Apple Calendar), so an event is
 // shown once and a moved event shows only where it is now (#102). `sourceAt(source)` is when a
 // source's copy was read (null: unknown). Rules, kept narrow so unrelated events stay:
-//  1. Same event id (baseUid) on both sides, for a series only on the same day: one copy, the
-//     fresher one; the other source's copy wins a tie or an unknown time (as before).
+//  1. Same event id (baseUid) on both sides: one copy, the fresher one; the other source's copy
+//     wins a tie or an unknown time (as before). For a series, the same occurrence: the original
+//     start in a connector instance id against the other copy's originalStart (its RECURRENCE-ID
+//     when moved, from ics.mjs / google-cal.mjs), so a move to another day still matches; with
+//     either missing, the same day.
 //  2. Same title and start: already shown, skip (as before).
 //  3. A cache copy older than a source of the same calendar (one that shares an event with that
 //     connector calendar), where that source has the same title on the same day at another time
@@ -398,7 +450,13 @@ export function mergeConnector(all, conn, { tz, sourceAt = () => null } = {}) {
   for (const c of conn) {
     const b = baseUid(c.uid);
     const series = isInstance(c.uid);
-    const same = b ? (byBase.get(b) || []).filter((i) => keep[i] && (!(series || all[i].recurring) || day(all[i].start) === day(c.start))) : [];
+    const orig = series ? instanceStart(c.uid, tz) : null;
+    const sameOcc = (f) => {
+      if (!(series || f.recurring)) return true;
+      if (orig && Number.isFinite(f.originalStart)) return orig.ms != null ? f.originalStart === orig.ms : day(f.originalStart) === orig.day;
+      return day(f.start) === day(c.start);
+    };
+    const same = b ? (byBase.get(b) || []).filter((i) => keep[i] && sameOcc(all[i])) : [];
     if (same.length) {
       const newer = c.at != null && same.every((i) => { const at = sourceAt(all[i].source); return at != null && c.at > at; });
       if (newer) { for (const i of same) keep[i] = false; added.push(c); }

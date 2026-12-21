@@ -11,11 +11,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   toMs, normalizeEvents, parseFetchOutput, fetchArgs, connectorServer, connectorLabel, resetSyncState,
-  fetchEnv, readStream, diagnose, errorText, mergeConnector, baseUid,
+  fetchEnv, readStream, diagnose, errorText, mergeConnector, baseUid, streamKeeper,
 } from '../skills/secretary/scripts/lib/connector-cal.mjs';
 import { sessionTools, calendarReadTools } from '../skills/secretary/scripts/lib/unattended.mjs';
 import { defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
+import { parseCalendar, occurrences } from '../skills/secretary/scripts/lib/ics.mjs';
 
 process.env.ENGRAM_CONFIG = path.join(os.tmpdir(), `no-engram-${process.pid}.json`);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -239,6 +240,11 @@ if (mode === 'apikey') { init.mcp_servers = []; init.apiKeySource = 'ANTHROPIC_A
 if (mode === 'missing') init.tools = [P + 'list_calendars', P + 'find_free_time'];
 const line = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 line(init);
+// FAKE_BIG: that many MB of raw list_events results (stream-json --verbose prints them all).
+for (let i = 0; i < 2 * (+env.FAKE_BIG || 0); i++) {
+  line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't' + i, name: P + 'list_events', input: {} }] } });
+  line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't' + i, content: [{ type: 'text', text: 'x'.repeat(512 * 1024) }] }] } });
+}
 const result = mode === 'ok'
   ? JSON.stringify({ events: [{ uid: 'abc', summary: 'Lunch', start: day + 'T12:00:00-05:00', end: day + 'T13:00:00-05:00' }] })
   : '{"error":"no_tools"}';
@@ -385,6 +391,63 @@ test('connector-cal (#102): mergeConnector keeps one copy of an edited event, th
   ], T1);
   assert.equal(mergeConnector(series, cached, { tz: NY, sourceAt: fresh }).length, 3, 'two from the feed, plus the 23rd the feed window lacks');
   assert.equal(baseUid('ABC@google.com'), 'abc'); assert.equal(baseUid('abc_20261221T170000Z'), 'abc'); assert.equal(baseUid(''), '');
+});
+
+test('connector-cal (#102): a series occurrence moved to another day shows once', () => {
+  // A weekly Thursday 12:00 series; the 24 Dec occurrence moved to Friday 25 Dec (RECURRENCE-ID).
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:abc@google.com', 'DTSTART;TZID=America/New_York:20261217T120000', 'DTEND;TZID=America/New_York:20261217T130000', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Weekly', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:abc@google.com', 'RECURRENCE-ID;TZID=America/New_York:20261224T120000', 'DTSTART;TZID=America/New_York:20261225T120000', 'DTEND;TZID=America/New_York:20261225T130000', 'SUMMARY:Weekly', 'END:VEVENT',
+    'END:VCALENDAR', ''].join('\r\n');
+  const FEED = 'https://calendar.google.com/…/basic.ics';
+  const from = toMs('2026-12-20', NY); const to = toMs('2027-01-05', NY);
+  const feed = occurrences(parseCalendar(ics), from, to, NY, { source: FEED }).events;
+  const days = (list) => list.filter((e) => e.summary === 'Weekly').map((e) => new Intl.DateTimeFormat('en-CA', { timeZone: NY }).format(e.start)).sort();
+  assert.deepEqual(days(feed), ['2026-12-25', '2026-12-31']);
+  const inst = (d, startDay, at) => ({ uid: `abc_${d}T170000Z`, summary: 'Weekly', start: toMs(`${startDay}T12:00`, NY), end: toMs(`${startDay}T13:00`, NY), source: 'connector:Work', at, recurring: false });
+  // The cache from before the move: Thursday 24 Dec; the feed is newer and has it on Friday.
+  const stale = [inst('20261224', '2026-12-24', 1000), inst('20261231', '2026-12-31', 1000)];
+  const fresh = (src) => (src === FEED ? 2000 : null);
+  assert.deepEqual(days(mergeConnector(feed, stale, { tz: NY, sourceAt: fresh })), ['2026-12-25', '2026-12-31'], 'the stale Thursday copy goes');
+  assert.deepEqual(days(mergeConnector(feed, stale, { tz: NY })), ['2026-12-25', '2026-12-31'], 'unknown times: the feed copy, once');
+  // The other way round: the cache saw the move first (Friday), the feed still has Thursday.
+  const oldIcs = ics.replace(/BEGIN:VEVENT\r\nUID:abc@google.com\r\nRECURRENCE-ID[\s\S]*?END:VEVENT\r\n/, '');
+  const oldFeed = occurrences(parseCalendar(oldIcs), from, to, NY, { source: FEED }).events;
+  assert.deepEqual(days(oldFeed), ['2026-12-24', '2026-12-31']);
+  const moved = [inst('20261224', '2026-12-25', 3000), inst('20261231', '2026-12-31', 3000)];
+  assert.deepEqual(days(mergeConnector(oldFeed, moved, { tz: NY, sourceAt: fresh })), ['2026-12-25', '2026-12-31'], 'the newer cache copy wins, on Friday');
+  // Two occurrences of a series on one day stay two: the original start tells them apart.
+  const twice = [
+    { uid: 'tw@google.com', summary: 'Pills', start: toMs('2026-12-21T08:00', NY), end: toMs('2026-12-21T08:05', NY), recurring: true, originalStart: toMs('2026-12-21T08:00', NY), source: FEED },
+    { uid: 'tw@google.com', summary: 'Pills', start: toMs('2026-12-21T20:00', NY), end: toMs('2026-12-21T20:05', NY), recurring: true, originalStart: toMs('2026-12-21T20:00', NY), source: FEED },
+  ];
+  const pills = [{ uid: 'tw_20261221T130000Z', summary: 'Pills', start: toMs('2026-12-21T08:00', NY), end: toMs('2026-12-21T08:05', NY), source: 'connector:Work', at: 3000 }];
+  const merged = mergeConnector(twice, pills, { tz: NY, sourceAt: fresh }).filter((e) => e.summary === 'Pills');
+  assert.equal(merged.length, 2, 'the evening one is not replaced by the morning copy');
+});
+
+test('sec ics connector sync (#102): more than 4 MB of tool output before the result does not lose the answer', (t) => {
+  const { run } = streamSetup(t);
+  const r = run(['ics', 'connector', 'sync'], { FAKE_STREAM: 'ok', FAKE_BIG: '6' });
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(r.json.ok, true); assert.equal(r.json.stored, 1);
+  // The keeper itself, fed in odd-sized pieces: init, result and an error tool result stay; a
+  // raw tool result and an over-long line go.
+  const lines = [
+    { type: 'system', subtype: 'init', tools: [] },
+    { type: 'user', message: { content: [{ type: 'tool_result', content: 'y'.repeat(1000) }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', is_error: true, content: 'Authorization required' }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'z'.repeat(9 * 1024 * 1024) }] } },
+    { type: 'result', is_error: false, result: '{"events":[]}' },
+  ].map((o) => JSON.stringify(o)).join('\n');
+  const k = streamKeeper();
+  for (let i = 0; i < lines.length; i += 65521) k.push(lines.slice(i, i + 65521));
+  const st = readStream(k.end());
+  assert.ok(st.init && st.result, 'init and result kept');
+  assert.deepEqual(st.toolErrors, ['Authorization required']);
+  assert.deepEqual(parseFetchOutput(k.end()), { events: [] });
+  const plain = streamKeeper(); plain.push('{"type":"result","result":"{\\"events\\":[]}"}');
+  assert.deepEqual(parseFetchOutput(plain.end()), { events: [] }, 'one json object with no newline');
 });
 
 test('collectEvents (#102): a moved event shows once, at its new time from the newer feed', async (t) => {
