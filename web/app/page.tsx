@@ -163,7 +163,7 @@ export default function Home() {
           {early && day.isToday && <EarlyPanel key={early.done.key} data={data} early={early} onDone={(changed) => { setEarly(null); if (changed) setRefresh((n) => n + 1); }} />}
           {day.isToday || data.day_plan ? <DayPlanPanel data={data} nowMin={day.nowMin} /> : null}
           <InboxLine data={data} today={today} />
-          <HeldPanel data={data} today={today} />
+          <HeldPanel data={data} today={today} onChanged={() => setRefresh((n) => n + 1)} />
           {/* Ledger, study and people live on their own tabs (#103): one quiet line links to them. */}
           <GlanceLine data={data} study={study} />
           {narrow && agenda}

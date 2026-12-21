@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { burst, pressed } from '@/lib/sky';
 import type { CalEvent, Followup, HomeData, Level } from '@/lib/types';
 import type { StudyData } from '@/lib/study';
@@ -9,9 +9,11 @@ import { type Day, type Placed, type TrackAction, duration, hhmm, trackFor } fro
 import { addDays, fromCreated, isoWeek, minutesOf, money, relativeDay, shortDate, unlink } from '@/lib/time';
 import { glance } from '@/lib/glance';
 import { obsidian } from '@/lib/obsidian';
+import { act } from '@/lib/act';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
 import { ReadAloud } from './ReadAloud';
+import { Outcome } from './Action';
 import s from './Today.module.css';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -246,51 +248,164 @@ function followupLine(f: Followup): string {
   return who ? `for ${who}` : 'to do';
 }
 
-export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
+type HeldAct = { label: string; name: string; action: string; body: Record<string, unknown>; done: string; quiet?: boolean };
+type HeldRow = { key: string; title: string; state: string; tone: string; sub: string; href?: string; acts: HeldAct[] };
+type Closing = { act: HeldAct; title: string; phase: 'undo' | 'saving' | 'done' };
+
+// How long a closed row offers Undo before the note is changed. Nothing on the page can reverse
+// a change once it is written, so the write waits; a page that closes first still writes it.
+const UNDO_MS = 6000;
+
+// Quiet rows (#103): the state as the first words under the title, small text actions, no buttons.
+// Mark done / I sent it / Discard edit the note in place; Dismiss hides a blocked action here
+// (Log.md keeps it). Nothing here sends anything (#107).
+export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: string; onChanged?: () => void }) {
   const send = SEND[data.permissions.send_email] ?? SEND.off;
-  const rows: { key: string; title: string; sub: string; tag: string; tone: string; href?: string }[] = [
-    ...data.blocked.map((r) => ({
-      key: `b-${r.when}-${r.target}`, title: `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`,
-      sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`, tag: 'blocked', tone: 'alert',
-    })),
+  const [closing, setClosing] = useState<Record<string, Closing>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [said, setSaid] = useState('');
+  const timers = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; r: HeldRow; a: HeldAct }>());
+  const listRef = useRef<HTMLUListElement>(null);
+  const headRef = useRef<HTMLHeadingElement>(null);
+  const changed = useRef(onChanged); changed.current = onChanged;
+
+  const rows: HeldRow[] = [
+    ...data.blocked.map((r) => {
+      const title = `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`;
+      return {
+        key: `b-${r.when}-${r.action}-${r.target}`, title,
+        state: 'blocked', tone: 'alert', sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`,
+        acts: [{ label: 'Dismiss', name: `Dismiss “${title}” at ${r.when.slice(11, 16)}`, action: 'held/dismiss', body: { when: r.when, action: r.action, target: r.target }, done: 'Dismissed' }],
+      };
+    }),
     ...data.followups.due.map((f) => ({
       key: f.path, title: f.title, href: obsidian(data.vault, f.path),
-      sub: `${followupLine(f)}${f.overdue_days ? ` · ${plural(f.overdue_days, 'day')} late` : ''}`,
-      tag: f.overdue_days ? 'overdue' : 'due today', tone: f.overdue_days ? 'alert' : 'due',
+      state: f.overdue_days ? `${plural(f.overdue_days, 'day')} late` : 'due today', tone: f.overdue_days ? 'alert' : 'due', sub: followupLine(f),
+      acts: [{ label: 'Mark done', name: `Mark “${f.title}” done`, action: 'held/followup-done', body: { path: f.path }, done: 'Marked done' }],
     })),
-    ...data.drafts.map((d) => ({
-      key: d.path, title: d.subject || d.title, href: obsidian(data.vault, d.path),
-      sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
-      tag: send.tag, tone: send.tone,
-    })),
+    ...data.drafts.map((d) => {
+      const title = d.subject || d.title;
+      return {
+        key: d.path, title, href: obsidian(data.vault, d.path),
+        state: send.tag, tone: send.tone,
+        sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
+        acts: [
+          { label: 'I sent it', name: `I sent “${title}” myself`, action: 'held/draft', body: { path: d.path, status: 'sent' }, done: 'Marked sent' },
+          { label: 'Discard', name: `Discard the draft “${title}” (the note stays)`, action: 'held/draft', body: { path: d.path, status: 'discarded' }, done: 'Discarded', quiet: true },
+        ],
+      };
+    }),
   ];
   const waiting = data.followups.waiting_on_others;
-  const shown = rows.slice(0, waiting > 0 ? 4 : 5);
+  const open = rows.filter((r) => !closing[r.key]);
+  const first = new Set(open.slice(0, waiting > 0 ? 4 : 5).map((r) => r.key));
+  // A closed row stays, with what happened (and Undo for a few seconds), until the data reloads.
+  const shown = rows.filter((r) => closing[r.key] || first.has(r.key));
+  const hidden = open.length - first.size;
+
+  const rowEl = (key: string) => [...(listRef.current?.querySelectorAll<HTMLLIElement>('li[data-key]') ?? [])].find((li) => li.dataset.key === key);
+  const focusIn = (key: string, sel: string) => requestAnimationFrame(() => rowEl(key)?.querySelector<HTMLElement>(sel)?.focus());
+  // Focus leaves a row before its controls go: the next row with a control, else the one before, else the heading.
+  const moveFocusFrom = (key: string) => {
+    const li = rowEl(key);
+    if (!li || !li.contains(document.activeElement)) return;
+    const ctl = (el: Element | null) => el?.querySelector<HTMLElement>('button:not([disabled]), a[href]') ?? null;
+    let next: Element | null = li.nextElementSibling;
+    while (next && !ctl(next)) next = next.nextElementSibling;
+    let prev: Element | null = li.previousElementSibling;
+    while (!next && prev && !ctl(prev)) prev = prev.previousElementSibling;
+    (ctl(next) ?? ctl(prev) ?? headRef.current)?.focus();
+  };
+
+  const commit = async (r: HeldRow, a: HeldAct, keepalive = false) => {
+    timers.current.delete(r.key);
+    if (keepalive) { void act(a.action, a.body, { keepalive: true }); return; }
+    moveFocusFrom(r.key);
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'saving' } }));
+    const res = await act(a.action, a.body);
+    if (!res.ok) {
+      setClosing(({ [r.key]: _, ...rest }) => rest);
+      setError(`“${r.title}” wasn’t changed. ${res.message}`);
+      return;
+    }
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'done' } }));
+    setSaid(`${a.done}: ${r.title}.`);
+    setTimeout(() => changed.current?.(), 900);
+  };
+  const choose = (r: HeldRow, a: HeldAct) => {
+    setError(null);
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'undo' } }));
+    timers.current.set(r.key, { timer: setTimeout(() => void commit(r, a), UNDO_MS), r, a });
+    setSaid(`${a.done}: ${r.title}. Undo is there for a few seconds.`);
+    focusIn(r.key, 'button[data-undo]');
+  };
+  const undo = (r: HeldRow) => {
+    const t = timers.current.get(r.key);
+    if (t) clearTimeout(t.timer);
+    timers.current.delete(r.key);
+    setClosing(({ [r.key]: _, ...rest }) => rest);
+    setSaid(`Kept: ${r.title}.`);
+    focusIn(r.key, 'button');
+  };
+  // Forget closed rows once the reloaded data no longer lists them (so one that comes back reads as open).
+  useEffect(() => {
+    const keys = new Set(rows.map((r) => r.key));
+    setClosing((c) => {
+      const stale = Object.keys(c).filter((k) => c[k].phase === 'done' && !keys.has(k));
+      if (!stale.length) return c;
+      const next = { ...c }; for (const k of stale) delete next[k]; return next;
+    });
+    // rows is rebuilt from data on every render; data is what changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  // A choice still in its undo window is written when the page closes or the panel goes away.
+  useEffect(() => {
+    const all = timers.current;
+    const flush = () => { for (const t of [...all.values()]) { clearTimeout(t.timer); void commit(t.r, t.a, true); } };
+    window.addEventListener('pagehide', flush);
+    return () => { window.removeEventListener('pagehide', flush); flush(); };
+    // commit only reads its arguments and refs; one listener for the panel's life.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
-      <h2 id="held-h" className="plabel"><span>held for you</span><b><Ticker value={rows.length} format={String} /></b></h2>
-      {rows.length === 0 && !waiting ? (
+      <h2 id="held-h" className="plabel" tabIndex={-1} ref={headRef}><span>held for you</span><b><Ticker value={open.length} format={String} /></b></h2>
+      {shown.length === 0 && !waiting ? (
         <p className={`empty ${s.gapTop}`}>Nothing held: no drafts, nothing due{data.date === today ? ' today' : ''}, nothing blocked.</p>
       ) : (
-        <ul className={`rows ${s.gapTop}`} data-rows>
-          {shown.map((r) => (
-            <li key={r.key}>
-              <span>
-                {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
-                <span className="sub">{r.sub}</span>
-              </span>
-              <span className="tag" data-tone={r.tone}>{r.tag}</span>
-            </li>
-          ))}
+        <ul className={`rows ${s.gapTop}`} data-rows ref={listRef}>
+          {shown.map((r) => {
+            const c = closing[r.key];
+            return (
+              <li key={r.key} data-key={r.key} data-closing={c ? c.phase : undefined} className={s.heldRow}>
+                <span>
+                  {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
+                  <span className="sub"><span className={s.heldState} data-tone={r.tone}>{r.state}</span>{r.sub ? ` · ${r.sub}` : ''}</span>
+                </span>
+                <span className={s.heldActs}>
+                  {c ? (
+                    <>
+                      <span className={s.heldDone} data-tone={c.phase === 'done' ? 'ok' : undefined}>{c.act.done}</span>
+                      {c.phase === 'undo' && <button type="button" className="textlink" data-undo aria-label={`Undo: ${c.act.done.toLowerCase()}, ${r.title}`} onClick={() => undo(r)}>Undo</button>}
+                    </>
+                  ) : r.acts.map((a) => (
+                    <button key={a.label} type="button" className="textlink" data-quiet={a.quiet || undefined} aria-label={a.name} onClick={() => choose(r, a)}>{a.label}</button>
+                  ))}
+                </span>
+              </li>
+            );
+          })}
           {waiting > 0 && (
             <li>
               <span><b>{waiting === 1 ? 'One reply' : `${waiting} replies`} you&rsquo;re waiting on</b><span className="sub">tracked as follow-ups</span></span>
-              <span className="tag" data-tone="waiting">waiting</span>
             </li>
           )}
         </ul>
       )}
-      <p className={s.more}>{rows.length > shown.length && `${rows.length - shown.length} more · `}<Link href="/inbox">Open the inbox</Link></p>
+      <p className="visually-hidden" role="status" aria-live="polite">{said}</p>
+      {error && <Outcome tone="alert">{error}</Outcome>}
+      <p className={s.more}>{hidden > 0 && `${hidden} more · `}<Link href="/inbox">Open the inbox</Link></p>
     </section>
   );
 }

@@ -9,6 +9,7 @@ import s from './TopBar.module.css';
 export const SECTIONS = [
   { href: '/', label: 'Today' },
   { href: '/inbox', label: 'Inbox' },
+  { href: '/news', label: 'News' },
   { href: '/contacts', label: 'Contacts' },
   { href: '/expenses', label: 'Expenses' },
   { href: '/study', label: 'Study' },
