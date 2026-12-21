@@ -6,7 +6,8 @@
 import type { HomeData } from './types';
 import type { StudyData } from './study';
 
-export interface GlanceItem { key: 'ledger' | 'study' | 'people'; href: string; text: string; alert?: boolean }
+// `bar` (#122): the month's budget as a meter, `used` = spent ÷ limit (over 1 when over).
+export interface GlanceItem { key: 'ledger' | 'study' | 'people'; href: string; text: string; alert?: boolean; bar?: { used: number; label: string; amount: string } }
 export interface GlanceFormat { money: (n: number, currency: string) => string }
 
 type Home = Pick<HomeData, 'spend' | 'people' | 'invoices'>;
@@ -30,12 +31,18 @@ export function glance(data: Home, study: Study, fmt: GlanceFormat): GlanceItem[
   const total = data.spend.totals_by_currency[cur] ?? 0;
   // With the total over, ", over" already says it; the category clauses add to a total under.
   const ledger = [
-    limit > 0 ? `${whole(spent)} of ${whole(limit)} budget${totalOver ? ', over' : ''}` : data.spend.count > 0 ? `${whole(total)} spent this month` : '',
+    // With a budget the meter says it (#122); the words are only for what needs saying.
+    limit > 0 ? (totalOver ? 'over budget' : '') : data.spend.count > 0 ? `${whole(total)} spent this month` : '',
     over.length && !totalOver ? (over.length === 1 ? `${over[0].category} over its limit` : `${over.length} categories over`) : '',
     near.length && !totalOver ? (near.length === 1 ? `${near[0].category} near its limit` : `${near.length} categories near their limit`) : '',
     overdue ? `${plural(overdue, 'invoice')} overdue` : '',
   ].filter(Boolean);
-  if (ledger.length) out.push({ key: 'ledger', href: '/expenses', text: ledger.join(', '), alert: totalOver || over.length > 0 || overdue > 0 || undefined });
+  if (ledger.length || limit > 0) {
+    out.push({
+      key: 'ledger', href: '/expenses', text: ledger.join(', '), alert: totalOver || over.length > 0 || overdue > 0 || undefined,
+      ...(limit > 0 ? { bar: { used: spent / limit, amount: `${whole(spent)} of ${whole(limit)}`, label: `${whole(spent)} of this month's ${whole(limit)} budget used, ${Math.round((spent / limit) * 100)}%` } } : {}),
+    });
+  }
 
   const exam = study?.exams[0];
   if (exam) {

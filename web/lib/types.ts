@@ -95,6 +95,8 @@ export interface DayPlan {
   // Needs your input (#120): each conflict's id and its two fixes (or one fix and "leave it").
   conflicts: { id?: string; item: string; reason: string; suggestion?: string; options?: { label: string; changes: unknown[] }[] }[];
   changes?: DayPlanChange[]; change_id?: string; in_calendar?: boolean; changes_dismissed?: boolean;
+  // permission auto (#122): the dashboard puts the plan on the calendar by itself.
+  auto?: 'applying' | 'done' | 'failed';
   apply?: { permission: Level; backend: 'remote-ics' | 'connector'; how: string };
   free_min?: number; error?: string; incomplete?: boolean; note?: string;
 }

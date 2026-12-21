@@ -20,6 +20,14 @@
 .glance a { color: var(--body); }
 .glance a:hover { color: var(--accent); }
 .glance a[data-tone='alert'] { color: var(--alert); font-weight: 600; }
+/* The month's budget as a meter (#122): a thin track after the ledger words, filling left to right. */
+.budgetBar { display: inline-block; vertical-align: middle; width: clamp(80px, 12vw, 160px); height: 6px; margin: 0 4px 0 10px; border-radius: 3px; background: var(--seam); overflow: hidden; }
+.budgetBar i { display: block; height: 100%; background: var(--headline); transform-origin: left; transition: transform 900ms var(--ease); }
+.budgetBar[data-tone='near'] i { background: var(--accent); }
+.budgetBar[data-tone='alert'] i { background: var(--alert); }
+.budget { white-space: nowrap; }
+.budgetAmt { font-variant-numeric: tabular-nums; color: var(--muted); }
+.budget[data-tone='alert'] .budgetAmt { color: var(--alert); }
 
 /* Inbox: one sentence in the serif. */
 .line { margin-top: 10px; font: 400 italic clamp(24px, 2.2vw, 30px)/1.15 var(--serif); color: var(--body); text-wrap: balance; }

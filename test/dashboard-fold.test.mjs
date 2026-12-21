@@ -97,7 +97,7 @@ test('glance: one short item per tab, each a link to it', opts, () => {
     people: { birthdays: [], reconnect: [{ path: 'p', name: 'Sam', last_contact: null, due: '2026-12-20', overdue_days: 2 }, { path: 'q', name: 'Ana', last_contact: null, due: '2026-12-21', overdue_days: 0 }] },
   }), { exams: [{ title: 'CS101 midterm', days: 5 }] }, { money: usd });
   assert.deepEqual(items.map((i) => [i.key, i.href, i.text, i.alert]), [
-    ['ledger', '/expenses', '$300 of $500 budget, food near its limit', undefined],
+    ['ledger', '/expenses', 'food near its limit', undefined],
     ['study', '/study', '5 days to CS101 midterm', undefined],
     ['people', '/contacts', '2 people to reach this week', undefined],
   ]);
@@ -110,7 +110,7 @@ test('glance: over budget, overdue invoices, a close exam and a birthday stand o
     people: { birthdays: [{ path: 'p', name: 'Sam', date: '2026-12-20', in_days: 0 }], reconnect: [{ path: 'q', name: 'Ana', last_contact: null, due: '2026-12-21', overdue_days: 0 }] },
   }), { exams: [{ title: 'PHY2048 final', days: 1 }] }, { money: usd });
   assert.deepEqual(items.map((i) => [i.text, i.alert]), [
-    ['$350 of $300 budget, over, 1 invoice overdue', true],
+    ['over budget, 1 invoice overdue', true],
     ['1 day to PHY2048 final', true],
     ['Sam’s birthday today, 1 more to reach this week', undefined],
   ]);
@@ -123,15 +123,26 @@ test('glance: a category over its limit is an alert even with the total under', 
   const one = glance.glance(home({ spend: spend([
     { category: 'food', spent: 350, limit: 300, remaining: -50 }, { category: 'rent', spent: 0, limit: 1000, remaining: 1000 },
   ]) }), null, { money: usd });
-  assert.deepEqual(one.map((i) => [i.text, i.alert]), [['$350 of $1,300 budget, food over its limit', true]]);
+  assert.deepEqual(one.map((i) => [i.text, i.alert]), [['food over its limit', true]]);
   const two = glance.glance(home({ spend: spend([
     { category: 'food', spent: 350, limit: 300, remaining: -50 }, { category: 'fun', spent: 120, limit: 100, remaining: -20 },
     { category: 'travel', spent: 90, limit: 100, remaining: 10 }, { category: 'rent', spent: 0, limit: 1000, remaining: 1000 },
   ]) }), null, { money: usd });
-  assert.deepEqual(two.map((i) => [i.text, i.alert]), [['$560 of $1,500 budget, 2 categories over, travel near its limit', true]]);
+  assert.deepEqual(two.map((i) => [i.text, i.alert]), [['2 categories over, travel near its limit', true]]);
   // Exactly at the limit is near, not over.
   const at = glance.glance(home({ spend: spend([{ category: 'food', spent: 300, limit: 300, remaining: 0 }, { category: 'rent', spent: 0, limit: 1000, remaining: 1000 }]) }), null, { money: usd });
-  assert.deepEqual(at.map((i) => [i.text, i.alert]), [['$300 of $1,300 budget, food near its limit', undefined]]);
+  assert.deepEqual(at.map((i) => [i.text, i.alert]), [['food near its limit', undefined]]);
+});
+
+test('glance (#122): the budget is a meter with its amount, and still there when nothing needs saying', opts, () => {
+  const spend = (categories) => ({ month: '2026-12', currency: 'USD', count: 3, totals_by_currency: { USD: 400 }, categories });
+  const calm = glance.glance(home({ spend: spend([{ category: 'food', spent: 100, limit: 400, remaining: 300 }]) }), null, { money: usd });
+  assert.deepEqual(calm.map((i) => [i.key, i.text, i.bar]), [['ledger', '', { used: 0.25, amount: '$100 of $400', label: "$100 of this month's $400 budget used, 25%" }]]);
+  const over = glance.glance(home({ spend: spend([{ category: 'food', spent: 500, limit: 400, remaining: -100 }]) }), null, { money: usd });
+  assert.equal(over[0].bar.used, 1.25);
+  assert.equal(over[0].alert, true);
+  const none = glance.glance(home({ spend: { month: '2026-12', currency: 'USD', count: 1, totals_by_currency: { USD: 42 }, categories: [] } }), null, { money: usd });
+  assert.equal(none[0].bar, undefined, 'no budget, no meter');
 });
 
 test('time: a due date is said once, with the day word only when it adds something', opts, () => {

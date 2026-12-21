@@ -231,6 +231,9 @@ function typicalLengths(cfg) {
 // (#77); `refresh` downloads them now (the Refresh button, after a connector edit, #74).
 export const HOME_FEED_TTL_MS = 60000;
 
+// Minutes for a local "YYYY-MM-DDTHH:MM" time, for gaps between two of them (both read the same way).
+const localMin = (t) => { const ms = Date.parse(`${String(t || '').slice(0, 16)}:00Z`); return Number.isNaN(ms) ? NaN : ms / 60000; };
+
 export async function homeData(cfg, { date = null, now = Date.now(), refresh = false } = {}) {
   const st = cfg.settings; const tz = st.timezone;
   const day = date || todayIn(tz, now);
@@ -267,7 +270,10 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
     drafts: drafts.filter((d) => !dismissed.has(`draft:${d.path}`)),
-    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))),
+    // A blocked send that was saved as a draft right after shows as that draft only (#122).
+    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))
+      // The log is in the order things happened, so "after" holds within the same minute too.
+      && !(r.action === 'send_email' && log.slice(log.indexOf(r) + 1).some((x) => x.action === 'draft_email' && localMin(x.when) - localMin(r.when) <= 30))),
     sent_today: log.filter((r) => r.status === 'done').length,
     followups: (() => { const f = followupsDue(cfg, 0, day); return { ...f, due: f.due.filter((n) => !dismissed.has(`followup:${n.path}`)) }; })(),
     people: peopleDue(cfg, 7, day),

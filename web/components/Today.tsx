@@ -249,9 +249,10 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
   const dismissKey = (key: string, title: string): HeldAct => ({ label: '×', name: `Dismiss “${title}”`, action: 'input/dismiss', body: { key }, done: 'Dismissed' });
   const rows: HeldRow[] = [
     // The day plan's own changes (travel, routines, a trimmed block): one row to put them on the calendar.
-    ...(plan && plan.changes?.length && plan.change_id && !plan.changes_dismissed && !calOff ? [{
-      key: `plan-${plan.change_id}`, title: `Today's plan: ${plural(plan.changes.length, 'change')} for your calendar`,
-      state: 'to add', tone: 'accent',
+    // On auto the dashboard adds them itself (#122): the row is only the ask step, or a retry.
+    ...(plan && plan.changes?.length && plan.change_id && !plan.changes_dismissed && !calOff && (data.permissions.manage_calendar === 'ask' || plan.auto === 'failed') ? [{
+      key: `plan-${plan.change_id}`, title: plan.auto === 'failed' ? `Today's plan couldn't be added to your calendar` : `Today's plan: ${plural(plan.changes.length, 'change')} for your calendar`,
+      state: plan.auto === 'failed' ? 'try again' : 'to add', tone: plan.auto === 'failed' ? 'alert' : 'accent',
       sub: plan.changes.slice(0, 3).map((c) => (c.op === 'add' ? `${c.title} ${c.start.slice(11, 16)}` : `${c.title} to ${c.to.start.slice(11, 16)}`)).join(' · ') + (plan.changes.length > 3 ? ' …' : ''),
       acts: [{ label: 'Put on my calendar', name: `Put today's ${plural(plan.changes.length, 'change')} on your calendar`, action: 'input/resolve', body: { date: plan.date, id: `plan:${plan.change_id}`, option: 0 }, done: 'Put on your calendar' }],
       dismiss: dismissKey(`conflict:${plan.change_id}`, "today's plan"),
@@ -360,12 +361,12 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Nothing needs the user: no panel at all (#122). Rows closing (Undo, saving) keep it up.
+  if (shown.length === 0 && !waiting) return null;
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
       <h2 id="held-h" className="plabel" tabIndex={-1} ref={headRef}><span>needs your input</span><b><Ticker value={open.length} format={String} /></b></h2>
-      {shown.length === 0 && !waiting ? (
-        <p className={`empty ${s.gapTop}`}>Nothing needs you: no conflicts, no drafts to look at, nothing due{data.date === today ? ' today' : ''}.</p>
-      ) : (
+      {(
         <ul className={`rows ${s.gapTop}`} data-rows ref={listRef}>
           {shown.map((r) => {
             const c = closing[r.key];
@@ -424,7 +425,19 @@ export function GlanceLine({ data, study }: { data: HomeData; study: Extract<Stu
   return (
     <p className={`quiet ${s.glance}`}>
       {items.map((it, i) => (
-        <span key={it.key}>{i > 0 && ' · '}<Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link></span>
+        <span key={it.key}>{i > 0 && ' · '}
+          {it.bar ? (
+            <Link href={it.href} className={s.budget} data-tone={it.alert ? 'alert' : undefined}>
+              Budget
+              <span className={s.budgetBar} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(it.bar.used, 1) * 100)} aria-label={it.bar.label}
+                data-tone={it.bar.used > 1 ? 'alert' : it.bar.used >= 0.8 ? 'near' : undefined}>
+                <i style={{ transform: `scaleX(${Math.min(it.bar.used, 1)})` }} />
+              </span>
+              <span className={s.budgetAmt} aria-hidden="true">{it.bar.amount}</span>
+              {it.text && <>, {it.text}</>}
+            </Link>
+          ) : <Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link>}
+        </span>
       ))}
     </p>
   );
@@ -592,8 +605,19 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
 
 /* ---------- Briefing and people ---------- */
 
+// A briefing counts as heard once it has started playing or been skipped (#122), per brief.
+const HEARD_KEY = 'secretary.brief.heard';
+
 export function BriefingPanel({ data, today }: { data: HomeData; today: string }) {
   const b = data.briefing;
+  // Today's brief that hasn't been heard yet reads itself aloud (#122).
+  const [autoRead, setAutoRead] = useState(false);
+  useEffect(() => {
+    let was = '';
+    try { was = localStorage.getItem(HEARD_KEY) || ''; } catch { /* private mode */ }
+    setAutoRead(!!b && b.date === today && data.date === today && !!b.spoken && was !== b.path);
+  }, [b?.path, b?.date, b?.spoken, data.date, today]);
+  const heard = () => { setAutoRead(false); try { if (b) localStorage.setItem(HEARD_KEY, b.path); } catch { /* private mode */ } };
   const mine = b && b.date === data.date && (b.summary || b.body);
   const secs = mine && b.body ? sections(b.body) : [];
   const [first, ...rest] = secs;
@@ -606,7 +630,7 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
       {mine ? (
         <>
           {b.summary && <p className={s.lead}>{b.summary}</p>}
-          {b.spoken && <ReadAloud text={b.spoken} label="Read the briefing aloud" />}
+          {b.spoken && <ReadAloud text={b.spoken} auto={autoRead} onAuto={heard} label="Read the briefing aloud" />}
           {first && (
             <div className={s.section}>
               {first.heading && <h3 className={s.h3}>{first.heading}</h3>}

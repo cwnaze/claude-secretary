@@ -73,6 +73,9 @@ export const UPDATE_ACTION = 'update';
 
 // level: 'off' | 'ask' | 'auto' | null (config unreadable). draftOnly: email_mode is draft_only
 // (permission() already reports send_email as off then; this only picks the wording).
+// A blocked or draft-only send becomes a draft the user reviews on the dashboard (#122).
+const RECORD_DRAFT = ' Then record it with `sec email draft --to … --subject … [--external gmail:<draft id>] --stdin` (the body as a heredoc) so it shows on the dashboard\'s Needs your input for the user to review.';
+
 export function decide(action, level, { draftOnly = false } = {}) {
   if (!action) return null;
   if (action === UPDATE_ACTION) {
@@ -84,7 +87,7 @@ export function decide(action, level, { draftOnly = false } = {}) {
   if (action === 'send_email' && draftOnly) {
     return {
       permissionDecision: 'deny',
-      permissionDecisionReason: 'Secretary plugin blocked this: email is locked to drafts (email_mode is "draft_only"), so nothing may send email, whatever permission_send_email says. Save it as a draft instead (the email tool\'s create-draft tool, or `sec email draft`) and tell the user where it is; do not retry with another tool. Only the user can change email_mode, in Settings.',
+      permissionDecisionReason: 'Secretary plugin blocked this: email is locked to drafts (email_mode is "draft_only"), so nothing may send email, whatever permission_send_email says. Save it as a draft instead (the email tool\'s create-draft tool, or `sec email draft`) and tell the user where it is; do not retry with another tool. Then record it with `sec email draft --to … --subject … [--external gmail:<draft id>] --stdin` (the body as a heredoc) so it shows on the dashboard\'s Needs your input for the user to review. Only the user can change email_mode, in Settings.',
     };
   }
   if (level === 'auto') return null; // defer to the user's normal permission settings
@@ -99,7 +102,7 @@ export function decide(action, level, { draftOnly = false } = {}) {
     : 'the secretary settings could not be read, so this is blocked to be safe';
   return {
     permissionDecision: 'deny',
-    permissionDecisionReason: `Secretary plugin blocked this: Claude is not allowed to ${LABEL[action]} on your behalf (${why}). Draft it instead and tell the user where the draft is; do not retry with another tool. To change this, edit permission_${action} in Secretary/Settings.md or run /secretary:setup.`,
+    permissionDecisionReason: `Secretary plugin blocked this: Claude is not allowed to ${LABEL[action]} on your behalf (${why}). Draft it instead and tell the user where the draft is; do not retry with another tool.${action === 'send_email' ? RECORD_DRAFT : ''} To change this, edit permission_${action} in Secretary/Settings.md or run /secretary:setup.`,
   };
 }
 

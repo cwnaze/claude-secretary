@@ -15,9 +15,21 @@ export function ttsView(fresh = false) {
   return cached;
 }
 
+// Can this page make sound before the user has touched it? A just-made AudioContext that runs
+// says yes (an app window that allows it); a suspended one says the first click must start it.
+function soundAllowed(): boolean {
+  const nav = navigator as Navigator & { userActivation?: { hasBeenActive: boolean } };
+  if (nav.userActivation?.hasBeenActive) return true;
+  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return false;
+  try { const c = new Ctx(); const ok = c.state === 'running'; void c.close().catch(() => {}); return ok; } catch { return false; }
+}
+
 // `override`: page-side choices to hear before saving (the browser voice and the speed; the server
 // reads Kokoro and ElevenLabs with the saved settings).
-export function ReadAloud({ text, label = 'Read aloud', fresh = false, override }: { text: string; label?: string; fresh?: boolean; override?: Partial<Pick<TtsView, 'voice_name' | 'rate'>> }) {
+// `auto` (#122): start by itself once the voice is ready, or on the first click or key on the page
+// when the browser holds sound back until then; `onAuto` runs once it has started or been skipped.
+export function ReadAloud({ text, label = 'Read aloud', fresh = false, override, auto = false, onAuto }: { text: string; label?: string; fresh?: boolean; override?: Partial<Pick<TtsView, 'voice_name' | 'rate'>>; auto?: boolean; onAuto?: () => void }) {
   const [view, setView] = useState<TtsView | null>(null);
   // idle → loading (pressed, the first sound not yet started) → playing.
   const [phase, setPhase] = useState<'idle' | 'loading' | 'playing'>('idle');
@@ -55,6 +67,29 @@ export function ReadAloud({ text, label = 'Read aloud', fresh = false, override 
     reader.current = r;
   };
   const stop = () => { const r = reader.current; reader.current = null; r?.cancel(); setPhase('idle'); };
+  // Latest start/onAuto for the auto effect below, without re-running it on every render.
+  const startRef = useRef(start); startRef.current = start;
+  const autoDone = useRef(onAuto); autoDone.current = onAuto;
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    if (!auto || !view || !view.ready || !text.trim()) return;
+    let off = false;
+    const go = () => { if (off) return; off = true; cleanup(); setWaiting(false); startRef.current(); autoDone.current?.(); };
+    const onFirst = (e: Event) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.('[data-skip-auto]')) return;
+      // A press on the Read aloud button itself: the button starts it, once.
+      if (t?.closest?.('[data-read-aloud]')) { off = true; cleanup(); setWaiting(false); autoDone.current?.(); return; }
+      go();
+    };
+    const cleanup = () => { window.removeEventListener('pointerdown', onFirst, true); window.removeEventListener('keydown', onFirst, true); };
+    if (soundAllowed()) { go(); return () => { off = true; }; }
+    setWaiting(true);
+    window.addEventListener('pointerdown', onFirst, true);
+    window.addEventListener('keydown', onFirst, true);
+    return () => { off = true; cleanup(); };
+  }, [auto, view, text]);
+  const skip = () => { setWaiting(false); autoDone.current?.(); };
   const who = view ? PROVIDER_LABEL[view.provider] : '';
   const busy = phase !== 'idle';
   // One quiet line: a fallback or error first, else what is happening now.
@@ -62,7 +97,7 @@ export function ReadAloud({ text, label = 'Read aloud', fresh = false, override 
     ?? (phase === 'loading' ? { text: LOADING_VOICE } : phase === 'playing' && heard ? { text: `Playing with ${PROVIDER_LABEL[heard]}.` } : null);
 
   return (
-    <div className={s.wrap}>
+    <div className={s.wrap} data-read-aloud>
       <button type="button" className="btn" data-small disabled={!view} aria-busy={phase === 'loading' || undefined}
         title={view ? `Reads with ${who}` : 'Loading the voice settings'} onClick={busy ? stop : start}>
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
@@ -74,6 +109,9 @@ export function ReadAloud({ text, label = 'Read aloud', fresh = false, override 
         {phase === 'loading' && <Busy />}
       </button>
       {view && !view.ready && view.message && !line && <span className={s.note}>{view.message}</span>}
+      {waiting && phase === 'idle' && auto && (
+        <span className={s.note}>A new briefing: it plays when you click or press a key anywhere. <button type="button" className="textlink" data-quiet data-skip-auto onClick={skip}>Not now</button></span>
+      )}
       <span className={s.note} data-error={line?.error ? 'true' : undefined} role="status">{line?.text}</span>
     </div>
   );
