@@ -148,20 +148,17 @@ export function Inbox() {
             )}
           </div>
 
+          {waiting.length > 0 && (
           <div className={s.part}>
             <h2 className={s.h2}>Waiting on others</h2>
-            {waiting.length === 0 ? (
-              <p className={`empty ${s.empty}`}>You&rsquo;re not waiting on anyone&rsquo;s reply. Threads in the triage&rsquo;s Waiting bucket get tracked here.</p>
-            ) : (
-              <ul data-rows>{waiting.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="Waiting on" />)}</ul>
-            )}
+            <ul data-rows>{waiting.map((f) => <FollowupRow key={f.path} f={f} today={today} vault={vault} label="Waiting on" />)}</ul>
           </div>
+          )}
 
+          {data.sent.length > 0 && (
           <div className={s.part}>
             <h2 className={s.h2}>Sent <small>last {data.days} days</small></h2>
-            {data.sent.length === 0 ? (
-              <p className={`empty ${s.empty}`}>Claude hasn&rsquo;t sent anything for you{data.permissions.send_email === 'off' ? ', and sending is off' : ''}.</p>
-            ) : (
+            {(
               <ul data-rows>
                 {data.sent.map((r, i) => (
                   <li key={`s-${r.when}-${i}`} className={s.line}>
@@ -175,6 +172,7 @@ export function Inbox() {
               </ul>
             )}
           </div>
+          )}
         </section>
 
         <section className={s.right} aria-label="Latest triage">
@@ -182,14 +180,8 @@ export function Inbox() {
             <div className={s.part}>
               <h2 className={s.h2}>{triage.date === today ? 'Today’s triage' : `Triage, ${shortDate(triage.date)}`} <a className={s.total} href={obsidian(vault, triage.path)}>Open in Obsidian</a></h2>
               {triage.summary && <p className={s.lead}>{triage.summary}</p>}
-              {triage.spoken && <ReadAloud text={triage.spoken} label="Read the triage aloud" />}
-              {buckets.length > 0 ? (
-                <ul className={s.counts} aria-label="Mail by bucket">
-                  {buckets.map((b) => (
-                    <li key={b.name} data-tone={ALERT_BUCKETS.has(b.name) ? 'alert' : undefined}><b>{b.count}</b> {(BUCKET_LABEL[b.name] ?? b.name).toLowerCase()}</li>
-                  ))}
-                </ul>
-              ) : (
+              {triage.spoken && <ReadAloud text={triage.spoken} label="Read it aloud" />}
+              {buckets.length === 0 && (
                 <p className={`empty ${s.empty}`}>This triage note has no bucket sections Claude could read. Open it in Obsidian to see it.</p>
               )}
               {open.map((b) => <Bucket key={b.name} b={b} />)}

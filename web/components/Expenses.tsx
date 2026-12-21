@@ -5,7 +5,7 @@ import { TopBar } from './TopBar';
 import { Headline, Loading, Message } from './Message';
 import { BankPanel } from './Bank';
 import { Ticker } from './Ticker';
-import { BudgetRings, SpendDonut } from './SpendChart';
+import { SpendDonut } from './SpendChart';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
 import { dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
@@ -101,9 +101,8 @@ export function Expenses() {
         <main className={`frame ${s.main}`}>
           <section className={`${s.part} ${s.emptyPanel}`} aria-labelledby="empty-h">
             <Headline text="No expenses yet" className="display" />
-            <p className={s.emptyLead}>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is {example} a month&rdquo;) and they&rsquo;ll show up here. Or link your bank and they arrive by themselves.</p>
+            <p className={s.emptyLead}>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is {example} a month&rdquo;) and they&rsquo;ll show up here. Or <a href="/settings#bank">link your bank in Settings</a> and they arrive by themselves.</p>
           </section>
-          <BankPanel onSynced={reload} />
         </main>
       </>
     );
@@ -139,7 +138,7 @@ export function Expenses() {
           </nav>
         </header>
         <section className={`${s.left} stagger`} aria-label="Budget">
-          <BankPanel onSynced={reload} />
+          {d.bank_sync && <BankPanel onSynced={reload} />}
           <section className={`${s.part} ${s.summary}`} data-stale={stale || undefined} aria-label={`${monthName(d.month)} so far`}>
             <p className={s.fig}><Ticker value={d.total} format={(n) => money(n, cur)} /> <em>{isCurrent ? 'spent so far' : `spent in ${monthName(d.month)}`}</em></p>
             <ul className={s.prose}>
@@ -157,7 +156,9 @@ export function Expenses() {
                   ? <>{money(d.reimbursements.totals_by_currency[cur] ?? 0, cur)}{owedOther ? ` plus ${owedOther}` : ''} waiting to be paid back, from {d.reimbursements.items.length} {d.reimbursements.items.length === 1 ? 'expense' : 'expenses'} in any month.</>
                   : 'Nothing waiting to be paid back.'}
               </li>
+              {d.invoices.length === 0 && <li>No unpaid invoices.</li>}
             </ul>
+            {!d.bank_sync && <p className={s.note}><a href="/settings#bank">Link your bank</a> to log expenses by themselves.</p>}
           </section>
 
           {d.categories.some((c) => c.spent > 0) && (
@@ -169,7 +170,6 @@ export function Expenses() {
 
           <div className={s.part}>
             <h2 className={s.h2}>Budget by category</h2>
-            <BudgetRings categories={budgeted} cur={cur} />
             {budgeted.length === 0 ? (
               <p className={s.empty}>
                 {d.budget ? 'Your budget note has no limits yet. ' : 'No budget yet. '}
@@ -197,19 +197,18 @@ export function Expenses() {
 
           <SavingsGoals d={d} cur={cur} />
 
+          {d.invoices.length > 0 && (
           <div className={s.part}>
             <h2 className={s.h2}>Unpaid invoices</h2>
-            {d.invoices.length === 0 ? <p className={s.empty}>No unpaid invoices. Bills you owe and invoices you&rsquo;ve sent show here until they&rsquo;re marked paid.</p> : (
-              <>
-                {receivable.length > 0 && <InvoiceList title="Owed to you" items={receivable} today={d.today} vault={d.vault} />}
-                {payable.length > 0 && <InvoiceList title="You owe" items={payable} today={d.today} vault={d.vault} />}
-              </>
-            )}
+            {receivable.length > 0 && <InvoiceList title="Owed to you" items={receivable} today={d.today} vault={d.vault} />}
+            {payable.length > 0 && <InvoiceList title="You owe" items={payable} today={d.today} vault={d.vault} />}
           </div>
+          )}
 
+          {d.reimbursements.items.length > 0 && (
           <div className={s.part}>
             <h2 className={s.h2}>Reimbursements pending</h2>
-            {d.reimbursements.items.length === 0 ? <p className={s.empty}>Nothing waiting to be paid back.</p> : (
+            {(
               <ul data-rows>
                 {d.reimbursements.items.map((e) => (
                   <li key={e.path} className={s.line}>
@@ -223,6 +222,7 @@ export function Expenses() {
               </ul>
             )}
           </div>
+          )}
         </section>
 
         <section className={`${s.right} ${s.part}`} aria-label={`Ledger for ${monthLabel(d.month)}`} data-stale={stale || undefined}>
@@ -324,6 +324,12 @@ function Meter({ c, cur }: { c: Category; cur: string }) {
 
 const GOAL_TONE: Record<Goal['state'], 'due' | 'alert' | 'ok' | undefined> = { on_track: undefined, behind: 'due', past_due: 'alert', reached: 'ok', no_target: undefined };
 
+// "tomorrow (Dec 21)", but just "Jul 8" when the relative word is already the date.
+function when(date: string, today: string): string {
+  const r = relativeDay(date, today); const d = shortDate(date);
+  return r === d ? d : `${r} (${d})`;
+}
+
 function goalStatus(g: Goal, cur: string, today: string): string {
   switch (g.state) {
     case 'reached': return 'Reached';
@@ -346,8 +352,8 @@ function GoalCard({ g, rank, cur, today, vault, budgetPath }: { g: Goal; rank: n
       extra={<span className={s.pill}>#{rank}{g.status !== 'active' ? ` · ${g.status}` : ''}</span>}
     >
       <div ref={ref}>
-        {p && <p className={s.note}>Next: {p.label} {p.amount !== null ? `${money(p.amount, cur)} ` : ''}due {relativeDay(p.due!, today)} ({shortDate(p.due!)})</p>}
-        {g.state !== 'no_target' && !p && g.due && g.state !== 'reached' && <p className={s.note}>Due {relativeDay(g.due, today)} ({shortDate(g.due)})</p>}
+        {p && <p className={s.note}>Next: {p.label} {p.amount !== null ? `${money(p.amount, cur)} ` : ''}due {when(p.due!, today)}</p>}
+        {g.state !== 'no_target' && !p && g.due && g.state !== 'reached' && !g.monthly_needed && <p className={s.note}>Due {when(g.due, today)}</p>}
         {g.note && <p className={s.note}>{g.note}</p>}
         {g.state === 'no_target' && budgetPath && <p className={s.open}><a href={obsidian(vault, budgetPath)}>Open in Obsidian</a> to set an amount</p>}
       </div>

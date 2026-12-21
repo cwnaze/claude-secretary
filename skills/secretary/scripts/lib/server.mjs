@@ -16,6 +16,7 @@
 // POST /api/tts turns text into speech with tts_provider (Kokoro on this computer, or ElevenLabs) and
 // returns the MP3; it writes nothing but a Log.md row when a fallback voice had to read instead.
 
+import { newsRecap } from './news.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -293,6 +294,14 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           const date = url.searchParams.get('date');
           if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, 400, { error: 'bad_date', message: 'date must be YYYY-MM-DD' });
           return json(res, 200, await homeData(cfg, { date, now: clock(), refresh: url.searchParams.get('refresh') === '1' }));
+        }
+        // The News tab (#105): the brief's 24-hour recap, deeper (more stories, every outlet). Reads the
+        // cache the brief filled; ?fetch=1 asks GDELT when that copy is over an hour old. Read only.
+        if (url.pathname === '/api/news') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          const fetchNow = url.searchParams.get('fetch') === '1';
+          return json(res, 200, await newsRecap(cfg.settings, { deep: true, cacheOnly: !fetchNow, deadlineMs: 60000 }));
         }
         if (url.pathname === '/api/contacts') {
           let cfg;

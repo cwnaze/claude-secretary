@@ -319,3 +319,26 @@ test('news: the Settings page shows and saves the news settings, through validat
     for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+test('news: the News tab reads the cache only, deeper, never asking GDELT (#105)', async () => {
+  freshCache();
+  const never = fakeFetch([new Error('must not fetch')]);
+  const empty = await newsRecap(S({ news_topics: ['us'] }), { fetchImpl: never, sleep: noSleep(), cacheOnly: true, deep: true });
+  assert.equal(never.calls.length, 0);
+  assert.deepEqual(empty.topics.map((t) => [t.status, t.stories.length]), [['not_fetched', 0]]);
+
+  let t = Date.now();
+  const now = () => t;
+  await newsRecap(S({ news_topics: ['us'] }), { fetchImpl: fakeFetch([{ body: SAMPLE }]), sleep: noSleep(), now });
+  const brief = await newsRecap(S({ news_topics: ['us'] }), { fetchImpl: never, sleep: noSleep(), now });
+  assert.ok(brief.topics[0].stories.every((st) => !('sources' in st)), 'briefs never carry every outlet');
+
+  t += 3 * 3600000; // older than an hour, still inside the day and a half
+  const deep = await newsRecap(S({ news_topics: ['us'], news_stories_per_topic: 2 }), { fetchImpl: never, sleep: noSleep(), now, cacheOnly: true, deep: true });
+  assert.equal(never.calls.length, 0, 'cache only, even when stale');
+  assert.equal(deep.topics[0].status, 'stale');
+  assert.ok(deep.topics[0].stories.length > 2, 'deep shows more than the brief');
+  const senate = deep.topics[0].stories.find((st) => /Senate/.test(st.headline));
+  assert.equal(senate.sources.length, senate.outlets, 'every outlet');
+  assert.deepEqual(senate.sources.map((x) => x.domain).sort(), ['cnn.com', 'foxnews.com', 'nytimes.com', 'reuters.com']);
+});

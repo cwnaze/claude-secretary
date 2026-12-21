@@ -35,9 +35,12 @@ export function BankPanel({ onSynced, compact = false }: { onSynced?: () => void
   if (err) return <section className={`panel ${s.bank}`} id="bank" aria-labelledby="bank-h"><h2 id="bank-h" className="plabel"><span>bank sync</span></h2><p className="empty">Couldn&rsquo;t read the bank settings from the dashboard server.</p></section>;
   if (!d) return <section className={`panel ${s.bank}`} id="bank" aria-labelledby="bank-h" aria-busy="true"><h2 id="bank-h" className="plabel"><span>bank sync</span></h2><p className="empty">Loading <Busy /></p></section>;
   const status = d.items.length ? `${d.items.length} linked` : d.configured ? 'keys set' : 'not connected';
+  // Inside a Settings fold (compact) it is not a panel of its own: no nested card, the status as a line.
   return (
-    <section className={`panel ${s.bank}`} id="bank" aria-labelledby="bank-h">
-      <h2 id="bank-h" className="plabel"><span>bank sync</span><b>{status}{d.configured ? ` · ${d.env}` : ''}</b></h2>
+    <section className={compact ? s.bank : `panel ${s.bank}`} id={compact ? undefined : 'bank'} aria-labelledby="bank-h">
+      {compact
+        ? <p id="bank-h" className="tag">{status}{d.configured ? ` · ${d.env}` : ''}</p>
+        : <h2 id="bank-h" className="plabel"><span>bank sync</span><b>{status}{d.configured ? ` · ${d.env}` : ''}</b></h2>}
       {!d.configured || editKeys ? (
         <KeysForm d={d} compact={compact} onSaved={() => { setEditKeys(false); load(); }} onCancel={d.configured ? () => setEditKeys(false) : undefined} />
       ) : (

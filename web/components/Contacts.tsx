@@ -68,6 +68,8 @@ export function Contacts() {
     .map((p) => ({ p, f: flag(p, today) }))
     .filter((x): x is { p: Person; f: { text: string; tone: Tone } } => x.f !== null)
     .sort((a, b) => (a.f.tone === b.f.tone ? 0 : a.f.tone === 'alert' ? -1 : 1)), [people, today]);
+  // Letters and the jump bar only once the book is long enough to need them.
+  const long = shown.length > 15;
   const groups = useMemo(() => {
     const m = new Map<string, Person[]>();
     for (const p of shown) { const l = letterOf(p.name); m.set(l, [...(m.get(l) ?? []), p]); }
@@ -147,7 +149,7 @@ export function Contacts() {
             </div>
           )}
 
-          {groups.length > 0 && (
+          {long && groups.length > 0 && (
             <nav className={s.index} aria-label="Jump to letter">
               {groups.map(([l]) => <a key={l} href={`#letter-${l}`}>{l}</a>)}
             </nav>
@@ -155,6 +157,13 @@ export function Contacts() {
 
           {shown.length === 0 ? (
             <p className={`empty ${s.empty}`}>Nobody matches &ldquo;{query.trim()}&rdquo;.</p>
+          ) : !long ? (
+            <div className={s.group}>
+              <h2 className="visually-hidden">Everyone</h2>
+              <ul data-rows>
+                {shown.map((p) => <li key={p.path}><Row p={p} flag={flag(p, today)} current={p.path === selected} onPick={pick} /></li>)}
+              </ul>
+            </div>
           ) : groups.map(([l, list]) => (
             <div key={l} className={s.group}>
               <h2 className={s.letter} id={`letter-${l}`}>{l}</h2>

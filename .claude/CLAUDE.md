@@ -63,7 +63,7 @@ skills/secretary/scripts/lib/
   people.mjs    upsertPeople(): email correspondents → person notes (match, fill-only, skip automated/self)
   views.mjs     read-only views (followupsDue, peopleDue, invoicesDue, expenseSummary, fmtEvents, logRows, dayRecap) for sec + dashboard
   goals.mjs     savings goals (#71): readGoals (`goals:` list, or legacy goal_* keys via legacyGoals), goalView (monthly needed, pace, state), goalsSummary for expenseSummary; new/set/add/migrate for `sec goals`
-  dayplan.mjs   optional day plan (#70, day_planning): parseRoutine, planFromEvents (events → travel → routines → free), planDay for `sec day plan`/briefing-data/GET /api/home, routineBusy for `ics free` and study busyFor
+  dayplan.mjs   optional day plan (#70, day_planning): parseRoutine, planFromEvents (events → travel → routines → free), planDay for `sec day plan`/briefing-data, routineBusy for `ics free` and study busyFor
   timelog.mjs   time tracking (#15): recordTime (append start/finish rows to a `timelog` note per day), sessions, timeStats, timeEstimate, kindOf (time_group_by), dashboardTime for POST /api/timelog
   reflow.mjs    after an early Finish (#73): reflowPlan/reflow trim the block and pull the next work block in or leave the gap free (`sec time reflow`, POST /api/time/reflow); isBreak()
   settings-api.mjs  Settings page: settingsView (redacted feeds, read-only keys), saveSettings (patch changed keys, validateSettings, version check)
@@ -246,7 +246,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
   tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
   never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
-- Reads are open (`GET /api/home|contacts|study|expenses|inbox|features|bank|time|settings|chat`, all
+- Reads are open (`GET /api/home|contacts|study|expenses|inbox|news|features|bank|time|settings|chat`; `/api/news` is the News tab (#105): newsRecap with `deep` (10 stories a topic, every outlet as `sources`) and `cacheOnly` (never asks GDELT; `?fetch=1` lets it when the cache is over an hour old), all
   read-only); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
   (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
   capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must

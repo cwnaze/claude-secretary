@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
-import { FeaturesPanel, InboxKey, ScheduleRow, VoiceKey } from './Features';
+import { InboxKey, ScheduleRow, VoiceKey } from './Features';
 import { ReadAloud } from './ReadAloud';
 import { BankPanel } from './Bank';
 import { VoicePicker } from './VoicePicker';
@@ -363,6 +363,7 @@ export function SettingsForm() {
   const set = (k: string, v: SettingValue) => setDraft((d) => ({ ...d, [k]: v }));
   const backend = String(draft.calendar_backend);
   const apple = String(draft.calendar_apple) === 'macos';
+  const bad = Object.keys(fieldErrors).length > 0;
   const rows = (fields: Field[]) => fields.map((f) => <Row key={f.key} f={f} value={draft[f.key]} text={listText[f.key]} errors={fieldErrors[f.key]} changed={f.key in changes} onValue={set} onText={(k, t) => setListText((x) => ({ ...x, [k]: t }))} />);
 
   return (
@@ -377,14 +378,12 @@ export function SettingsForm() {
           {!view.settings_found && ' That note doesn’t exist yet; saving creates it.'}
         </p>
 
-        <FeaturesPanel />
-
         <form onSubmit={(e) => { e.preventDefault(); save(); }} noValidate>
-          <Section id="permissions" title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
-          <Section title="About you">{rows(PROFILE)}</Section>
-          <Section title="Your day" aside="Used when finding time">{rows(DAY)}</Section>
+          <Section id="permissions" force={bad} title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
+          <Section force={bad} title="About you">{rows(PROFILE)}</Section>
+          <Section force={bad} title="Your day" aside="Used when finding time">{rows(DAY)}</Section>
 
-          <Section id="calendar" title="Calendar">
+          <Section id="calendar" force={bad} title="Calendar">
             {rows([CAL_BACKEND])}
             {backend === 'remote-ics' && (
               <>
@@ -426,7 +425,7 @@ export function SettingsForm() {
             {apple && rows([APPLE_NAMES])}
           </Section>
 
-          <Section id="briefings" title="Automatic briefings" aside="Times for the morning and evening briefs">
+          <Section id="briefings" force={bad} title="Automatic briefings" aside="Times for the morning and evening briefs">
             {rows(BRIEFINGS)}
             <ScheduleRow dirty={dirty.length > 0} />
             <ReadOnly label="Tools a scheduled run may use" hint="Edit in Settings.md. Kept off this page because it decides what an unattended run can do.">
@@ -434,12 +433,12 @@ export function SettingsForm() {
             </ReadOnly>
           </Section>
 
-          <Section id="news" title="News" aside="A balanced look at the last 24 hours">
+          <Section id="news" force={bad} title="News" aside="A balanced look at the last 24 hours">
             {rows([NEWS])}
             {String(draft.news) === 'on' && rows(NEWS_MORE)}
           </Section>
 
-          <Section id="voice" title="Voice" aside="Reading aloud, and talking with the secretary">
+          <Section id="voice" force={bad} title="Voice" aside="Reading aloud, and talking with the secretary">
             {rows([TTS])}
             {String(draft.tts_provider) === 'browser' && rows(TTS_BROWSER)}
             {String(draft.tts_provider) === 'kokoro' && rows(TTS_KOKORO)}
@@ -465,9 +464,9 @@ export function SettingsForm() {
             {String(draft.voice) === 'on' && rows(VOICE_MORE)}
           </Section>
 
-          <Section id="dayplan" title="Day planning" aside="Optional: your routines around the calendar">{rows(DAY_PLAN)}</Section>
+          <Section id="dayplan" force={bad} title="Day planning" aside="Optional: your routines around the calendar">{rows(DAY_PLAN)}</Section>
 
-          <Section id="time" title="Time tracking" aside="Used to size new blocks">
+          <Section id="time" force={bad} title="Time tracking" aside="Used to size new blocks">
             {rows(TIME)}
             <div className={s.row}>
               <div className={s.label}><span>What it has learned</span><small>How long each kind of block really takes against what was planned.</small></div>
@@ -475,7 +474,7 @@ export function SettingsForm() {
             </div>
           </Section>
 
-          <Section id="connections" title="Connections" aside="Connectors are set up inside Claude, not here">
+          <Section id="connections" force={bad} title="Connections" aside="Connectors are set up inside Claude, not here">
             {inboxes.length === 0 ? (
               <>
                 {rows([EMAIL_BACKEND])}
@@ -528,9 +527,9 @@ export function SettingsForm() {
             )}
             {rows(CONNECTIONS)}
           </Section>
-          <div className={s.bankWrap}><BankPanel compact /></div>
-          <Section title="Vault and money">{rows(VAULT)}</Section>
-          <Section title="Dashboard look">{rows(LOOK)}</Section>
+          <Section id="bank" force={bad} title="Bank sync" aside="Expenses from your bank, through Plaid"><div className={s.bankWrap}><BankPanel compact /></div></Section>
+          <Section force={bad} title="Vault and money">{rows(VAULT)}</Section>
+          <Section force={bad} title="Dashboard look">{rows(LOOK)}</Section>
 
           <div className={s.bar} data-dirty={dirty.length > 0 || undefined}>
             <div className={s.status} role="status" aria-live="polite">
@@ -595,12 +594,23 @@ function InboxEditor({ ib, n, saved, onChange, onRemove }: { ib: InboxDraft; n: 
   );
 }
 
-function Section({ id, title, aside, children }: { id?: string; title: string; aside?: string; children: React.ReactNode }) {
+// One settings group, folded shut so the page is a short list of names (#103). A link to its
+// id (#voice, #bank) opens it, and so does a save that failed on one of its fields (`force`).
+function Section({ id, title, aside, force, children }: { id?: string; title: string; aside?: string; force?: boolean; children: React.ReactNode }) {
+  const key = id ?? title.toLowerCase().replace(/[^a-z]+/g, '-');
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const check = () => { if (window.location.hash === `#${key}`) setOpen(true); };
+    check();
+    window.addEventListener('hashchange', check);
+    return () => window.removeEventListener('hashchange', check);
+  }, [key]);
+  useEffect(() => { if (force) setOpen(true); }, [force]);
   return (
-    <section className={s.section} aria-label={title} id={id}>
-      <h2 className={s.h2}>{title}{aside && <small>{aside}</small>}</h2>
-      {children}
-    </section>
+    <details className={s.section} id={key} open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className={s.fold}><h2 className={s.h2}>{title}</h2>{aside && <span className={s.aside}>{aside}</span>}</summary>
+      <div className={s.body}>{children}</div>
+    </details>
   );
 }
 

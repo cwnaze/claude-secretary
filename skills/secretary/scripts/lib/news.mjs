@@ -249,6 +249,9 @@ function summarizeStory(arts) {
   return {
     headline: (arts.find((a) => a.bucket === 'center') ?? arts[0]).title,
     outlets: arts.length, lean, coverage, latest, headlines,
+    // Every outlet's headline, left to right then unrated (the dashboard's News tab; dropped for briefs).
+    sources: [...arts].sort((a, b) => (order[a.bucket] ?? 3) - (order[b.bucket] ?? 3))
+      .map((a) => ({ title: a.title, domain: a.domain, url: a.url, lean: a.lean ?? 'unrated', seen: a.seen })),
     score: arts.length + 2 * sides,
   };
 }
@@ -275,6 +278,8 @@ export function pickStories(stories, n) {
 // ---------- the recap ----------
 
 // opts: { refresh, hours, deadlineMs, now, fetchImpl, sleep, env, spacingMs, timeoutMs, retries }
+// cacheOnly: never ask GDELT, read what the last brief or `sec news` fetched (up to 36 h old).
+// deep: more stories per topic (at least 10) and every outlet's headline (`sources`).
 export async function newsRecap(settings, opts = {}) {
   const env = opts.env ?? process.env;
   const now = opts.now ?? Date.now;
@@ -288,7 +293,7 @@ export async function newsRecap(settings, opts = {}) {
   const staleMs = 36 * 3600000;
   const start = now();
   const deadline = start + (opts.deadlineMs ?? 90000);
-  const perTopic = Math.max(1, Math.min(10, Number(settings.news_stories_per_topic) || 4));
+  const perTopic = Math.max(opts.deep ? 10 : 1, Math.min(10, Number(settings.news_stories_per_topic) || 4));
   const base = gdeltBase(env);
   const table = ratingsTable();
 
@@ -310,7 +315,10 @@ export async function newsRecap(settings, opts = {}) {
     let articles = null; let status = 'ok'; let error; let fetchedAt;
 
     if (cached && !opts.refresh && age < freshMs) { articles = cached.articles; fetchedAt = cached.fetched_at; status = 'cached'; }
-    else {
+    else if (opts.cacheOnly) {
+      if (cached && age < staleMs) { articles = cached.articles; fetchedAt = cached.fetched_at; status = 'stale'; }
+      else status = 'not_fetched';
+    } else {
       for (let attempt = 0; attempt <= retries; attempt++) {
         const wait = Math.max(0, lastRequest() + spacingMs - now());
         if (now() + wait + 1000 > deadline) { error = error ?? 'ran out of time for news'; break; }
@@ -343,7 +351,8 @@ export async function newsRecap(settings, opts = {}) {
       const stories = groupStories(recent, table.ratings);
       const mix = { left: 0, center: 0, right: 0, unrated: 0 };
       for (const a of recent) { const r = ratingFor(a.domain, table.ratings); mix[r ? BUCKET[r] : 'unrated']++; }
-      Object.assign(entry, { articles: recent.length, lean_mix: mix, stories: pickStories(stories, perTopic) });
+      const picked = pickStories(stories, perTopic);
+      Object.assign(entry, { articles: recent.length, lean_mix: mix, stories: opts.deep ? picked : picked.map(({ sources, ...x }) => x) });
     } else entry.stories = [];
     out.topics.push(entry);
   }

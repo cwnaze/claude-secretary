@@ -15,7 +15,7 @@
 /* Pairs end level whatever the data: the shorter panel stretches, its rows stay at the top. */
 .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); align-items: stretch; }
 .pair > :only-child { grid-column: 1 / -1; }
-.notes { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.notes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 
 @media (min-width: 1760px) {
   .main { grid-template-columns: minmax(0, 760px) minmax(0, 1fr); }

@@ -3,14 +3,13 @@
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { TopBar, homeCounts } from '@/components/TopBar';
 import { Dial } from '@/components/Dial';
-import { Agenda, BriefingPanel, EarlyPanel, type Early, HeldPanel, InboxLine, LedgerPanel, NowPanel, PeoplePanel, Stepper, dayName, useStepper } from '@/components/Today';
+import { Agenda, BriefingPanel, EarlyPanel, type Early, HeldPanel, InboxLine, NowPanel, Stepper, dayName, useStepper } from '@/components/Today';
 import { EventDetails } from '@/components/EventDetails';
 import { Loading, Message } from '@/components/Message';
 import { useHome } from '@/lib/useHome';
 import { useApi } from '@/lib/useApi';
 import { type Day, type Placed, type TrackAction, readDay, hhmm, nextWork } from '@/lib/day';
 import type { CalEvent } from '@/lib/types';
-import type { StudyData } from '@/lib/study';
 import { burst, pressed } from '@/lib/sky';
 import s from './page.module.css';
 
@@ -18,16 +17,6 @@ import s from './page.module.css';
 function readDate(): string | null {
   const d = new URLSearchParams(window.location.search).get('date');
   return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
-}
-
-// Study is optional: the probe says whether to fetch it at all.
-function useStudy(): Extract<StudyData, { enabled: true }> | null {
-  const [on, setOn] = useState(false);
-  useEffect(() => {
-    fetch('/api/study?probe=1', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((d) => setOn(d?.enabled === true)).catch(() => {});
-  }, []);
-  const st = useApi<StudyData>(on ? '/api/study' : null);
-  return st.status === 'ready' && st.data.enabled ? st.data : null;
 }
 
 // One column below 1360px: the agenda then sits after the inbox line instead of under the dial.
@@ -53,7 +42,6 @@ export default function Home() {
   useEffect(() => { setDate(readDate()); setReady(true); }, []);
   const [refresh, setRefresh] = useState(0);
   const state = useHome(ready ? date : null, refresh);
-  const study = useStudy();
   const narrow = useNarrow();
 
   // The dashboard's second write (after Settings): one start/finish row in today's Time log note.
@@ -162,15 +150,11 @@ export default function Home() {
           <NowPanel data={data} day={day} today={today} pending={pending} onTrack={track} onOpen={setOpen} onToday={stepper.today} />
           {early && day.isToday && <EarlyPanel key={early.done.key} data={data} early={early} onDone={(changed) => { setEarly(null); if (changed) setRefresh((n) => n + 1); }} />}
           <InboxLine data={data} today={today} />
-          <div className={s.pair}>
+          <div className={`${s.pair} ${s.notes}`}>
             <HeldPanel data={data} today={today} onChanged={() => setRefresh((n) => n + 1)} />
-            <LedgerPanel data={data} study={study} />
+            <BriefingPanel data={data} today={today} />
           </div>
           {narrow && agenda}
-          <div className={`${s.pair} ${s.notes}`}>
-            <BriefingPanel data={data} today={today} />
-            <PeoplePanel data={data} />
-          </div>
         </div>
       </main>
       <EventDetails event={open} vault={data.vault} today={today} onClose={() => setOpen(null)} />

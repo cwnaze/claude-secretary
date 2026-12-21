@@ -3,103 +3,18 @@
 import { useEffect, useState } from 'react';
 import { Confirm, Outcome, RunButton, useAction } from './Action';
 import { useApi } from '@/lib/useApi';
-import { shortDate } from '@/lib/time';
 import s from './SettingsForm.module.css';
 
 // GET /api/features (featuresView in lib/dashboard-actions.mjs).
 export interface Schedule { scheduler: string; supported: boolean; wanted: { kind: string; time: string; times?: string[]; days: number }[]; installed: { kind: string }[]; in_sync: boolean; command: string; remove_command: string }
-interface Features {
-  calendar: { status: string; backend: string; feeds: number; apple: boolean; file?: boolean; permission: string };
-  email: { status: string; inboxes: { name: string; provider: string; key?: string }[]; permission: string };
-  bank: { status: string; env: string; linked: number; last_sync: string | null };
-  study: { status: string; school: string; term_name: string };
-  engram: { status: string; url?: string };
-  time: { status: string; finished: number };
-  day_plan?: { status: string; routines: number };
-  schedule: Schedule;
-}
-
-type Tone = 'ok' | 'muted' | 'waiting' | 'alert';
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const JOB: Record<string, string> = { morning: 'morning brief', evening: 'evening recap', triage: 'inbox triage', bank: 'bank sync', study: 'study scan' };
 // "morning brief at 07:30", "inbox triage at 12:00, 15:00".
 const jobText = (j: Schedule['wanted'][number]) => `${JOB[j.kind] ?? j.kind} at ${(j.times?.length ? j.times : [j.time]).join(', ')}`;
 
-function rows(f: Features): { name: string; state: string; tone: Tone; what: string; href: string; go: string }[] {
-  const keyless = f.email.inboxes.filter((i) => i.key === 'missing').map((i) => i.name);
-  const wanted = f.schedule.wanted.length; const inst = f.schedule.installed.length;
-  return [
-    {
-      name: 'Calendar', href: '#calendar', go: 'Calendar settings',
-      state: f.calendar.status === 'connected' ? 'connected' : f.calendar.status === 'not_set_up' ? 'file missing' : 'on', tone: f.calendar.status === 'not_set_up' ? 'alert' : 'ok',
-      what: [f.calendar.backend === 'connector' ? 'Through a calendar connected in Claude' : 'A calendar file on this computer', f.calendar.feeds ? plural(f.calendar.feeds, 'extra feed') : '', f.calendar.apple ? 'Apple Calendar' : '', `changes: ${f.calendar.permission}`].filter(Boolean).join(' · '),
-    },
-    {
-      name: 'Email inboxes', href: '#connections', go: 'Inboxes',
-      state: f.email.status === 'off' ? 'off' : keyless.length ? 'key missing' : plural(f.email.inboxes.length, 'inbox', 'inboxes'), tone: f.email.status === 'off' ? 'muted' : keyless.length ? 'waiting' : 'ok',
-      what: f.email.inboxes.length ? `${f.email.inboxes.map((i) => `${i.name} (${i.provider === 'resend' ? 'Resend' : 'connector'})`).join(', ')} · sending: ${f.email.permission}` : 'Triage and drafts need a connected inbox or Resend',
-    },
-    {
-      name: 'Bank sync', href: '#bank', go: 'Bank sync',
-      state: f.bank.status === 'linked' ? plural(f.bank.linked, 'bank') + ' linked' : f.bank.status === 'keys_set' ? 'keys set' : 'not connected', tone: f.bank.status === 'linked' ? 'ok' : f.bank.status === 'keys_set' ? 'waiting' : 'muted',
-      what: f.bank.status === 'linked' ? `Plaid ${f.bank.env} · last synced ${f.bank.last_sync ? shortDate(f.bank.last_sync.slice(0, 10)) : 'never'}` : 'Expenses straight from your bank or card, through Plaid',
-    },
-    {
-      name: 'Student support', href: '/study', go: 'Study',
-      state: f.study.status, tone: f.study.status === 'on' ? 'ok' : 'muted',
-      what: f.study.status === 'on' ? [f.study.school, f.study.term_name].filter(Boolean).join(' · ') || 'Exams, study plans and grades' : 'Exams from your calendar, study blocks before each one, grades',
-    },
-    {
-      name: 'engram', href: '/study#engram', go: 'Study',
-      state: f.engram.status === 'detected' ? 'detected' : f.engram.status === 'off' ? 'off' : 'not detected', tone: f.engram.status === 'detected' ? 'ok' : 'muted',
-      what: f.engram.status === 'detected' ? 'Reviews, practice scores and session links on the Study tab' : 'An optional study app; found through ~/.engram.json or engram_home',
-    },
-    {
-      name: 'Day planning', href: '#dayplan', go: 'Day planning',
-      state: f.day_plan?.status ?? 'off', tone: f.day_plan?.status === 'on' ? 'ok' : 'muted',
-      what: f.day_plan?.status === 'on' ? `${plural(f.day_plan.routines, 'routine')} around your calendar · in the morning brief` : 'Optional: wake to bed to the minute, with meals and routines, so blocks never land on them',
-    },
-    {
-      name: 'Time tracking', href: '/time', go: 'How long things take',
-      state: f.time.status, tone: f.time.status === 'on' ? 'ok' : 'muted',
-      what: f.time.status === 'on' ? `${plural(f.time.finished, 'finished block')} logged · Start and Finish on Today` : 'Start and Finish on the block you are in, to size future blocks',
-    },
-    {
-      name: 'Scheduled jobs', href: '#briefings', go: 'Automatic briefings',
-      state: !wanted ? 'none set' : !f.schedule.supported ? 'not here' : f.schedule.in_sync ? 'installed' : inst ? 'out of date' : 'not installed',
-      tone: !wanted ? 'muted' : f.schedule.in_sync ? 'ok' : !f.schedule.supported ? 'muted' : 'waiting',
-      what: wanted ? f.schedule.wanted.map(jobText).join(' · ') : 'Briefs, inbox triage, bank sync and the study scan, run on their own',
-    },
-  ];
-}
-
-// The first panel on Settings: every capability, whether it's on, and where it is set up.
-export function FeaturesPanel() {
-  const st = useApi<Features>('/api/features');
-  if (st.status !== 'ready') return null;
-  return (
-    <section className={s.section} aria-labelledby="features-h" id="features">
-      <h2 id="features-h" className={s.h2}>Features<small>What the secretary can do here</small></h2>
-      <ul className={s.features}>
-        {rows(st.data).map((r) => (
-          <li key={r.name}>
-            <div>
-              <b>{r.name}</b>
-              <span className={s.sub}>{r.what}</span>
-            </div>
-            <span className="tag" data-tone={r.tone === 'muted' ? undefined : r.tone}>{r.state}</span>
-            <a className={s.go} href={r.href}>{r.go}</a>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 // Automatic briefings on this computer: installed or not, and install / remove from here (the
 // same launchd or cron writes as `sec schedule install`), always after a confirm step.
 export function ScheduleRow({ dirty }: { dirty: boolean }) {
-  const st = useApi<Features>('/api/features');
+  const st = useApi<{ schedule: Schedule }>('/api/features');
   const [refresh, setRefresh] = useState<Schedule | null>(null);
   const [ask, setAsk] = useState<'install' | 'remove' | null>(null);
   const run = useAction<{ schedule: Schedule }>('schedule', (d) => { setRefresh(d.schedule); setAsk(null); });

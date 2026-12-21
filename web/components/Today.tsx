@@ -4,9 +4,8 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { burst, pressed } from '@/lib/sky';
 import type { CalEvent, Followup, HomeData, Level } from '@/lib/types';
-import type { StudyData } from '@/lib/study';
 import { type Day, type Placed, type TrackAction, duration, hhmm, trackFor } from '@/lib/day';
-import { addDays, fromCreated, isoWeek, minutesOf, money, monthName, relativeDay, shortDate, unlink } from '@/lib/time';
+import { addDays, fromCreated, isoWeek, minutesOf, relativeDay, shortDate, unlink } from '@/lib/time';
 import { obsidian } from '@/lib/obsidian';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
@@ -271,24 +270,34 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
         <p className={`empty ${s.gapTop}`}>Nothing held: no drafts, nothing due{data.date === today ? ' today' : ''}, nothing blocked.</p>
       ) : (
         <ul className={`rows ${s.gapTop}`} data-rows>
-          {shown.map((r) => (
-            <li key={r.key}>
-              <span>
-                {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
-                <span className="sub">{r.sub}</span>
-              </span>
-              <span className={s.heldActs}>
-                <span className="tag" data-tone={r.tone}>{r.tag}</span>
-                {'dismiss' in r.act
-                  ? <button type="button" className="btn" data-small onClick={() => dismiss((r.act as { dismiss: string }).dismiss)}>Dismiss</button>
-                  : r.act.choices.map((c) => (
-                    <button key={c.status} type="button" className="btn" data-small data-primary={c.status !== 'discarded' || undefined}
+          {shown.map((r) => {
+            const todo = 'path' in r.act && r.act.choices.length === 1 && r.act.choices[0].status === 'done' ? r.act.path : null;
+            return (
+              <li key={r.key} className={todo ? s.todo : undefined}>
+                {todo && (
+                  <button type="button" className={s.check} disabled={!!busy} aria-busy={busy === r.key || undefined}
+                    aria-label={`Mark "${r.title}" done`} title="Mark done" onClick={() => close(r.key, todo, 'done')}>
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
+                  </button>
+                )}
+                <span>
+                  {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
+                  <span className="sub">{r.sub}</span>
+                </span>
+                <span className={s.heldActs}>
+                  <span className="tag" data-tone={r.tone}>{r.tag}</span>
+                  {'dismiss' in r.act && (
+                    <button type="button" className={s.quiet} onClick={() => dismiss((r.act as { dismiss: string }).dismiss)}>Dismiss</button>
+                  )}
+                  {!todo && 'path' in r.act && r.act.choices.map((c) => (
+                    <button key={c.status} type="button" className={c.status === 'discarded' ? s.quiet : 'btn'} data-small={c.status !== 'discarded' || undefined}
                       disabled={!!busy} aria-busy={busy === r.key || undefined}
                       onClick={() => close(r.key, (r.act as { path: string }).path, c.status)}>{c.label}</button>
                   ))}
-              </span>
-            </li>
-          ))}
+                </span>
+              </li>
+            );
+          })}
           {waiting > 0 && (
             <li>
               <span><b>{waiting === 1 ? 'One reply' : `${waiting} replies`} you&rsquo;re waiting on</b><span className="sub">tracked as follow-ups</span></span>
@@ -302,54 +311,6 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
     </section>
   );
 }
-
-/* ---------- Ledger and study ---------- */
-
-export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<StudyData, { enabled: true }> | null }) {
-  const cur = data.spend.currency || 'USD';
-  const total = data.spend.totals_by_currency[cur] ?? 0;
-  const budgeted = data.spend.categories.filter((c) => c.limit);
-  const limit = budgeted.reduce((t, c) => t + (c.limit ?? 0), 0);
-  const spentIn = budgeted.reduce((t, c) => t + c.spent, 0);
-  const ratio = limit > 0 ? spentIn / limit : 0;
-  const over = data.spend.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit);
-  const top = data.spend.categories.find((c) => c.spent > 0);
-  const inv = data.invoices[0];
-  const whole = (n: number) => money(Math.round(n), cur).replace(/\.00$/, '');
-  const lines = [
-    limit > 0 && total !== spentIn && `${money(total, cur)} in all, with unbudgeted spending`,
-    top && `Most on ${top.category}: ${money(top.spent, cur)}`,
-    inv && `${inv.direction === 'receivable' ? 'Owed to you' : 'You owe'} ${money(inv.amount, inv.currency || cur)}, due ${relativeDay(inv.due, data.date)}`,
-    data.spend.reimbursable_outstanding > 0 && `${money(data.spend.reimbursable_outstanding, cur)} to be paid back`,
-  ].filter(Boolean) as string[];
-  const exam = study?.exams[0];
-  const n = study?.next_session;
-  return (
-    <section className={`panel ${s.ledger}`} aria-labelledby="ledger-h">
-      <h2 id="ledger-h" className="plabel"><span>ledger</span><Link href="/expenses">{monthName(data.spend.month)}</Link></h2>
-      <p className={s.fig}><Ticker value={limit > 0 ? spentIn : total} format={whole} />{limit > 0 ? <em> of {whole(limit)}</em> : <em> so far</em>}</p>
-      {limit > 0 && (
-        <div className={s.swatches} data-strip role="img" aria-label={`${money(spentIn, cur)} of ${money(limit, cur)} budget used${ratio > 1 ? ', over budget' : ''}`}>
-          {Array.from({ length: 10 }, (_, i) => <i key={i} data-on={i < Math.round(Math.min(ratio, 1) * 10) || undefined} data-over={ratio > 1 || undefined} />)}
-        </div>
-      )}
-      {over.length > 0 && <p className={s.alertLine}>{over.map((c) => `${cap(c.category)} ${money(c.spent, cur)} of ${money(c.limit!, cur)}`).join(' · ')}</p>}
-      {lines.length > 0 ? <ul className={s.lines}>{lines.map((l) => <li key={l}>{l}</li>)}</ul>
-        : <p className={`empty ${s.lines}`}>{data.spend.count === 0 ? 'Nothing logged this month. Share a receipt with Claude.' : plural(data.spend.count, 'expense')}</p>}
-      {study && (
-        <div className={s.study}>
-          <h2 className="plabel"><span>study</span><Link href="/study">{exam ? exam.course : 'courses'}</Link></h2>
-          {exam ? (
-            <p className={s.bigFig}><Ticker value={exam.days} format={(n) => String(Math.round(n))} /><em> {exam.days === 1 ? 'day' : 'days'} to {exam.title.startsWith(exam.course) ? exam.title.slice(exam.course.length).trim() || exam.title : exam.title}</em></p>
-          ) : <p className={`empty ${s.gapTop}`}>No exams in the next 30 days.</p>}
-          {n && <p className="sub">{n.now ? 'Studying now' : `Next session ${relativeDay(n.start.slice(0, 10), study.today)} ${n.start.slice(11, 16)}`} · {n.title}</p>}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/* ---------- Inbox triage line ---------- */
 
 export function InboxLine({ data, today }: { data: HomeData; today: string }) {
   const tri = data.triage;
@@ -522,7 +483,7 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
   const b = data.briefing;
   const mine = b && b.date === data.date && (b.summary || b.body);
   const secs = mine && b.body ? sections(b.body) : [];
-  const [first, ...rest] = secs;
+  const news = secs.some((x) => /news|last 24 hours/i.test(x.heading || ''));
   return (
     <section className={`panel ${s.brief}`} aria-labelledby="brief-h">
       <h2 id="brief-h" className="plabel">
@@ -532,17 +493,11 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
       {mine ? (
         <>
           {b.summary && <p className={s.lead}>{b.summary}</p>}
-          {b.spoken && <ReadAloud text={b.spoken} label="Read the briefing aloud" />}
-          {first && (
-            <div className={s.section}>
-              {first.heading && <h3 className={s.h3}>{first.heading}</h3>}
-              <Markdown text={first.body} vault={data.vault} />
-            </div>
-          )}
-          {rest.length > 0 && (
+          {b.spoken && <ReadAloud text={b.spoken} label="Read it aloud" />}
+          {secs.length > 0 && (
             <details className={s.fold}>
-              <summary>Rest of the briefing <span className="sub">{rest.map((x) => x.heading).filter(Boolean).join(' · ')}</span></summary>
-              {rest.map((x, i) => (
+              <summary>The whole briefing <span className="sub">{secs.map((x) => x.heading).filter(Boolean).join(' · ')}</span></summary>
+              {secs.map((x, i) => (
                 <div key={i} className={s.section}>
                   {x.heading && <h3 className={s.h3}>{x.heading}</h3>}
                   <Markdown text={x.body} vault={data.vault} />
@@ -550,7 +505,7 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
               ))}
             </details>
           )}
-          <p className={s.more}><a href={obsidian(data.vault, b.path)}>Open {b.title} in Obsidian</a></p>
+          <p className={s.more}>{news && <><Link href="/news">Read the news</Link> · </>}<a href={obsidian(data.vault, b.path)}>Open in Obsidian</a></p>
         </>
       ) : (
         <p className={`empty ${s.gapTop}`}>
@@ -562,29 +517,6 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
   );
 }
 
-
-export function PeoplePanel({ data }: { data: HomeData }) {
-  const people = [
-    ...data.people.birthdays.map((p) => ({ key: `b-${p.path}`, path: p.path, name: p.name, line: p.in_days === 0 ? 'birthday today' : `birthday ${relativeDay(p.date, data.date)}`, tone: p.in_days === 0 ? 'accent' : 'due', tag: p.in_days === 0 ? 'today' : 'soon' })),
-    ...data.people.reconnect.map((p) => ({ key: `r-${p.path}`, path: p.path, name: p.name, line: p.last_contact ? `last in touch ${shortDate(p.last_contact)}` : 'no contact logged yet', tone: 'waiting', tag: 'reconnect' })),
-  ];
-  if (!people.length) return null;
-  return (
-    <section className="panel" aria-labelledby="people-h">
-      <h2 id="people-h" className="plabel"><span>people</span><Link href="/contacts">{people.length} this week</Link></h2>
-      <ul className={`rows ${s.gapTop}`} data-rows>
-        {people.slice(0, 4).map((p) => (
-          <li key={p.key}>
-            <span><a href={obsidian(data.vault, p.path)}><b>{p.name}</b></a><span className="sub">{p.line}</span></span>
-            <span className="tag" data-tone={p.tone}>{p.tag}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-/* ---------- The dial panel's frame: label, stepper, day title ---------- */
 
 export function useStepper(data: HomeData, today: string, go: (d: string | null) => void) {
   return { prev: () => go(addDays(data.date, -1) === today ? null : addDays(data.date, -1)), next: () => go(addDays(data.date, 1) === today ? null : addDays(data.date, 1)), today: () => go(null) };

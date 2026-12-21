@@ -12,6 +12,7 @@ export const SECTIONS = [
   { href: '/contacts', label: 'Contacts' },
   { href: '/expenses', label: 'Expenses' },
   { href: '/study', label: 'Study' },
+  { href: '/news', label: 'News' },
   { href: '/settings', label: 'Settings' },
 ] as const;
 

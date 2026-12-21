@@ -1,0 +1,29 @@
+/* The News tab: one column of topic panels; each story folds open to every outlet's headline. */
+.main { display: flex; flex-direction: column; gap: var(--gap); max-width: 1040px; }
+.pagehead { margin-bottom: 4px; }
+.topic { min-width: 0; }
+.stories { list-style: none; margin: 6px 0 0; padding: 0; }
+.story { border-top: 1px solid var(--seam); }
+.story:first-child { border-top: 0; }
+.story summary {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 12px;
+  padding: 14px 0; cursor: pointer; list-style: none;
+}
+.story summary::-webkit-details-marker { display: none; }
+.head { min-width: 0; max-width: 70ch; }
+.head b { display: block; font-weight: 600; color: var(--body); text-wrap: pretty; overflow-wrap: anywhere; }
+.head :global(.sub) { display: block; margin-top: 3px; }
+.story summary:hover b { color: var(--headline); }
+.story summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.sources { list-style: none; margin: 0 0 14px; padding: 4px 0 4px 16px; border-left: 1px solid var(--seam); display: flex; flex-direction: column; gap: 10px; }
+.sources li { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 2px 12px; align-items: baseline; }
+.sources a { color: var(--body); text-decoration: none; overflow-wrap: anywhere; max-width: 70ch; }
+.sources a:hover { color: var(--headline); text-decoration: underline; text-underline-offset: 3px; }
+.domain { grid-column: 2; color: var(--muted); font-size: 13px; }
+.lean { font: 400 11px/1.6 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.lean[data-lean='center'] { color: var(--headline); }
+.actions { margin-top: 14px; }
+.foot { color: var(--muted); font-size: 13px; max-width: 70ch; display: flex; flex-direction: column; gap: 8px; margin: 4px 4px 0; }
+.link { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.link:hover { color: var(--headline); }
+@media (max-width: 760px) { .sources li { grid-template-columns: minmax(0, 1fr); } .domain { grid-column: 1; } }

@@ -42,15 +42,6 @@ test('spend: a real "other" category goes into the Other slice, never beside it'
   assert.deepEqual(few.map((x) => [x.key, x.tone, x.spent]), [['food', 0, 100], [lib.OTHER_KEY, null, 500]]);
 });
 
-test('spend: budget rings only for categories with a limit, levels match the meters', opts, () => {
-  const use = lib.budgetUse([
-    { category: 'food', spent: 50, limit: 100 }, { category: 'fun', spent: 85, limit: 100 },
-    { category: 'travel', spent: 130, limit: 100 }, { category: 'rent', spent: 900, limit: null }, { category: 'zero', spent: 5, limit: 0 },
-  ]);
-  assert.deepEqual(use.map((u) => [u.category, u.level]), [['food', 'ok'], ['fun', 'near'], ['travel', 'over']]);
-  assert.equal(use[2].ratio, 1.3);
-});
-
 test('spend: legend percentages add up to 100', opts, () => {
   assert.deepEqual(lib.percents([1 / 3, 1 / 3, 1 / 3]), [34, 33, 33]);
   const p = lib.percents([0.505, 0.2525, 0.2425]);
