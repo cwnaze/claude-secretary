@@ -15,6 +15,7 @@ import { collectEvents, calendarFile } from './calendar.mjs';
 import { syncOnce } from './connector-cal.mjs';
 import { timeStats, timeRecords } from './timelog.mjs';
 import { reflow, ReflowError } from './reflow.mjs';
+import { applyDayPlan, DayPlanError } from './dayplan.mjs';
 import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
 import { scrub as scrubResend } from './resend.mjs';
@@ -366,11 +367,33 @@ async function timeReflow(cfg, body, { now }) {
   return { ...rest, published: pub ? pub.status === 0 : false };
 }
 
+// The day plan's changes on Today (#101): same lib function and gate as `sec day apply`. The
+// confirm step shows the server's own dry run; the yes carries its change_id, and a plan that has
+// changed since is refused (409 "changed") so a yes never applies other changes.
+async function dayApply(cfg, body, { now }) {
+  fields(body, ['date', 'expect', 'dry_run', 'confirmed']);
+  const date = text(body, 'date', { required: true, re: /^\d{4}-\d{2}-\d{2}$/ });
+  const expect = text(body, 'expect', { max: 40, re: /^[0-9a-f]{12}$/ }) || null;
+  const dryRun = flag(body, 'dry_run');
+  if (!dryRun && !expect) throw new ActionError(400, 'missing', 'expect is required: confirm the changes that were shown');
+  let r;
+  try {
+    r = await applyDayPlan(cfg, date, { dryRun, expect, confirmed: flag(body, 'confirmed'), ...(now ? { now } : {}) });
+  } catch (e) {
+    if (e instanceof DayPlanError) throw new ActionError(409, e.code, e.message);
+    throw e;
+  }
+  if (dryRun || !r.applied) return r;
+  const pub = hasPublish(cfg.settings) ? publishLogged(cfg, `day plan ${date}`) : null;
+  const { file, backup, ...rest } = r;
+  return { ...rest, published: pub ? pub.status === 0 : false };
+}
+
 // ---------- dispatch ----------
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'schedule', 'time/reflow', 'calendar/connector-sync',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'schedule', 'time/reflow', 'day/apply', 'calendar/connector-sync',
 ];
 
 export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
@@ -392,6 +415,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
       case 'voice/key': return voiceKey(cfg, body);
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
+      case 'day/apply': return await dayApply(cfg, body, { now });
       // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing
       // written to the calendar or the vault. One at a time, at most every 30 seconds.
       case 'calendar/connector-sync': {

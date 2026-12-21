@@ -59,7 +59,7 @@ export const LIMITS = {
 // back as proposals instead, so `ask` can show Confirm. (The guard hook and sec's own gate stop
 // these too; this keeps the session from even trying.)
 export const DENIED_SEC = [
-  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec time reflow *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
+  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec time reflow *)', 'Bash(sec day apply)', 'Bash(sec day apply *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
   // Keys, linking and unlinking banks, setup, the dashboard server, the scheduler, hosting, updates
   // and the audit log are never touched from a browser page. Reading settings (`sec config`,
@@ -202,7 +202,7 @@ export function voicePrompt(settings) {
     '',
     'Calendar changes:',
     `- ${cal}`,
-    '- Never run `sec ics add|update|delete|merge|publish`, `sec time reflow`, `sec study plan --book` or `sec study reschedule` yourself; those commands are blocked here.',
+    '- Never run `sec ics add|update|delete|merge|publish`, `sec time reflow`, `sec day apply`, `sec study plan --book` or `sec study reschedule` yourself; those commands are blocked here. `sec day plan` (read only) shows what the day plan would change; the user makes those changes from the Today page\'s day plan or in Claude Code.',
     ...(proposals ? [
       '- To make a change, say in one sentence exactly what will change, then end the reply with one line holding a proposal, for example:',
       '  <proposal>{"action":"add","summary":"Dentist","start":"2026-12-14T15:00","end":"2026-12-14T16:00"}</proposal>',

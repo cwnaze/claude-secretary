@@ -346,6 +346,7 @@ export function classifySecArgs(args, { appended = false } = {}) {
   if (cmd === 'init') return settingsChange(flags, multi.set);
   if (cmd === 'ics' && ['add', 'update', 'delete'].includes(sub)) return { action: 'manage_calendar', confirmed }; // no dry run for these
   if (cmd === 'time' && sub === 'reflow') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed }; // moves blocks (#73)
+  if (cmd === 'day' && sub === 'apply') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed }; // adds, moves and trims events (#101)
   if (cmd === 'ics' && sub === 'merge') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed }; // deletes events (#72)
   if (cmd === 'ics' && sub === 'publish') return flags['dry-run'] ? null : { action: 'manage_calendar', confirmed: true }; // sec only refuses publish when off
   // Study plans write calendar events: `plan` only with --book (without it, a dry-run proposal),

@@ -29,7 +29,7 @@ import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
 import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
-import { planDay, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
+import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
 import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
@@ -89,7 +89,11 @@ Savings goals (a goals: list in the budget note)
   news topics                     The preset topics and the ones you picked
 Day planning (day_planning: on, off by default; day_wake / day_bed / day_routines / day_travel_min)
   day plan [date] [--busy-json F] The whole day from wake to bed, to the minute: events, travel, routines, free
-                                 time, and conflicts it can't solve (a meeting over lunch). Reads only
+                                 time; the changes the calendar needs (routine and travel events to add, flexible
+                                 blocks to move or trim) and conflicts it can't fix, each with a suggestion. Reads only
+  day apply [date] [--dry-run] [--expect ID] [--confirmed] [--publish]
+                                 Make the plan's changes in the remote-ics calendar (permission_manage_calendar;
+                                 --expect: the change_id the user saw, refused if the plan changed since)
 Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
                                  Log a start; --event fills the task and planned length from today's calendar
@@ -733,8 +737,22 @@ async function main() {
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
     case 'day': {
-      if (sub !== 'plan') throw new Error('Usage: day plan [date] [--busy-json FILE]');
+      if (sub !== 'plan' && sub !== 'apply') throw new Error('Usage: day plan [date] [--busy-json FILE] | day apply [date] [--dry-run] [--expect ID] [--confirmed] [--publish]');
       const d = rest[0] ? formatLocal(parseWhen(rest[0], tz), tz).slice(0, 10) : todayIn(tz);
+      if (sub === 'apply') {
+        // Same gate as `sec ics add|update` (exit 3 off, 4 ask without --confirmed); the guard treats it as a calendar write.
+        let r;
+        try {
+          r = await applyDayPlan(cfg, d, { dryRun: !!flags['dry-run'], confirmed: !!flags.confirmed, expect: flags.expect && flags.expect !== true ? String(flags.expect) : null });
+        } catch (e) {
+          if (e instanceof GateError) throw gateExit(e);
+          if (e instanceof DayPlanError) throw new Exit(1, e.message);
+          throw e;
+        }
+        const pub = r.applied ? afterWrite(cfg, flags, `day plan ${d}`) : null;
+        out({ ...r, ...(r.applied ? { published: pub ? pub.status === 0 : false, publish: pub || undefined } : {}) });
+        return;
+      }
       const extra = flags['busy-json'] ? extraEvents(JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8')), tz) : null;
       const p = await planDay(cfg, d, { extra });
       out(p);
