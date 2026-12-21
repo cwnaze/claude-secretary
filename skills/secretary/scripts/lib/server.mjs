@@ -29,6 +29,7 @@ import { dashboardTime, TimeError } from './timelog.mjs';
 import { studyData } from './study.mjs';
 import { plaidSummary } from './plaid.mjs';
 import { createChatManager, chatView, ChatError, LIMITS as CHAT_LIMITS } from './chat.mjs';
+import { newsRecap } from './news.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
 import { synthesize, ttsView, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
 import { DEFAULT_PORT, createVersionCheck } from './running.mjs';
@@ -321,6 +322,13 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           return json(res, 200, inboxData(cfg));
+        }
+        if (url.pathname === '/api/news') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          // The News tab (#105): what `sec news --cached` returns. Only the cache the morning brief or
+          // `sec news` filled; a page load never makes a GDELT request.
+          return json(res, 200, await newsRecap(cfg.settings, { cacheOnly: true, now: clock }));
         }
         if (url.pathname === '/api/chat') {
           let cfg;

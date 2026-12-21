@@ -25,6 +25,7 @@ import {
 } from './plaid.mjs';
 import { createLinkServer } from './plaid-link.mjs';
 import { logAction } from './vault.mjs';
+import { followupDone, markDraft, dismissBlocked, HeldError } from './held.mjs';
 import { formatLocal } from './tz.mjs';
 import fs from 'node:fs';
 
@@ -366,11 +367,39 @@ async function timeReflow(cfg, body, { now }) {
   return { ...rest, published: pub ? pub.status === 0 : false };
 }
 
+// ---------- Held for you (#107): close a follow-up or a draft, dismiss a blocked action ----------
+// These edit one note's frontmatter in place (or, for a dismissal, a file in the cache) and add a
+// Log.md row. Nothing is sent, so there is no permission gate: "sent" means the user sent the draft
+// themselves. The note must be one of the panel's own items (lib/held.mjs).
+
+const NOTE_PATH = { max: 400, required: true };
+
+function heldFollowupDone(cfg, body, { now }) {
+  fields(body, ['path']);
+  return followupDone(cfg, text(body, 'path', NOTE_PATH), { via: 'dashboard', ...(now ? { now } : {}) });
+}
+
+function heldDraft(cfg, body, { now }) {
+  fields(body, ['path', 'status']);
+  const p = text(body, 'path', NOTE_PATH);
+  const status = text(body, 'status', { required: true, re: /^(sent|discarded)$/ });
+  return markDraft(cfg, p, status, { via: 'dashboard', ...(now ? { now } : {}) });
+}
+
+function heldDismiss(cfg, body, { now }) {
+  fields(body, ['when', 'action', 'target']);
+  const when = text(body, 'when', { required: true, max: 25, re: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/ });
+  const action = text(body, 'action', { required: true, max: 60, re: /^[a-z][a-z0-9_]*$/ });
+  const target = text(body, 'target', { max: 400 }); // can be empty, as in Log.md
+  return dismissBlocked(cfg, { when, action, target }, { ...(now ? { now } : {}) });
+}
+
 // ---------- dispatch ----------
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
   'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'schedule', 'time/reflow', 'calendar/connector-sync',
+  'held/followup-done', 'held/draft', 'held/dismiss',
 ];
 
 export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
@@ -392,6 +421,9 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
       case 'voice/key': return voiceKey(cfg, body);
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
+      case 'held/followup-done': return heldFollowupDone(cfg, body, { now });
+      case 'held/draft': return heldDraft(cfg, body, { now });
+      case 'held/dismiss': return heldDismiss(cfg, body, { now });
       // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing
       // written to the calendar or the vault. One at a time, at most every 30 seconds.
       case 'calendar/connector-sync': {
@@ -403,6 +435,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
     }
   } catch (e) {
     if (e instanceof ActionError) throw e;
+    if (e instanceof HeldError) throw new ActionError(e.status, e.code, e.message);
     if (e instanceof GateError) {
       throw e.code === 'permission_off'
         ? new ActionError(403, 'permission_off', `Changing your calendar is off (permission_manage_calendar). Set it to Ask or Auto in Settings to book from here.`)

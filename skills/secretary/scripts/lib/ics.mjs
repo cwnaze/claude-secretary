@@ -254,11 +254,14 @@ export function occurrences(cal, fromMs, toMs, defaultTz, { source = 'main' } = 
       status: ev.status, transparent: ev.transp === 'TRANSPARENT', ours: ev.ours, source,
       recurring: !!ev.rrule || !!ev.recurrenceId,
     };
-    const push = (ms) => {
+    // A series occurrence also carries its original start (the RECURRENCE-ID of a moved one), so
+    // another source's copy of that occurrence can be matched after a move (connector-cal.mjs).
+    const push = (ms, originalStart) => {
       const end = ms + len;
-      if (end > fromMs && ms < toMs) out.push({ ...base, start: ms, end });
+      if (end > fromMs && ms < toMs) out.push({ ...base, start: ms, end, ...(originalStart != null ? { originalStart } : {}) });
     };
-    if (!ev.rrule || ev.recurrenceId) { push(st.ms); continue; }
+    if (ev.recurrenceId) { push(st.ms, parseDateProp(ev.recurrenceId, defaultTz)?.ms ?? null); continue; }
+    if (!ev.rrule) { push(st.ms); continue; }
     const rule = parseRrule(ev.rrule);
     const ex = new Set();
     for (const p of ev.exdates) for (const v of p.value.split(',')) {
@@ -275,7 +278,7 @@ export function occurrences(cal, fromMs, toMs, defaultTz, { source = 'main' } = 
       if (ms > until || n >= count || ms >= toMs) break;
       n++;
       if (ex.has(ms) || ov.has(ms)) continue;
-      push(ms);
+      push(ms, ms);
     }
   }
   out.sort((a, b) => a.start - b.start);

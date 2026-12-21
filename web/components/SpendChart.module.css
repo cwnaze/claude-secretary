@@ -1,4 +1,4 @@
-/* #63: spending split donut and budget rings on the Expenses page. Tokens only, no palette hex. */
+/* #63: the spending split donut on the Expenses page. Tokens only, no palette hex. */
 .split { display: grid; grid-template-columns: minmax(120px, 168px) minmax(0, 1fr); align-items: center; gap: 22px; margin-top: 12px; }
 .donut { width: 100%; height: auto; display: block; }
 .track { fill: none; stroke: var(--seam); stroke-width: 16; }
@@ -11,19 +11,7 @@
 .swatch { width: 10px; height: 10px; border-radius: 3px; }
 .amt { font-weight: 600; white-space: nowrap; color: var(--body); text-align: right; }
 .pct { font: 400 12px/1.4 var(--mono); color: var(--muted); text-align: right; }
-
-.rings { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 14px 10px; margin: 12px 0 4px; }
-.rings li { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 2px; min-width: 0; }
-.ring { width: 52px; height: 52px; }
-.ringTrack { fill: none; stroke: var(--seam); stroke-width: 5; }
-.ringFill { fill: none; stroke: var(--headline); stroke-width: 5; stroke-linecap: round; }
-.rings li[data-level='near'] .ringFill { stroke: var(--accent); }
-.rings li[data-level='over'] .ringFill { stroke: var(--alert); }
-.ringPct { text-anchor: middle; dominant-baseline: central; font: 600 10px/1 var(--sans); fill: var(--body); }
-.ringName { font-weight: 600; font-size: 13px; color: var(--body); overflow-wrap: anywhere; }
-.ringWords { font-size: 12px; color: var(--muted); }
-.rings li[data-level='near'] .ringWords { color: var(--accent); font-weight: 600; }
-.rings li[data-level='over'] .ringWords { color: var(--alert); font-weight: 600; }
+.folded { margin-top: 8px; padding-left: 20px; font-size: 13px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
 
 @media (max-width: 520px) { .split { grid-template-columns: minmax(0, 1fr); justify-items: center; } .donut { max-width: 180px; } .split figcaption { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { .arc { transition: none; } }

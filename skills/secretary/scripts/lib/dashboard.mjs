@@ -13,7 +13,9 @@ import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
 import { planDay, dayPlanningOn } from './dayplan.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
 import { plaidSummary } from './plaid.mjs';
-import { speakable, MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
+import { MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
+import { briefingSpeech, spokenTriage, withoutSpokenSection } from './speech-script.mjs';
+import { dismissedKeys, rowKey } from './held.mjs';
 
 // First prose paragraph of a note body: skips headings, callouts, lists and embeds.
 export function leadParagraph(body) {
@@ -54,15 +56,21 @@ function datedNotes(cfg, type, prefix, date) {
 }
 const latestDated = (cfg, type, prefix, date) => datedNotes(cfg, type, prefix, date)[0] || null;
 
-// The latest briefing on or before `date`. `spoken` is the whole brief as plain words, for Read aloud
-// (lib/tts.mjs speakable()); with full: true, `text` is the note's whole body (for `sec speak`).
+// The latest briefing on or before `date`. `spoken` is what Read aloud says (#109): the brief's own
+// "Read aloud" callout when it has one, else a script made from its sections (lib/speech-script.mjs).
+// The callout is left out of `body`, so the page doesn't show it twice. With full: true, `text` is the
+// note's whole body.
 export function latestBriefing(cfg, date, { full = false } = {}) {
   const hit = latestDated(cfg, 'briefing', 'Briefing', date);
   if (!hit) return null;
   const body = noteBody(cfg, hit.n);
-  const spoken = body ? speakable(body).slice(0, MAX_SPOKEN) : null;
-  return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: body ? leadParagraph(body) : null, body: body ? briefingRest(body) : null, spoken: spoken || null, ...(full ? { text: body || '' } : {}) };
+  const spoken = body ? briefingSpeech(body, { settings: cfg.settings, data: { kind: hit.n.kind, date: hit.n.date ?? hit.d }, title: hit.n.title }).slice(0, MAX_SPOKEN) : null;
+  const shown = body ? withoutSpokenSection(body) : null;
+  return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: shown ? leadParagraph(shown) : null, body: shown ? briefingRest(shown) : null, spoken: spoken || null, ...(full ? { text: body || '' } : {}) };
 }
+
+// What Read aloud says for a triage note: its buckets as sentences, times and symbols in words.
+export const triageSpeech = (body, today) => spokenTriage(triageBuckets(body, Infinity), { lead: leadParagraph(body) || '', today });
 
 // ---------- inbox triage ----------
 
@@ -235,6 +243,8 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
   const log = logRows(cfg, day);
   const spend = expenseSummary(cfg, day.slice(0, 7));
+  // Blocked actions the user dismissed from Held for you (#107); Log.md still has them.
+  const dismissed = dismissedKeys(cfg);
 
   return {
     date: day,
@@ -257,7 +267,7 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
     drafts,
-    blocked: log.filter((r) => r.status === 'blocked'),
+    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))),
     sent_today: log.filter((r) => r.status === 'done').length,
     followups: followupsDue(cfg, 0, day),
     people: peopleDue(cfg, 7, day),
@@ -427,7 +437,7 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   let triage = null;
   if (head) {
     const body = noteBody(cfg, head.n);
-    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [], spoken: body ? speakable(body).slice(0, MAX_SPOKEN) || null : null };
+    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [], spoken: body ? triageSpeech(body, head.d).slice(0, MAX_SPOKEN) || null : null };
   }
   const history = older.slice(0, 10).map(({ n, d }) => {
     const body = noteBody(cfg, n);

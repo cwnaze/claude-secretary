@@ -37,10 +37,12 @@ import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, cl
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { synthesize, ttsView, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
 import { playAudio, findPlayer } from './lib/audio.mjs';
-import { latestBriefing } from './lib/dashboard.mjs';
+import { latestBriefing, triageSpeech } from './lib/dashboard.mjs';
+import { briefingSpeech } from './lib/speech-script.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
 import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
+import { followupDone, markDraft, relFromRef } from './lib/held.mjs';
 import { newsRecap, newsTopics, newsOn, validateNewsSettings, PRESETS as NEWS_PRESETS } from './lib/news.mjs';
 import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
@@ -68,6 +70,10 @@ Vault notes
   log --action A [--target T] [--summary S] [--status S]
 Views
   followups due [--days 0]
+  followups done <path>           Mark an open follow-up done (status: done, completed: today), in place
+  drafts [list]                   Drafts held for you (status draft)
+  drafts sent|discard <path>      You sent a held draft yourself (status: sent, sent_by: user) or don't want it
+                                 (status: discarded). Edits the note in place; sends nothing
   people due [--days 14]
   people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--bio TEXT] [--dry-run] [--confirmed]
                 --stdin  reads a JSON array of {email, name, date, org, role, bio} instead
@@ -83,10 +89,11 @@ Savings goals (a goals: list in the budget note)
   goals migrate --dry-run|--confirmed   Rewrite old goal_* keys into the goals: list (backup first)
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
                                  --recap adds what got done that day (log, completed follow-ups, new notes)
-  news [--topic T] [--stories N] [--refresh] [--timeout SEC]
+  news [--topic T] [--stories N] [--refresh|--cached] [--timeout SEC]
                                  Last 24 hours per news topic (news_topics, news_custom_topics) from GDELT, outlets
                                  tagged left/center/right by AllSides ratings; cached 60 min, last good result if
-                                 GDELT is slow or down. --topic: one preset key or your own phrase
+                                 GDELT is slow or down. --topic: one preset key or your own phrase. --cached: only
+                                 what is already saved (up to 36 h old), never a GDELT request (the News tab)
   news topics                     The preset topics and the ones you picked
 Day planning (day_planning: on, off by default; day_wake / day_bed / day_routines / day_travel_min)
   day plan [date] [--busy-json F] The whole day from wake to bed, to the minute: events, travel, routines, free
@@ -668,7 +675,18 @@ async function main() {
       out({ logged: true }); return;
     }
 
-    case 'followups': out(followupsDue(cfg, Number(flags.days ?? 0))); return;
+    case 'followups': {
+      if (sub === 'done') { if (!rest[0]) throw new Error('Usage: followups done <path>'); out(followupDone(cfg, relFromRef(cfg, rest[0]))); return; }
+      out(followupsDue(cfg, Number(flags.days ?? 0))); return;
+    }
+    case 'drafts': {
+      if (!sub || sub === 'list') {
+        out(findNotes(cfg, { type: 'draft', where: { status: 'draft|' } }).map((n) => ({ path: n.path, title: n.title, to: n.to, subject: n.subject, channel: n.channel || 'email', created: n.created })));
+        return;
+      }
+      if ((sub === 'sent' || sub === 'discard') && rest[0]) { out(markDraft(cfg, relFromRef(cfg, rest[0]), sub === 'sent' ? 'sent' : 'discarded')); return; }
+      throw new Error('Usage: drafts [list] | drafts sent|discard <path>');
+    }
     case 'people': {
       if (sub === 'upsert') {
         let items;
@@ -724,7 +742,8 @@ async function main() {
         out({ enabled: newsOn(s), presets: Object.entries(NEWS_PRESETS).map(([key, p]) => ({ key, label: p.label })), picked: newsTopics(s).map(({ key, label, custom }) => ({ key, label, custom })) });
         return;
       }
-      if (sub) throw new Error('Usage: news [--topic T] [--stories N] [--refresh] [--timeout SEC] | news topics');
+      if (sub) throw new Error('Usage: news [--topic T] [--stories N] [--refresh|--cached] [--timeout SEC] | news topics');
+      if (flags.refresh && flags.cached) throw new Error('--refresh and --cached together make no sense: pick one');
       let ns = s;
       if (flags.topic && flags.topic !== true) {
         const t = String(flags.topic).trim();
@@ -737,7 +756,7 @@ async function main() {
       const timeout = flags.timeout !== undefined ? Number(flags.timeout) : 90;
       if (!Number.isFinite(timeout) || timeout < 5 || timeout > 600) throw new Error('--timeout must be 5 to 600 seconds');
       const fast = process.env.SECRETARY_GDELT_API_URL && process.env.SECRETARY_NEWS_FAST === '1'; // tests: no 5 s spacing
-      out(await newsRecap(ns, { refresh: !!flags.refresh, deadlineMs: timeout * 1000, ...(fast ? { spacingMs: 0, sleep: async () => {}, timeoutMs: 3000 } : {}) }));
+      out(await newsRecap(ns, { refresh: !!flags.refresh, cacheOnly: !!flags.cached, deadlineMs: timeout * 1000, ...(fast ? { spacingMs: 0, sleep: async () => {}, timeoutMs: 3000 } : {}) }));
       return;
     }
 
@@ -802,26 +821,33 @@ async function speakCommand(cfg, sub, rest, flags) {
     out({ ...ttsView(cfg), player: p ? path.basename(p[0]) : null }); return;
   }
   // What to read: positional words, --text, --stdin, --note or --briefing.
-  let text = ''; let source = 'text';
+  // A briefing or triage note is read as its spoken script (#109), already plain words.
+  let text = ''; let source = 'text'; let plain = false;
   if (sub) text = [sub, ...rest].join(' ');
   else if (str(flags.text)) text = str(flags.text);
   else if (flags.stdin) text = readStdin();
   else if (str(flags.note)) {
     const f = resolveNotePath(cfg, str(flags.note));
-    text = readNoteText(fs.readFileSync(f, 'utf8')).body; source = path.relative(cfg.vault, f);
+    const note = readNoteText(fs.readFileSync(f, 'utf8'));
+    const title = path.basename(f, '.md');
+    const type = String(note.data.type ?? '');
+    if (type === 'briefing') { text = briefingSpeech(note.body, { settings: cfg.settings, data: note.data, title }); plain = true; }
+    else if (type === 'triage') { text = triageSpeech(note.body, String(note.data.date ?? title.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '').slice(0, 10) || undefined); plain = true; }
+    else text = note.body;
+    source = path.relative(cfg.vault, f);
   } else if (flags.briefing !== undefined) {
     const want = str(flags.briefing);
     if (want && !/^\d{4}-\d{2}-\d{2}$/.test(want)) throw new Error('--briefing takes a date (YYYY-MM-DD), or nothing for the latest');
-    const b = latestBriefing(cfg, want || todayIn(cfg.settings.timezone), { full: true });
+    const b = latestBriefing(cfg, want || todayIn(cfg.settings.timezone));
     if (!b || (want && b.date !== want)) throw new Error(want ? `No briefing for ${want}.` : 'No briefing yet. Ask for one first.');
-    text = b.text; source = b.path;
+    text = b.spoken || ''; source = b.path; plain = true;
   } else throw new Error('Usage: speak [TEXT] [--text T | --stdin | --note PATH | --briefing [DATE]] [--out FILE] [--no-play]');
   const provider = str(flags.provider);
   if (provider && !TTS_PROVIDERS.includes(provider)) throw new Error(`--provider must be ${TTS_PROVIDERS.join(', ')}`);
   const key = elevenKey(cfg.pointer).key;
   let r;
   try {
-    r = await synthesize(cfg, text, { ...(provider ? { provider } : {}) });
+    r = await synthesize(cfg, text, { ...(provider ? { provider } : {}), ...(plain ? { plain: true } : {}) });
   } catch (e) {
     if (e instanceof TtsError) throw new Error(scrubElevenKey(e.message, key));
     throw e;

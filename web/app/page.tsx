@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { TopBar, homeCounts } from '@/components/TopBar';
 import { Dial } from '@/components/Dial';
-import { Agenda, BriefingPanel, DayPlanPanel, EarlyPanel, type Early, HeldPanel, InboxLine, LedgerPanel, NowPanel, PeoplePanel, Stepper, dayName, useStepper } from '@/components/Today';
+import { Agenda, BriefingPanel, DayPlanPanel, EarlyPanel, type Early, GlanceLine, HeldPanel, InboxLine, NowPanel, Stepper, dayName, useStepper } from '@/components/Today';
 import { EventDetails } from '@/components/EventDetails';
 import { Loading, Message } from '@/components/Message';
 import { useHome } from '@/lib/useHome';
@@ -163,15 +163,11 @@ export default function Home() {
           {early && day.isToday && <EarlyPanel key={early.done.key} data={data} early={early} onDone={(changed) => { setEarly(null); if (changed) setRefresh((n) => n + 1); }} />}
           {day.isToday || data.day_plan ? <DayPlanPanel data={data} nowMin={day.nowMin} /> : null}
           <InboxLine data={data} today={today} />
-          <div className={s.pair}>
-            <HeldPanel data={data} today={today} />
-            <LedgerPanel data={data} study={study} />
-          </div>
+          <HeldPanel data={data} today={today} onChanged={() => setRefresh((n) => n + 1)} />
+          {/* Ledger, study and people live on their own tabs (#103): one quiet line links to them. */}
+          <GlanceLine data={data} study={study} />
           {narrow && agenda}
-          <div className={`${s.pair} ${s.notes}`}>
-            <BriefingPanel data={data} today={today} />
-            <PeoplePanel data={data} />
-          </div>
+          <BriefingPanel data={data} today={today} />
         </div>
       </main>
       <EventDetails event={open} vault={data.vault} today={today} onClose={() => setOpen(null)} />

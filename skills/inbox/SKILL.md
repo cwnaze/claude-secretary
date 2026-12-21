@@ -138,7 +138,8 @@ reported, never silently skipped.
   send to anyone not already on the thread without asking.
 
 With a connector, after sending: `sec log --action send_email --target <to> --summary "<subject>"`
-and set the draft note `status=sent` if there is one.
+and set the draft note `status=sent` if there is one. When the user says they sent a draft
+themselves, or don't want it: `sec drafts sent "<path>"` / `sec drafts discard "<path>"` (never delete it).
 
 For an API inbox (`resend`), send with `sec email send --inbox <name>`, which
 enforces the permission itself and logs the send (don't `sec log` it again):

@@ -53,7 +53,8 @@ From chat, email (the inbox skill), or meetings (the meetings skill):
 
 ## Updating
 
-- Done: `sec note set "<path>" status=done` (also `completed=<date>`).
+- Done: `sec followups done "<path>"` (sets `status=done` and `completed=<today>`; same as
+  `sec note set "<path>" status=done completed=<date>`, and as Done on the dashboard).
 - Snooze: `sec note set "<path>" due=<new date>`.
 - Add context: `sec note append "<path>" --text "- 2026-11-08: Jane said Monday is fine"`.
 Never delete follow-up notes; `dropped` keeps the history.

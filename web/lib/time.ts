@@ -66,6 +66,13 @@ export function relativeDay(d: string, today: string): string {
   return shortDate(d);
 }
 
+// "tomorrow (Jul 8)", but "Jul 8" alone when the day is already a date: never "Jul 8 (Jul 8)" (#103).
+export function dayAndDate(d: string, today: string): string {
+  const rel = relativeDay(d, today);
+  const date = shortDate(d);
+  return rel === date ? date : `${rel} (${date})`;
+}
+
 export function fromCreated(created: string | undefined, today: string): string | null {
   if (!created) return null;
   const d = created.slice(0, 10);
