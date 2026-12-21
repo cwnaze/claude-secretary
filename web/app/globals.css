@@ -245,6 +245,30 @@ h2.plabel, h3.plabel { font-weight: 400; }
 .rows a { text-decoration: none; }
 .rows a:hover b, .rows a:hover { text-decoration: underline; }
 
+/* ---------- Less on the page (#103): quiet lines and folded panels ---------- */
+/* An empty state outside any panel: one muted line, so nothing empty takes a whole panel. */
+.quiet { padding: 0 4px; font-size: 14px; max-width: 72ch; }
+.quiet a { color: var(--accent); }
+/* A panel folded to its label row: the summary is the panel's label, the chevron sits at its end.
+   The summary reaches out over the panel's padding, so the whole folded panel is the hit area (not
+   just its 17px label line), and its focus ring follows the panel's corners. */
+details.panel > summary {
+  display: flex; align-items: center; gap: 12px; cursor: pointer;
+  margin: -24px -28px; padding: 24px 28px; border-radius: calc(var(--radius) - 1px);
+}
+/* The ring sits just inside the panel's seam instead of straddling it. */
+details.panel > summary:focus-visible { outline-offset: -3px; }
+details.panel > summary::before { content: none; }
+details.panel > summary::after {
+  content: ''; flex: none; width: 12px; height: 12px; background: var(--muted);
+  -webkit-mask: var(--chevron) center / contain no-repeat; mask: var(--chevron) center / contain no-repeat;
+  transition: transform 200ms var(--ease), background-color 160ms var(--ease);
+}
+details.panel > summary:hover::after { background: var(--headline); }
+details.panel[open] > summary::after { transform: rotate(90deg); }
+details.panel > summary > .plabel { flex: 1 1 auto; min-width: 0; }
+details.panel[open] > summary { margin-bottom: 8px; padding-bottom: 0; border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; }
+
 /* Page frame shared by every view. */
 .frame { max-width: var(--frame); margin: 0 auto; padding: 24px var(--gutter) 112px; }
 .page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px 20px; margin: 8px 4px 24px; }
@@ -325,6 +349,8 @@ h2.plabel, h3.plabel { font-weight: 400; }
   .plabel { flex-wrap: wrap; row-gap: 2px; }
   .plabel > span { white-space: normal; }
   .panel { padding: 20px; }
+  details.panel > summary { margin: -20px; padding: 20px; }
+  details.panel[open] > summary { margin-bottom: 8px; padding-bottom: 0; }
 }
 
 /* ---------- Motion pass (#53): one grammar of stars, springs and resolves ---------- */

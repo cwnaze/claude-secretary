@@ -80,6 +80,12 @@ p.sub { margin-top: 8px; }
 .amt { min-width: 84px; text-align: right; font-weight: 600; white-space: nowrap; color: var(--body); }
 .amt[data-missing] { color: var(--alert); font-weight: 500; font-size: 13px; }
 .note { margin-top: 10px; color: var(--muted); font-size: 13px; max-width: 62ch; }
+.note a { color: var(--accent); }
+.prose a { color: var(--accent); }
+/* The ledger's bank line: where it syncs from, and Sync now. Setup lives on Settings (#103). */
+.bankLine { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 10px; }
+.bankLine .note { margin-top: 0; }
+.bankLine :global(.outcome) { flex-basis: 100%; margin-top: 0; }
 .open { margin-top: 12px; font-size: 13px; }
 .open a { color: var(--accent); }
 .alert { margin-top: 12px; color: var(--alert); font-size: 14px; font-weight: 500; max-width: 70ch; }

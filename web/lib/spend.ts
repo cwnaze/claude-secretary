@@ -1,7 +1,9 @@
 // Shapes for the Expenses page's charts (#63). Pure, no imports, so tests load it straight from Node.
 
 // key: unique per slice (the folded slice is OTHER_KEY); tone null: the muted "Other" slice.
-export interface Slice { key: string; category: string; spent: number; share: number; tone: number | null }
+// folded: on the Other slice only, the named categories it holds, largest first (a real "other"
+// category is left out, it is just itself), so the legend can still say what each one spent.
+export interface Slice { key: string; category: string; spent: number; share: number; tone: number | null; folded?: { category: string; spent: number }[] }
 export const OTHER_KEY = '__other__';
 export interface Use { category: string; spent: number; limit: number; ratio: number; level: 'ok' | 'near' | 'over' }
 
@@ -22,12 +24,13 @@ export function spendSlices(categories: ReadonlyArray<{ category: string; spent:
   const slices: Slice[] = keep.map((c, i) => ({ key: c.category, category: c.category, spent: round2(c.spent), share: c.spent / total, tone: i }));
   if (rest.length) {
     const spent = round2(rest.reduce((t, c) => t + c.spent, 0));
-    slices.push({ key: OTHER_KEY, category: 'other', spent, share: spent / total, tone: null });
+    const folded = rest.filter((c) => !isOther(c)).map((c) => ({ category: c.category, spent: round2(c.spent) }));
+    slices.push({ key: OTHER_KEY, category: 'other', spent, share: spent / total, tone: null, ...(folded.length ? { folded } : {}) });
   }
   return { total, slices };
 }
 
-// Spent against limit for each budgeted category. 'near' from 80%, as on the meters.
+// Spent against limit for each budgeted category: the Expenses page's budget bars. 'near' from 80%.
 export function budgetUse(categories: ReadonlyArray<{ category: string; spent: number; limit: number | null }>): Use[] {
   return categories
     .filter((c) => c.limit && c.limit > 0)
