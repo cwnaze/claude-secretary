@@ -11,7 +11,13 @@
 //     place. Each one detects for itself whether it is needed, so running them twice is harmless
 //   - scheduled jobs (`sec schedule`, launchd/cron): these call `claude` or the
 //     global `sec`, never a path inside the plugin cache, so an update doesn't break them; when
-//     they would now be written differently, the report says how to refresh them
+//     they would now be written differently, the report says how to refresh them. A job that does
+//     start sec from a versioned folder (an old `--sec` by hand) is rewritten after the yes
+//   - a running dashboard (`sec ui`, #100): it keeps the old code in memory. Each one records
+//     itself (lib/running.mjs); after the yes one run by a launchd agent or systemd unit is
+//     restarted through it, and one started by hand gets the exact command (`sec ui restart`).
+//     A secretary-ui unit that `sec hosting systemd` wrote with a versioned sec path is repointed
+//     at one that follows updates first; units and agents it didn't write are never edited
 //
 // The version check reads the npm registry; the release notes come from CHANGELOG.md at the
 // release's tag on GitHub. Nothing here sends anything about the user anywhere.
@@ -27,6 +33,10 @@ import { readNoteText, setNoteFields } from './yaml.mjs';
 import { ensureLayout, logAction } from './vault.mjs';
 import { installedJobs, installSchedule, findClaude, findSec } from './schedule.mjs';
 import { pluginState } from './unattended.mjs';
+import { runningDashboards, unitMainPid, probeDashboard, stableSec, writeLauncher, launcherPath, isVersionedPath, versionInPath, describeStartedBy, serviceRestart, sudo, stateDir, waitForNewDashboard, DEFAULT_PORT } from './running.mjs';
+import { ourUiUnit, repointUiUnit } from './hosting.mjs';
+import { plaidSummary } from './plaid.mjs';
+import { parseVersion, compareVersions } from './semver.mjs';
 
 export const PACKAGE = 'claude-secretary';
 export const MARKETPLACE = 'cwnaze';
@@ -41,32 +51,7 @@ const WIN = process.platform === 'win32';
 
 // ---------- versions ----------
 
-const SEMVER = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-
-export function parseVersion(v) {
-  const m = String(v ?? '').trim().match(SEMVER);
-  if (!m) return null;
-  return { major: +m[1], minor: +m[2], patch: +m[3], pre: m[4] ? m[4].split('.') : [] };
-}
-
-// -1, 0 or 1, by semver precedence: 1.2.0-beta.2 < 1.2.0-rc.1 < 1.2.0 < 1.2.1. Build metadata is ignored.
-export function compareVersions(a, b) {
-  const x = parseVersion(a); const y = parseVersion(b);
-  if (!x || !y) throw new Error(`Not a version: "${!x ? a : b}"`);
-  for (const k of ['major', 'minor', 'patch']) if (x[k] !== y[k]) return x[k] < y[k] ? -1 : 1;
-  if (!x.pre.length || !y.pre.length) return x.pre.length === y.pre.length ? 0 : (x.pre.length ? -1 : 1);
-  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
-    const p = x.pre[i]; const q = y.pre[i];
-    if (p === undefined) return -1;
-    if (q === undefined) return 1;
-    if (p === q) continue;
-    const pn = /^\d+$/.test(p); const qn = /^\d+$/.test(q);
-    if (pn && qn) return Number(p) < Number(q) ? -1 : 1;
-    if (pn !== qn) return pn ? -1 : 1; // numeric identifiers sort before alphanumeric ones
-    return p < q ? -1 : 1;
-  }
-  return 0;
-}
+export { parseVersion, compareVersions } from './semver.mjs';
 
 const isBehind = (v, latest) => !!parseVersion(v) && compareVersions(v, latest) < 0;
 
@@ -178,8 +163,18 @@ export function claudeOnPath() {
   return r.status === 0;
 }
 
+// A dashboard recorded as run by a systemd unit, with the unit's main pid now (null: systemctl
+// can't tell), so planAfter restarts the unit only when the dashboard is still its main process.
+export function withMainPid(d, mainPid = unitMainPid) {
+  if (d?.started_by?.kind !== 'systemd') return d;
+  let main = null;
+  try { main = mainPid(d.started_by.unit, d.started_by.scope); } catch { main = null; }
+  return { ...d, unit_main_pid: main ?? null };
+}
+
 export function readFacts({ root = PKG_ROOT } = {}) {
   const global = globalPackage();
+  const safe = (fn, dflt) => { try { return fn(); } catch { return dflt; } };
   return {
     running: versionAt(root) || '0.0.0',
     root,
@@ -187,7 +182,135 @@ export function readFacts({ root = PKG_ROOT } = {}) {
     plugin: pluginInstall(),
     global,
     claude: claudeOnPath(),
+    dashboards: safe(() => runningDashboards().map(withMainPid), []),
+    units: safe(pinnedUnits, []),
+    jobs: safe(pinnedJobs, []),
+    stable: safe(() => { const st = stableSec({ root, installed: true }); return { path: st.path, kind: st.kind }; }, null),
   };
+}
+
+// ---------- services and dashboards that pin one version (#100) ----------
+
+export function unitDirs() {
+  const env = process.env;
+  const user = path.join(env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'systemd', 'user');
+  return [
+    { dir: env.SECRETARY_SYSTEMD_SYSTEM_DIR ?? (process.platform === 'linux' ? '/etc/systemd/system' : ''), scope: 'system' },
+    { dir: env.SECRETARY_SYSTEMD_USER_DIR ?? (process.platform === 'linux' ? user : ''), scope: 'user' },
+  ].filter((d) => d.dir);
+}
+
+// secretary-ui units that `sec hosting systemd` wrote and whose ExecStart names a versioned
+// folder: [{ name, file, scope, sec, version }]. Units without its marker (or 1.2.0's exact
+// dashboard unit) are not ours and are never listed.
+export function pinnedUnits() {
+  const out = [];
+  for (const { dir, scope } of unitDirs()) {
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => /^secretary-[\w@.-]*\.service$/.test(n)); } catch { continue; }
+    for (const name of names) {
+      const file = path.join(dir, name);
+      let text;
+      try { if (fs.lstatSync(file).isSymbolicLink()) continue; text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+      const u = ourUiUnit(text);
+      if (u && isVersionedPath(u.sec)) out.push({ name, file, scope, sec: u.sec, version: versionInPath(u.sec) });
+    }
+  }
+  return out;
+}
+
+// Scheduled jobs (`sec schedule`) that start sec from a versioned folder: [{ kind, path }].
+export function pinnedJobs() {
+  const out = [];
+  for (const j of installedJobs()) {
+    const text = j.line ?? (fs.existsSync(j.file) ? fs.readFileSync(j.file, 'utf8') : '');
+    const hit = text.match(/[^\s'"<>]*[\\/](?:plugins[\\/]cache|_npx)[\\/][^\s'"<>]*/);
+    if (hit) out.push({ kind: j.kind, path: hit[0] });
+  }
+  return out;
+}
+
+// A service the user wrote (not ours) whose command names a versioned folder: { file, path }.
+export function servicePin(sb) {
+  const pick = (file, text) => {
+    const hit = String(text).match(/[^\s'"<>]*[\\/](?:plugins[\\/]cache|_npx)[\\/][^\s'"<>]*/);
+    return hit ? { file, path: hit[0], version: versionInPath(hit[0]) } : null;
+  };
+  try {
+    if (sb?.kind === 'launchd') {
+      const file = path.join(os.homedir(), 'Library', 'LaunchAgents', `${sb.label}.plist`);
+      return fs.existsSync(file) ? pick(file, fs.readFileSync(file, 'utf8')) : null;
+    }
+    if (sb?.kind === 'systemd') {
+      for (const { dir } of unitDirs()) {
+        const file = path.join(dir, sb.unit);
+        if (!fs.existsSync(file)) continue;
+        const text = fs.readFileSync(file, 'utf8');
+        if (ourUiUnit(text)) return null; // ours: repointed by its own step
+        return pick(file, (text.match(/^ExecStart=.*$/m) || [''])[0]);
+      }
+    }
+  } catch { /* unreadable: assume a restart works, and check afterwards */ }
+  return null;
+}
+
+const outsideClaude = (port) => `\`sec ui restart --port ${port}\` (outside Claude Code: \`npx claude-secretary@latest ui restart --port ${port}\`)`;
+
+// What to do once the new version is installed, about dashboards and services: steps that run
+// after the yes (`after`), and notes for what only the user can do. Pure but for servicePin().
+export function planAfter(facts, target) {
+  const after = []; const notes = [];
+  const stable = facts.stable || { path: launcherPath(), kind: 'launcher' };
+  const byUnit = new Map();
+  for (const u of facts.units || []) {
+    const sys = u.scope !== 'user';
+    const tmp = path.join(stateDir(), `${u.name}.new`);
+    const ctl = sys ? [...sudo(), 'systemctl'] : ['systemctl', '--user'];
+    const step = {
+      id: 'systemd-unit', unit: u.name,
+      what: `Point ${u.file} at ${stable.path}, instead of the ${u.version || 'old'} plugin folder that every restart would bring back, and restart it if it is running`,
+      repoint: { file: u.file, tmp: sys ? tmp : null, from: u.sec, to: stable.path, launcher: stable.kind === 'launcher' },
+      commands: [...(sys ? [[...sudo(), 'install', '-m', '644', tmp, u.file]] : []), [...ctl, 'daemon-reload'], [...ctl, 'try-restart', u.name]],
+      manual: sys ? `sudo install -m 644 ${tmp} ${u.file} && sudo systemctl daemon-reload && sudo systemctl try-restart ${u.name}` : `systemctl --user daemon-reload && systemctl --user try-restart ${u.name}`,
+    };
+    after.push(step); byUnit.set(u.name, step);
+  }
+  for (const d of facts.dashboards || []) {
+    if (parseVersion(d.version) && parseVersion(target) && compareVersions(d.version, target) >= 0) continue;
+    if (d.root && fs.existsSync(path.join(d.root, '.git'))) continue; // a git checkout: `git pull` moves it, not this
+    let sb = d.started_by || { kind: 'hand' };
+    // A systemd unit is the dashboard's own only while the dashboard is its main process (a `sec ui`
+    // started inside another unit, e.g. Remote Control's tmux, inherits that unit's marks).
+    if (sb.kind === 'systemd' && d.unit_main_pid !== d.pid) {
+      if (Number.isInteger(d.unit_main_pid)) sb = { kind: 'hand' };
+      else {
+        const svc = serviceRestart(sb);
+        notes.push(`The dashboard on port ${d.port} (${d.version || 'version unknown'}) was recorded as run by ${sb.unit}, but systemd could not confirm it is that unit's main process, so it was not restarted. If it is, run: ${svc?.manual || `systemctl restart ${sb.unit}`}; otherwise restart it with ${outsideClaude(d.port)}.`);
+        continue;
+      }
+    }
+    const label = `The dashboard on port ${d.port} (${d.version || 'version unknown'}, ${describeStartedBy(sb)})`;
+    if (sb.kind === 'systemd' && byUnit.has(sb.unit)) { byUnit.get(sb.unit).verify = { port: d.port, pid: d.pid }; continue; }
+    const svc = serviceRestart(sb);
+    if (svc) {
+      const pin = servicePin(sb);
+      if (pin) {
+        const make = stable.kind === 'launcher' ? ' (`sec hosting systemd --unit ui` writes that launcher)' : '';
+        notes.push(`${label} starts sec from ${pin.path}, so restarting it would bring ${pin.version || 'that version'} back. Change ${sb.kind === 'launchd' ? 'ProgramArguments' : 'ExecStart'} in ${pin.file} to run \`${process.execPath} ${stable.path} ui\` with the same options${make} (Secretary doesn't edit services it didn't write), then run: ${svc.manual}`);
+        continue;
+      }
+      after.push({ id: 'dashboard', what: `Restart ${label} so it serves ${target}`, commands: svc.commands, manual: svc.manual, verify: { port: d.port, pid: d.pid } });
+      continue;
+    }
+    notes.push(`${label} keeps serving ${d.version || 'the old version'} until it restarts. Restart it with ${outsideClaude(d.port)}, or stop it with Ctrl-C and run \`sec ui${d.port === DEFAULT_PORT ? '' : ` --port ${d.port}`}\` again.`);
+  }
+  for (const port of facts.probed || []) {
+    notes.push(`A dashboard on port ${port} was started before Secretary recorded its version, so it may still serve an old one after this update. Restart it: Ctrl-C and \`sec ui\` again, or through its service (for a launchd agent: \`launchctl kickstart -k gui/$(id -u)/<label>\`; for systemd: \`sudo systemctl restart secretary-ui\`).`);
+  }
+  if (facts.jobs?.length) {
+    after.push({ id: 'schedule', what: `Rewrite your scheduled jobs (${[...new Set(facts.jobs.map((j) => j.kind))].join(', ')}) the way \`sec schedule install\` does: they start sec from ${facts.jobs[0].path}, which updates replace`, action: 'schedule' });
+  }
+  return { after, notes };
 }
 
 // The version this computer is on: the plugin's (what Claude runs), else the global package's,
@@ -330,14 +453,14 @@ export function runMigrations({ dryRun = true, load = () => loadConfig({ require
 }
 
 // Things an update can't fix by itself but the user may want to know about. Read-only.
-export function advisories({ versionChanged = false, load = () => loadConfig({ required: false }) } = {}) {
+export function advisories({ versionChanged = false, skipSchedule = false, load = () => loadConfig({ required: false }) } = {}) {
   const notes = [];
   let cfg = null;
   try { cfg = load(); } catch { return notes; }
   if (!cfg) return notes;
   if (cfg.secretsInVault?.length) notes.push(`Settings.md holds ${cfg.secretsInVault.join(', ')}. Keys belong on this computer only: remove them from Settings.md and set them again with \`sec email key set\` / \`sec plaid key set\`.`);
   try {
-    const installed = installedJobs();
+    const installed = skipSchedule ? [] : installedJobs();
     if (installed.length) {
       const want = installSchedule({ settings: cfg.settings, cwd: cfg.rootDir, claude: findClaude(), sec: findSec(), dryRun: true });
       const have = installed.map((j) => (j.line ?? (fs.existsSync(j.file) ? fs.readFileSync(j.file, 'utf8') : ''))).sort();
@@ -361,13 +484,15 @@ export async function checkUpdate({ root = PKG_ROOT, facts = null, latest = null
   const sections = available && notesText ? changelogBetween(notesText, installed, latest) : [];
   const plan = planUpdate(facts, latest);
   const migrations = runMigrations({ dryRun: true, ...(load ? { load } : {}) });
-  const notes = [...plan.notes, ...advisories({ versionChanged: available, ...(load ? { load } : {}) })];
+  if (facts.probed === undefined) facts.probed = await probePorts(facts.dashboards || []);
+  const then = planAfter(facts, available ? latest : installed);
+  const notes = [...plan.notes, ...then.notes, ...advisories({ versionChanged: available, skipSchedule: !!facts.jobs?.length, ...(load ? { load } : {}) })];
   if (available && notesText === null) notes.push(`Couldn't fetch the release notes; read them at ${REPO_URL}/releases`);
   return {
     installed,
     latest,
     update_available: available,
-    up_to_date: !available && !plan.steps.length && !migrations.pending.length,
+    up_to_date: !available && !plan.steps.length && !migrations.pending.length && !then.after.length,
     components: {
       plugin: facts.plugin?.installed === true ? facts.plugin.version || 'unknown' : null,
       global_package: facts.global?.version || null,
@@ -378,8 +503,19 @@ export async function checkUpdate({ root = PKG_ROOT, facts = null, latest = null
     release_notes: available ? `${REPO_URL}/releases/tag/v${latest}` : undefined,
     steps: plan.steps,
     migrations,
+    after: then.after,
     notes,
   };
+}
+
+// Ports where something answers like the dashboard but left no state file (a server from before
+// 1.2.1). SECRETARY_UI_PROBE_PORTS (comma-separated, '' for none) overrides the default port.
+async function probePorts(live) {
+  const env = process.env.SECRETARY_UI_PROBE_PORTS;
+  const ports = (env === undefined ? [DEFAULT_PORT] : env.split(',').map(Number)).filter((p) => Number.isInteger(p) && p > 0 && !live.some((d) => d.port === p));
+  const out = [];
+  for (const p of ports) if (await probeDashboard(p)) out.push(p);
+  return out;
 }
 
 // ---------- applying it ----------
@@ -406,7 +542,7 @@ export function newestRoot(latest, { root = PKG_ROOT, facts = null } = {}) {
 
 // Runs the steps of a checkUpdate() report, then the migrations with the newest code (a migration
 // added in the new version only exists there), and records the update in the vault's Log.md.
-export function applyUpdate(report, { root = PKG_ROOT, stdio = 'pipe', run = runCommand, migrate = null, load } = {}) {
+export async function applyUpdate(report, { root = PKG_ROOT, stdio = 'pipe', run = runCommand, migrate = null, load } = {}) {
   const ran = []; let ok = true;
   for (const step of report.steps) {
     const results = [];
@@ -432,19 +568,77 @@ export function applyUpdate(report, { root = PKG_ROOT, stdio = 'pipe', run = run
   }
   if (migrations.failed?.length) ok = false;
 
-  const after = installedVersionNow(report);
+  const now = installedVersionNow(report);
+  const notes = [...report.notes];
+  // Dashboards and services, once the new code and settings are in place. A step that can't run
+  // (sudo wants a password, say) leaves a note with the command; the update itself still counts.
+  const then = [];
+  for (const step of ok ? report.after || [] : []) then.push(await runAfter(step, { run, target: now || report.latest, notes, load }));
   const result = {
     ok,
     from: report.installed,
     to: report.latest,
-    now: after,
+    now,
     steps: ran,
     migrations,
-    notes: [...report.notes],
+    after: then,
+    notes,
   };
+  const updated = ran.some((s) => (s.id === 'plugin' || s.id === 'package') && s.ok);
   if (ran.some((s) => s.id === 'plugin' && s.ok)) result.notes.push('Run /reload-plugins in any Claude Code session that is open to load the new version.');
+  if (updated && !(report.after || []).some((s) => s.id === 'dashboard' || s.id === 'systemd-unit') && !report.notes.some((n) => /dashboard/i.test(n))) {
+    result.notes.push('No running dashboard was found. If one runs where this check can\'t see it, restart it to serve the new version (`sec ui restart`, or Ctrl-C and `sec ui` again).');
+  }
   if (!ok) result.notes.push('Something didn\'t finish. Fix what the output above says and run the update again: finished steps are skipped.');
   return result;
+}
+
+// One step of report.after: repoint a unit, rewrite the scheduled jobs, run its commands, then
+// check that the dashboard came back on the new version.
+async function runAfter(step, { run, target, notes, load }) {
+  const results = [];
+  const fail = (output) => { results.push({ command: step.what, status: 1, output }); };
+  try {
+    if (step.repoint) {
+      const p = step.repoint;
+      if (p.launcher) writeLauncher(p.to);
+      const text = fs.readFileSync(p.file, 'utf8');
+      if (!ourUiUnit(text) || ourUiUnit(text).sec !== p.from) throw new Error(`${p.file} changed since the check; left alone`);
+      const next = repointUiUnit(text, p.to);
+      const dest = p.tmp || p.file;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const tmp = `${dest}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, next, { mode: 0o644 });
+      fs.renameSync(tmp, dest);
+    }
+    if (step.action === 'schedule') {
+      const cfg = (load || (() => loadConfig({ required: false })))();
+      if (!cfg?.settingsFound) throw new Error('the settings could not be read');
+      installSchedule({ settings: cfg.settings, cwd: cfg.rootDir, claude: findClaude(), sec: findSec(), plaidLinked: plaidSummary()?.linked || 0 });
+    }
+  } catch (e) { fail(e.message); }
+  if (!results.length) {
+    for (const cmd of step.commands || []) {
+      const r = run(cmd, { stdio: 'pipe' });
+      results.push(r);
+      if (r.status !== 0) break;
+    }
+  }
+  const okStep = results.every((r) => r.status === 0);
+  const out = { id: step.id, what: step.what, ok: okStep, results };
+  if (!okStep) {
+    notes.push(`Couldn't finish: ${step.what}.${step.manual ? ` Run it yourself: ${step.manual}` : ''}`);
+    return out;
+  }
+  if (step.verify) {
+    const st = await waitForNewDashboard(step.verify.port, step.verify.pid, Number(process.env.SECRETARY_UI_RESTART_WAIT_MS) || 15000);
+    out.dashboard = st ? { port: st.port, pid: st.pid, version: st.version } : null;
+    if (!st) notes.push(`Restarted the dashboard on port ${step.verify.port}, but no new one reported in yet. Check with \`sec ui status\` in a moment.`);
+    else if (parseVersion(st.version) && parseVersion(target) && compareVersions(st.version, target) < 0) {
+      notes.push(`The dashboard on port ${st.port} restarted but still serves ${st.version}: its service starts an old copy of sec. Point it at a path that follows updates (docs/hosting.md, "After an update"), then restart it.`);
+    }
+  }
+  return out;
 }
 
 function installedVersionNow(report) {
@@ -464,7 +658,7 @@ export function logUpdate(result, { load = () => loadConfig({ required: false })
     logAction(cfg, {
       action: UPDATE_ACTION,
       target: `${result.from} → ${result.now || result.to}`,
-      summary: [...result.steps.filter((s) => s.ok).map((s) => s.id), ...migs].join(', ') || 'nothing to change',
+      summary: [...result.steps.filter((s) => s.ok).map((s) => s.id), ...migs, ...(result.after || []).filter((s) => s.ok).map((s) => s.id)].join(', ') || 'nothing to change',
       status: result.ok ? 'done' : 'failed',
     });
   } catch { /* best effort */ }
@@ -480,7 +674,11 @@ export function formatReport(r, { full = false } = {}) {
   const c = r.components || {};
   out.push(`Installed: ${r.installed}${c.plugin && c.plugin !== r.installed ? ` (plugin ${c.plugin})` : ''}${c.global_package ? ` · global package ${c.global_package}` : ''}`);
   out.push(`Latest on npm: ${r.latest}`);
-  if (r.up_to_date) { out.push('\nSecretary is up to date.'); return out.join('\n'); }
+  if (r.up_to_date) {
+    out.push('\nSecretary is up to date.');
+    if (r.notes?.length) { out.push('\nNotes:'); for (const n of r.notes) out.push(`  - ${n}`); }
+    return out.join('\n');
+  }
   if (r.changelog?.length) {
     out.push('\nWhat\'s new:');
     for (const s of r.changelog) {
@@ -494,6 +692,10 @@ export function formatReport(r, { full = false } = {}) {
   if (r.steps?.length) {
     out.push('\nWill run:');
     for (const s of r.steps) { out.push(`  ${s.what}`); for (const cmd of s.commands) out.push(`    $ ${cmd.join(' ')}`); }
+  }
+  if (r.after?.length) {
+    out.push(r.steps?.length ? '\nThen, once the new version is in:' : '\nWill run:');
+    for (const s of r.after) { out.push(`  ${s.what}`); for (const cmd of s.commands || []) out.push(`    $ ${cmd.join(' ')}`); }
   }
   const m = r.migrations || {};
   if (m.skipped) out.push(`\nSettings and vault: skipped, ${m.skipped}`);
@@ -513,7 +715,11 @@ export function formatResult(res) {
   for (const a of m.applied || []) out.push(`  done: ${a.describe}${a.items?.length ? ` (${a.items.join(', ')})` : ''}`);
   for (const f of m.failed || []) out.push(`  FAILED: ${f.describe || f.id}: ${f.error}`);
   if (m.skipped) out.push(`  skipped settings and vault: ${m.skipped}`);
-  if (!res.steps.length && !(m.applied || []).length && !m.skipped && !(m.failed || []).length) out.push('  Nothing needed changing.');
+  for (const s of res.after || []) {
+    const v = s.dashboard ? ` (now ${s.dashboard.version || 'running'}, pid ${s.dashboard.pid})` : '';
+    out.push(`  ${s.ok ? 'done' : 'NOT DONE'}: ${s.what}${v}${s.ok ? '' : `\n    ${s.results.map((x) => `${x.command}: ${x.status === 0 ? 'ok' : `exit ${x.status}`}${x.output ? ` ${x.output.split('\n').join(' ')}` : ''}`).join('\n    ')}`}`);
+  }
+  if (!res.steps.length && !(m.applied || []).length && !m.skipped && !(m.failed || []).length && !(res.after || []).length) out.push('  Nothing needed changing.');
   if (res.notes.length) { out.push('\nNotes:'); for (const n of res.notes) out.push(`  - ${n}`); }
   return out.join('\n');
 }
