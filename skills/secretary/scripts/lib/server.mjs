@@ -17,6 +17,8 @@
 // returns the MP3; it writes nothing but a Log.md row when a fallback voice had to read instead.
 // GET /api/tts/voices lists the provider's voices for Settings (read here; the ElevenLabs key stays
 // here). The built-in Kokoro (lib/kokoro-local.mjs) stays loaded in this process between reads.
+// GET /api/home also says which version this server runs and, when a newer one is installed on
+// disk (an update ran while it was up), restart_needed: true (lib/running.mjs).
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -33,9 +35,10 @@ import { newsRecap } from './news.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
 import { synthesize, ttsStatus, listVoices, warmVoice, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
 import { localKokoro } from './kokoro-local.mjs';
+import { DEFAULT_PORT, createVersionCheck } from './running.mjs';
 import { LOCAL_ONLY, isAllowedHost, isAllowedOrigin, createAccessVerifier, accessToken, createPasswordAuth, parseCookies, SESSION_COOKIE, LOGIN_HTML } from './hosting.mjs';
 
-export const DEFAULT_PORT = 7410;
+export { DEFAULT_PORT };
 export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../ui');
 
 const TYPES = {
@@ -214,7 +217,8 @@ async function passwordRoute(req, res, url, hosting, auth) {
   return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(hosting, r.token, Math.floor(auth.pw.ttlMs / 1000)) });
 }
 
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined, kokoro = null } = {}) {
+// versionInfo: () => { version, installed_version, restart_needed } for GET /api/home.
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined, kokoro = null, versionInfo = createVersionCheck() } = {}) {
   const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
   const chats = chat || createChatManager({ getConfig });
   const tts = { busy: 0, skip: new Map(), logged: new Map(), clock, local: kokoro || localKokoro() };
@@ -313,7 +317,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           const date = url.searchParams.get('date');
           if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, 400, { error: 'bad_date', message: 'date must be YYYY-MM-DD' });
-          return json(res, 200, await homeData(cfg, { date, now: clock(), refresh: url.searchParams.get('refresh') === '1' }));
+          return json(res, 200, { ...(await homeData(cfg, { date, now: clock(), refresh: url.searchParams.get('refresh') === '1' })), ...versionInfo() });
         }
         if (url.pathname === '/api/contacts') {
           let cfg;

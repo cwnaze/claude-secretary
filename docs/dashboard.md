@@ -102,6 +102,14 @@ its sources answers, then the browser voice (`tts_fallback`), and each fallback 
 play audio. All the voice settings are in
 [settings.md](../skills/secretary/references/settings.md#reading-aloud).
 
+## After an update
+
+The server keeps the version it started with. `sec update` restarts a dashboard that runs under a
+launchd agent or systemd unit, and for one you started yourself it tells you to run `sec ui restart`
+(stops it and starts the newest version in the background, same port and host). `sec ui status`
+shows what runs where; `GET /api/home` reports `version` and `restart_needed`. Details in
+[hosting.md](hosting.md#after-an-update).
+
 ## Hosting it in the cloud
 
 The dashboard listens only on 127.0.0.1 unless you lock it. To reach it from your phone, put it

@@ -18,6 +18,7 @@ import { parseInlineList, readNoteText } from './lib/yaml.mjs';
 import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
+import { recordDashboard, clearDashboard, readDashboards, runningDashboards, restartDashboard, versionAt, PKG_ROOT, stableSec, isVersionedPath, describeStartedBy, createVersionCheck } from './lib/running.mjs';
 import { hostingConfig, checkServe, validateHostingValues, hashPassword, createAccessVerifier, systemdUnits, caddyfile, isLoopbackBind, PASSWORD_KEY, MIN_PASSWORD } from './lib/hosting.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
 import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList, ownAddresses, bareAddress, inboxKeyFor, emailDraftOnly, DraftOnlyError } from './lib/email.mjs';
@@ -158,6 +159,10 @@ Reading aloud (tts_provider: browser | kokoro | elevenlabs, in Settings)
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--host 127.0.0.1] [--open]   Serve the web dashboard (actions follow your permissions).
                                  Only 127.0.0.1 unless dashboard_auth is set; see docs/hosting.md
+  ui status                      Dashboards running on this computer: port, pid, version, how each was started
+  ui restart [--port N]          Move a running dashboard to the newest installed version: one started by hand is
+                                 stopped and started again in the background (same port and host; log in
+                                 ~/.cache/claude-secretary/dashboard-<port>.log); a launchd agent is kickstarted
 Cloud hosting (settings on this computer only; never in the vault or the Settings page)
   hosting status                  Auth mode, public address, Access team/AUD (set or not), problems
   hosting set [--auth off|cloudflare-access|password] [--public-url https://...] [--access-team T]
@@ -165,7 +170,8 @@ Cloud hosting (settings on this computer only; never in the vault or the Setting
   hosting password                Set the dashboard passphrase (asked twice; or one line on stdin)
   hosting check                   Fetch your Cloudflare Access team's signing keys to test the team name
   hosting systemd [--unit NAME] [--out DIR] [--port N] [--name Secretary]   Print (or write to DIR) systemd units for a Linux server: secretary-ui,
-                                 secretary-remote-control (in tmux), secretary-vault-sync (+ .timer)
+                                 secretary-remote-control (in tmux), secretary-vault-sync (+ .timer). secretary-ui starts a sec
+                                 that follows updates (the global one, else ~/.local/share/claude-secretary/sec-launch.mjs)
   hosting caddy [--port N]        Print a Caddyfile for dashboard_public_url (Oracle-only setup)
 Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
   email status [--inbox N]        Every inbox: provider, sender, addresses, whether an API key is set (redacted)
@@ -382,6 +388,15 @@ function askHidden(prompt) {
   });
 }
 
+// A state file as `sec ui status` shows it.
+function publicDashboard(d) {
+  return { port: d.port, host: d.host, pid: d.pid, version: d.version, root: d.root, started_at: d.started_at, started_by: describeStartedBy(d.started_by), url: `http://localhost:${d.port}/` };
+}
+function versionNow() {
+  const v = createVersionCheck()();
+  return { this_version: v.version, installed_version: v.installed_version };
+}
+
 async function hostingCommand(sub, flags) {
   if (!sub || sub === 'status') { out(hostingStatus()); return; }
   if (sub === 'set') {
@@ -423,10 +438,14 @@ async function hostingCommand(sub, flags) {
     const cfg = loadConfig();
     const which = (c) => { const r = spawnSync('sh', ['-c', `command -v ${c}`], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : ''; };
     const os = await import('node:os');
+    // Not this file's own path when that is a versioned plugin (or npx) folder: the unit would bring
+    // that version back on every restart and break once the folder is cleaned up (#100).
+    const sec = stableSec();
     const units = systemdUnits({
       user: os.userInfo().username, home: os.homedir(), vault: cfg.vault, port: Number(flags.port || DEFAULT_PORT), sessionName: typeof flags.name === 'string' ? flags.name : 'Secretary',
-      paths: { node: process.execPath, sec: fs.realpathSync(process.argv[1]), claude: findClaude() || `${os.homedir()}/.local/bin/claude`, tmux: which('tmux') || '/usr/bin/tmux', git: which('git') || '/usr/bin/git', sh: '/bin/sh' },
+      paths: { node: process.execPath, sec: sec.path, claude: findClaude() || `${os.homedir()}/.local/bin/claude`, tmux: which('tmux') || '/usr/bin/tmux', git: which('git') || '/usr/bin/git', sh: '/bin/sh' },
     });
+    if (sec.write) { sec.write(); process.stderr.write(`secretary-ui starts ${sec.path}, which runs the installed plugin's newest version.\n`); }
     if (flags.unit) {
       const name = Object.keys(units).find((n) => n === flags.unit || n === `secretary-${flags.unit}` || n.startsWith(`secretary-${flags.unit}.`) || n.startsWith(`${flags.unit}.`));
       if (!name) throw new Error(`Unknown unit "${flags.unit}". Units: ${Object.keys(units).join(', ')}`);
@@ -437,7 +456,7 @@ async function hostingCommand(sub, flags) {
       const dir = path.resolve(String(flags.out));
       fs.mkdirSync(dir, { recursive: true });
       for (const [name, text] of Object.entries(units)) fs.writeFileSync(path.join(dir, name), text);
-      out({ written: Object.keys(units).map((n) => path.join(dir, n)), next: `sudo cp ${dir}/secretary-* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now secretary-ui secretary-remote-control secretary-vault-sync.timer` });
+      out({ written: Object.keys(units).map((n) => path.join(dir, n)), ui_starts: sec.path, ...(sec.kind === 'launcher' ? { launcher: sec.path } : {}), next: `sudo cp ${dir}/secretary-* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now secretary-ui secretary-remote-control secretary-vault-sync.timer` });
       return;
     }
     for (const [name, text] of Object.entries(units)) process.stdout.write(`# /etc/systemd/system/${name}\n${text}\n`);
@@ -467,7 +486,7 @@ async function updateCommand(flags) {
     show({ ...report, needs_confirmation: true });
     throw new Exit(4, 'Updating installs a new version and changes Settings.md: show the user the release notes, steps and migrations, get an explicit yes, then re-run with --confirmed.');
   }
-  const res = applyUpdate(report);
+  const res = await applyUpdate(report);
   if (!flags['no-log']) logUpdate(res);
   if (text) console.log(formatResult(res)); else out(res);
   if (!res.ok) throw new Exit(1, 'The update did not fully finish; see steps and migrations.');
@@ -503,14 +522,30 @@ async function main() {
   }
 
   if (cmd === 'ui') {
+    if (sub === 'status') { out({ running: readDashboards().filter((d) => d.alive).map(publicDashboard), ...versionNow() }); return; }
+    if (sub === 'restart') {
+      const live = runningDashboards();
+      const port = flags.port && flags.port !== true ? Number(flags.port) : null;
+      const st = port ? live.find((d) => d.port === port) : live.length === 1 ? live[0] : null;
+      if (!st) {
+        if (port) throw new Error(`No dashboard is running on port ${port} (\`sec ui status\` lists them). Start one with \`sec ui --port ${port}\`.`);
+        throw new Error(live.length ? `Several dashboards are running (ports ${live.map((d) => d.port).join(', ')}): pass --port.` : 'No dashboard is running. Start one with `sec ui`.');
+      }
+      out(await restartDashboard(st));
+      return;
+    }
+    if (sub) throw new Error('Usage: ui [--port N] [--host H] [--open] | ui status | ui restart [--port N]');
     const hosting = hostingConfig({ pointer: readPointer() || {}, env: process.env });
     const host = String(flags.host || process.env.SECRETARY_HOST || '127.0.0.1');
     checkServe(hosting, host); // refuses a public address or a non-loopback bind with no auth
     const server = createServer({ hosting });
     const port = await listen(server, Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
+    // What runs here, for `sec update` and `sec ui restart`; removed on a clean exit.
+    try { recordDashboard({ port, host, version: versionAt(PKG_ROOT) }); } catch (e) { console.error(`(could not record the running dashboard: ${e.message})`); }
     // Stopping the dashboard (Ctrl-C, a closed terminal, a service stop) also stops a built-in
     // Kokoro set-up (npm) or encode (ffmpeg) it started, so none is left running on its own.
-    stopChildrenOnSignals(() => server.close());
+    stopChildrenOnSignals(() => { clearDashboard(port); server.close(); });
+    process.on('exit', () => clearDashboard(port));
     const url = `http://localhost:${port}/`;
     console.log(`Secretary dashboard: ${url}  (Ctrl-C to stop)`);
     if (hosting.auth !== 'off') console.log(`Listening on ${host}:${port}; sign-in: ${hosting.auth}${hosting.publicUrl ? `; public address: ${hosting.publicUrl}/` : ''}`);
@@ -748,6 +783,9 @@ async function main() {
         if (!cfg.settingsFound) throw new Error('Run setup first: no Settings.md found.');
         const claude = flags.claude && flags.claude !== true ? path.resolve(String(flags.claude)) : findClaude();
         const sec = flags.sec && flags.sec !== true ? path.resolve(String(flags.sec)) : (flags['no-sec'] ? null : findSec());
+        if (flags.sec && sec && isVersionedPath((() => { try { return fs.realpathSync(sec); } catch { return sec; } })())) {
+          throw new Error(`--sec ${sec} is inside a versioned plugin (or npx) folder, which the next update replaces, so the jobs would stop working. Leave --sec out (the jobs then use \`claude\`), or install the package globally (npm install -g claude-secretary) and pass that sec.`);
+        }
         const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'], plaidLinked: plaidSummary()?.linked || 0 });
         if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.times.map((t) => t.time).join('/')}`).join(', ') || 'none' });
         out(r); return;

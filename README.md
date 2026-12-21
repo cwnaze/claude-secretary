@@ -118,7 +118,8 @@ and asks. After your yes it:
    `~/.claude-secretary.json`, and folders for new note types are created.
 
 Your notes, settings values and keys are kept, and running it again changes nothing. Then run
-`/reload-plugins` in any open Claude Code session.
+`/reload-plugins` in any open Claude Code session. A running dashboard is restarted through its
+launchd agent or systemd unit; one you started by hand needs `sec ui restart` ([details](docs/hosting.md#after-an-update)).
 
 | Command | What it does |
 |---|---|

@@ -251,6 +251,7 @@ function slim(ev) {
     recurring: !!ev.recurringEventId, link: ev.htmlLink || '',
     // A count of the other guests (not who): the day plan keeps events with other people fixed (#101).
     others: (ev.attendees || []).filter((a) => a && !a.self && !a.resource).length,
+    original_start: ev.originalStartTime?.dateTime || ev.originalStartTime?.date || undefined,
   };
 }
 
@@ -294,7 +295,8 @@ export function cachedOccurrences(fromMs, toMs, tz) {
       const start = ev.all_day ? dateMs(ev.start, tz) : Date.parse(ev.start);
       const end = ev.all_day ? dateMs(ev.end, tz) : Date.parse(ev.end);
       if (!(end > fromMs && start < toMs)) continue;
-      out.push({ uid: ev.ical_uid || ev.id, summary: ev.summary, location: ev.location, description: ev.description, url: ev.link, allDay: ev.all_day, start, end, status: ev.status === 'tentative' ? 'TENTATIVE' : 'CONFIRMED', transparent: ev.transparent, ours: /^\s*planned by the secretary\b/i.test(String(ev.description ?? '')), recurring: ev.recurring, others: ev.others || 0, event_id: ev.id, source: `google:${id}` });
+      const orig = ev.original_start ? (ev.all_day ? dateMs(ev.original_start, tz) : Date.parse(ev.original_start)) : NaN;
+      out.push({ uid: ev.ical_uid || ev.id, summary: ev.summary, location: ev.location, description: ev.description, url: ev.link, allDay: ev.all_day, start, end, status: ev.status === 'tentative' ? 'TENTATIVE' : 'CONFIRMED', transparent: ev.transparent, ours: /^\s*planned by the secretary\b/i.test(String(ev.description ?? '')), recurring: ev.recurring, others: ev.others || 0, event_id: ev.id, ...(Number.isFinite(orig) ? { originalStart: orig } : {}), source: `google:${id}` });
     }
   }
   return out.sort((a, b) => a.start - b.start);

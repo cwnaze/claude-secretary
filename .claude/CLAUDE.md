@@ -47,6 +47,8 @@ skills/secretary/scripts/lib/
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
   connector-cal.mjs  connector calendar (#64): read-only `claude -p` fetch of the connector's events into
                 ~/.cache/claude-secretary/connector-events.json (600), `sec ics connector status|sync|store`, merged in collectEvents
+                by mergeConnector() (fresher copy wins, by event id; #102). The run streams; diagnose() reads its init line
+                (server status, tools, apiKeySource) for the error. Read tools: calendarReadTools() in unattended.mjs
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
   email.mjs     inboxes(): email_inboxes + inbox_<name>_<field> keys (or legacy email_backend → one "default" inbox),
                 pickInbox/defaultInbox/ownAddresses, per-inbox key lookup, API_BACKENDS registry (resend today)
@@ -108,11 +110,19 @@ skills/secretary/scripts/lib/
                 held-dismissed.json, 600, never the vault), for POST /api/held/* and `sec followups done`, `sec drafts`
   dashboard-actions.mjs  POST /api/<action> handlers (study, bank, email keys, schedule) + /api/features, /api/bank, /api/time
   study-book.mjs  study plan preview/booking and session marks, shared by sec and the dashboard
+  running.mjs   the running dashboard (#100): `sec ui` writes ~/.cache/claude-secretary/dashboard-<port>.json (pid, port, host,
+                version, root, started_by: launchd/systemd/hand; removed on clean exit; dead pid = stale), `sec ui status|restart`,
+                createVersionCheck() for GET /api/home's version/restart_needed, stableSec() (a sec path that follows updates:
+                this copy unless versioned, else the global sec, else the launcher ~/.local/share/claude-secretary/sec-launch.mjs)
+  semver.mjs    parseVersion / compareVersions (re-exported by update.mjs)
   pointer.mjs   atomic read-modify-write of ~/.claude-secretary.json (mode 600)
   update.mjs    `claude-secretary update` / `sec update`: npm `latest` vs the installed plugin (installed_plugins.json),
                 release notes from CHANGELOG.md at the tag, plan (claude plugin update, npm install -g when a global copy
                 exists), MIGRATIONS (idempotent, check/apply, dry run without --confirmed), then hands the migrations to
-                the newest copy on disk (`sec update --migrate-only`). Tests: test/update.test.mjs (fake registry + fake claude/npm)
+                the newest copy on disk (`sec update --migrate-only`), then `after` steps: repoint a pinned secretary-ui unit it wrote,
+                restart dashboards run by launchd/systemd and check their new version, rewrite pinned schedule jobs; a hand-started
+                dashboard only gets the `sec ui restart` command. Tests: test/update.test.mjs (fake registry + fake claude/npm/
+                sudo/systemctl/launchctl), test/running.test.mjs (state file, ui restart, launcher, hosting systemd)
 web/                             Next.js (app router, TS) source of the dashboard; static export, dev deps only
 ui/                              built dashboard (`npm run build:ui`), shipped in the package; commit it after UI changes
 test/*.test.mjs                  tests (unit + CLI end-to-end in temp HOMEs; dashboard-actions.test.mjs for the POST endpoints); test/study.test.mjs for study support;

@@ -10,7 +10,7 @@ import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  parseVersion, compareVersions, parseChangelog, changelogBetween, planUpdate, installedVersion, installKind, formatReport, MIGRATIONS,
+  parseVersion, compareVersions, parseChangelog, changelogBetween, planUpdate, installedVersion, installKind, formatReport, MIGRATIONS, planAfter, withMainPid,
 } from '../skills/secretary/scripts/lib/update.mjs';
 import { classifySecArgs, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { DENIED_SEC } from '../skills/secretary/scripts/lib/chat.mjs';
@@ -34,6 +34,10 @@ function sandbox(extra = {}) {
     XDG_CACHE_HOME: path.join(home, '.cache'), SECRETARY_CONFIG: '',
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
     SECRETARY_NPM_GLOBAL_ROOT: '', SECRETARY_SCHEDULER: 'none',
+    // Never look at this machine's services or ports: no probe, systemd dirs inside the temp HOME.
+    SECRETARY_UI_PROBE_PORTS: '', SECRETARY_UI_STARTED_BY: '', SECRETARY_UI_RESTART_WAIT_MS: '5000',
+    SECRETARY_SYSTEMD_SYSTEM_DIR: path.join(home, 'etc-systemd'), SECRETARY_SYSTEMD_USER_DIR: path.join(home, '.config', 'systemd', 'user'),
+    XDG_DATA_HOME: path.join(home, '.local', 'share'),
     SECRETARY_NPM_REGISTRY: 'http://127.0.0.1:9/', SECRETARY_CHANGELOG_URL: 'http://127.0.0.1:9/{ref}',
     ...extra,
   };
@@ -99,6 +103,22 @@ function fakeBin(home, { pluginAfter = null, failNpm = false } = {}) {
   const after = pluginAfter ? `cat > "${path.join(home, '.claude', 'plugins', 'installed_plugins.json')}" <<'JSON'\n${JSON.stringify({ version: 2, plugins: { 'secretary@cwnaze': [pluginAfter] } })}\nJSON\n` : '';
   fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\necho "claude $*" >> "${log}"\nif [ "$1 $2" = "plugin update" ]; then\n:\n${after}fi\nexit 0\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/sh\necho "npm $*" >> "${log}"\nexit ${failNpm ? 1 : 0}\n`, { mode: 0o755 });
+  // sudo -n runs the rest (so `install` really copies into the test's own folder); systemctl only records.
+  fs.writeFileSync(path.join(bin, 'sudo'), `#!/bin/sh\necho "sudo $*" >> "${log}"\n[ "$1" = "-n" ] && shift\nexec "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/sh\necho "systemctl $*" >> "${log}"\nexit 0\n`, { mode: 0o755 });
+  // launchctl kickstart -k: stops the old fake dashboard and starts a new one that reports pluginAfter's version.
+  const cache = path.join(home, '.cache', 'claude-secretary');
+  fs.writeFileSync(path.join(bin, 'launchctl'), `#!/bin/sh
+echo "launchctl $*" >> "${log}"
+if [ "$1" = "kickstart" ]; then
+  f="${cache}/dashboard-$SECRETARY_FAKE_PORT.json"
+  old=$(sed -n 's/.*"pid": *\\([0-9]*\\).*/\\1/p' "$f")
+  kill "$old" 2>/dev/null
+  "${process.execPath}" -e "setInterval(()=>{},1e6)" sec.mjs ui >/dev/null 2>&1 &
+  printf '{"pid": %s, "port": %s, "host": "127.0.0.1", "version": "${pluginAfter?.version || '0.0.0'}", "root": "/x", "started_by": {"kind": "launchd", "label": "com.example.ui"}}' "$!" "$SECRETARY_FAKE_PORT" > "$f"
+fi
+exit 0
+`, { mode: 0o755 });
   return { PATH: `${bin}${path.delimiter}${process.env.PATH}`, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []) };
 }
 
@@ -342,4 +362,159 @@ test('guard: sec update --confirmed always asks; reads and dry runs pass', () =>
 test('update: the dashboard chat can never run it', () => {
   for (const d of ['Bash(sec update)', 'Bash(sec update *)', 'Bash(claude-secretary *)', 'Bash(npx claude-secretary *)']) assert.ok(DENIED_SEC.includes(d), d);
   assert.equal(PKG_VERSION, JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version);
+});
+
+// ---------- #100: dashboards and services after an update ----------
+
+// A process whose command line reads like a dashboard (`… sec.mjs ui`), for state files to point at.
+function fakeDashboardProcess() {
+  return spawn(process.execPath, ['-e', 'setInterval(()=>{},1e6)', 'sec.mjs', 'ui'], { stdio: 'ignore' });
+}
+function writeState(home, st) {
+  const dir = path.join(home, '.cache', 'claude-secretary');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `dashboard-${st.port}.json`), JSON.stringify({ host: '127.0.0.1', root: '/x', started_at: new Date().toISOString(), ...st }));
+}
+const readState = (home, port) => { try { return JSON.parse(fs.readFileSync(path.join(home, '.cache', 'claude-secretary', `dashboard-${port}.json`), 'utf8')); } catch { return null; } };
+const killQuietly = (pid) => { try { process.kill(pid); } catch { /* gone */ } };
+
+// The dashboard unit 1.2.0's `sec hosting systemd` wrote from the plugin's own bin/sec.
+const PINNED_UNIT = (home) => [
+  '[Unit]', 'Description=Secretary dashboard (sec ui, 127.0.0.1 only)', 'After=network-online.target', 'Wants=network-online.target', '',
+  '[Service]', 'Type=simple', 'User=ubuntu', `Environment=HOME=${home}`, 'WorkingDirectory=/home/ubuntu/vault',
+  `ExecStart=/usr/bin/node ${home}/.claude/plugins/cache/cwnaze/secretary/1.1.1/skills/secretary/scripts/sec.mjs ui --port 7410`,
+  'Restart=on-failure', 'RestartSec=5', '', '[Install]', 'WantedBy=multi-user.target', '',
+].join('\n');
+
+test('update: what happens to running dashboards, pinned units and jobs (plan)', () => {
+  const stable = { path: '/home/u/.local/share/claude-secretary/sec-launch.mjs', kind: 'launcher' };
+  const dash = (port, version, started_by, root = '/home/u/.claude/plugins/cache/cwnaze/secretary/1.1.1') => ({ port, pid: 100 + port, version, root, started_by });
+  const facts = {
+    stable,
+    dashboards: [
+      dash(7410, '1.1.1', { kind: 'hand' }),
+      dash(7411, '1.1.1', { kind: 'launchd', label: 'com.example.ui' }),
+      dash(7412, '1.2.0', { kind: 'launchd', label: 'com.example.new' }),
+      dash(7413, '1.1.1', { kind: 'hand' }, ROOT), // a git checkout: `git pull`, not this
+      { ...dash(7414, '1.1.1', { kind: 'systemd', unit: 'secretary-ui.service', scope: 'system' }), unit_main_pid: 7514 },
+      { ...dash(7415, '1.1.1', { kind: 'systemd', unit: 'other.service', scope: 'user' }), unit_main_pid: 7515 },
+      // Started inside the Remote Control unit (its tmux), not that unit's main process: never restart the unit.
+      { ...dash(7416, '1.1.1', { kind: 'systemd', unit: 'secretary-remote-control.service', scope: 'system' }), unit_main_pid: 4100 },
+      // systemd couldn't say: no restart either, only a note.
+      { ...dash(7417, '1.1.1', { kind: 'systemd', unit: 'mystery.service', scope: 'user' }), unit_main_pid: null },
+    ],
+    units: [{ name: 'secretary-ui.service', file: '/etc/systemd/system/secretary-ui.service', scope: 'system', sec: '/c/plugins/cache/cwnaze/secretary/1.1.1/skills/secretary/scripts/sec.mjs', version: '1.1.1' }],
+    jobs: [{ kind: 'study', path: '/c/plugins/cache/cwnaze/secretary/1.1.1/bin/sec' }],
+    probed: [7499],
+  };
+  const { after, notes } = planAfter(facts, '1.2.0');
+  assert.deepEqual(after.map((s) => s.id), ['systemd-unit', 'dashboard', 'dashboard', 'schedule']);
+  const unit = after[0];
+  assert.equal(unit.repoint.to, stable.path); assert.equal(unit.repoint.launcher, true);
+  assert.deepEqual(unit.commands.map((c) => c.filter((x) => x !== 'sudo' && x !== '-n').slice(0, 2)), [['install', '-m'], ['systemctl', 'daemon-reload'], ['systemctl', 'try-restart']]);
+  assert.deepEqual(unit.verify, { port: 7414, pid: 7514 }, 'the unit\'s dashboard is checked after its own restart');
+  assert.deepEqual(after[1].commands, [['launchctl', 'kickstart', '-k', `gui/${process.getuid()}/com.example.ui`]]);
+  assert.deepEqual(after[1].verify, { port: 7411, pid: 7511 });
+  assert.deepEqual(after[2].commands, [['systemctl', '--user', 'restart', 'other.service']]);
+  assert.match(after[3].what, /scheduled jobs \(study\)/);
+  const all = notes.join('\n');
+  assert.match(all, /port 7410 \(1\.1\.1, started by hand\) keeps serving 1\.1\.1.*`sec ui restart --port 7410` \(outside Claude Code: `npx claude-secretary@latest ui restart --port 7410`\)/);
+  assert.match(all, /port 7499 was started before Secretary recorded its version/);
+  assert.match(all, /port 7416 \(1\.1\.1, started by hand\) keeps serving 1\.1\.1.*sec ui restart --port 7416/);
+  assert.match(all, /port 7417 \(1\.1\.1\) was recorded as run by mystery\.service, but systemd could not confirm/);
+  assert.doesNotMatch(JSON.stringify(after), /secretary-remote-control|mystery/, 'no step restarts a unit that is not the dashboard\'s own');
+  // Facts: the unit's main pid is read for systemd dashboards only.
+  assert.equal(withMainPid(dash(1, '1.1.1', { kind: 'systemd', unit: 'u.service', scope: 'user' }), () => 4100).unit_main_pid, 4100);
+  assert.equal(withMainPid(dash(1, '1.1.1', { kind: 'systemd', unit: 'u.service', scope: 'user' }), () => { throw new Error('x'); }).unit_main_pid, null);
+  assert.equal('unit_main_pid' in withMainPid(dash(1, '1.1.1', { kind: 'hand' }), () => 1), false);
+  assert.doesNotMatch(all, /7412|7413/, 'up to date, or a git checkout: nothing to say');
+  // Nothing running and nothing pinned: no steps.
+  assert.deepEqual(planAfter({ stable }, '1.2.0'), { after: [], notes: [] });
+  // The text report lists them after the update's own steps.
+  const txt = formatReport({ installed: '1.1.1', latest: '1.2.0', components: {}, steps: [{ what: 'Update the plugin', commands: [['claude', 'plugin', 'update']] }], after, migrations: { pending: [] }, notes });
+  assert.match(txt, /Then, once the new version is in:\n {2}Point \/etc\/systemd\/system\/secretary-ui\.service at /);
+  assert.match(txt, /\$ launchctl kickstart -k gui\/\d+\/com\.example\.ui/);
+});
+
+test('update --confirmed: restarts a launchd dashboard, repoints a pinned unit, and tells how to restart one started by hand', NOWIN, async () => {
+  const net = await fakeNet();
+  const procs = [];
+  try {
+    const sb = sandbox(net.env);
+    const V = path.join(sb.home, 'V');
+    assert.equal(sb.run(['init', '--non-interactive', '--vault', V]).code, 0);
+    writePlugins(sb.home, { scope: 'user', version: '1.1.1', installPath: path.join(sb.home, 'old') });
+    const bin = fakeBin(sb.home, { pluginAfter: { scope: 'user', version: '1.2.0', installPath: path.join(sb.home, 'nowhere') } });
+    const noSec = [bin.PATH.split(path.delimiter)[0], path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
+    // Two old dashboards: one under a launchd agent, one started by hand.
+    const svc = fakeDashboardProcess(); const hand = fakeDashboardProcess(); procs.push(svc, hand);
+    writeState(sb.home, { pid: svc.pid, port: 7601, version: '1.1.1', started_by: { kind: 'launchd', label: 'com.example.ui' } });
+    writeState(sb.home, { pid: hand.pid, port: 7602, version: '1.1.1', started_by: { kind: 'hand' } });
+    // A dead one is stale and ignored.
+    writeState(sb.home, { pid: 999999, port: 7603, version: '1.0.0', started_by: { kind: 'hand' } });
+    // The dashboard unit 1.2.0 wrote, pinned to the 1.1.1 folder, and a unit the user wrote that also names it.
+    const sysDir = path.join(sb.home, 'etc-systemd'); fs.mkdirSync(sysDir, { recursive: true });
+    const unitFile = path.join(sysDir, 'secretary-ui.service');
+    fs.writeFileSync(unitFile, PINNED_UNIT(sb.home));
+    const foreign = PINNED_UNIT(sb.home).replace('Description=Secretary dashboard (sec ui, 127.0.0.1 only)', 'Description=My own dashboard');
+    fs.writeFileSync(path.join(sysDir, 'secretary-mine.service'), foreign);
+    const env = { ...net.env, PATH: noSec, SECRETARY_FAKE_PORT: '7601' };
+
+    const chk = await sb.runAsync(SEC, ['update', '--check'], { env });
+    assert.equal(chk.code, 0, chk.err);
+    assert.deepEqual(chk.json.after.map((s) => s.id), ['systemd-unit', 'dashboard']);
+    assert.equal(fs.readFileSync(unitFile, 'utf8'), PINNED_UNIT(sb.home), '--check changes nothing');
+    assert.ok(readState(sb.home, 7601).pid === svc.pid);
+
+    const r = await sb.runAsync(SEC, ['update', '--confirmed'], { env });
+    assert.equal(r.code, 0, `${r.err}\n${r.out}`);
+    const calls = bin.calls().filter((c) => c !== 'claude --version').map((c) => c.replace(/^sudo -n /, ''));
+    assert.ok(calls.includes('systemctl daemon-reload') && calls.includes('systemctl try-restart secretary-ui.service'), calls.join('\n'));
+    assert.ok(calls.includes(`launchctl kickstart -k gui/${process.getuid()}/com.example.ui`), calls.join('\n'));
+    assert.ok(calls.indexOf('claude plugin update secretary@cwnaze --scope user') < calls.findIndex((c) => c.startsWith('launchctl')), 'restarts come after the update');
+    // The unit now starts code that follows updates; every other line is kept.
+    const unit = fs.readFileSync(unitFile, 'utf8');
+    assert.match(unit, /^# Written by sec hosting systemd \(claude-secretary\)\n/);
+    // No global sec in this sandbox: the launcher, which starts whatever plugin copy is installed.
+    const launcher = path.join(sb.home, '.local', 'share', 'claude-secretary', 'sec-launch.mjs');
+    assert.match(unit, new RegExp(`ExecStart=/usr/bin/node ${launcher.replace(/[.]/g, '\\.')} ui --port 7410\\n`));
+    assert.ok(fs.existsSync(launcher), 'the launcher was written');
+    assert.equal(unit.split('\n').filter((l) => !l.startsWith('ExecStart=') && !l.startsWith('# Written')).join('\n'), PINNED_UNIT(sb.home).split('\n').filter((l) => !l.startsWith('ExecStart=')).join('\n'));
+    assert.equal(fs.readFileSync(path.join(sysDir, 'secretary-mine.service'), 'utf8'), foreign, 'a unit it did not write is never touched');
+    // The launchd dashboard came back on the new version; the hand-started one was left running, with the command to restart it.
+    const after = Object.fromEntries(r.json.after.map((s) => [s.id, s]));
+    assert.equal(after.dashboard.ok, true); assert.equal(after.dashboard.dashboard.version, '1.2.0');
+    assert.notEqual(readState(sb.home, 7601).pid, svc.pid);
+    procs.push({ kill: () => killQuietly(readState(sb.home, 7601).pid) });
+    assert.ok(readState(sb.home, 7602).pid === hand.pid && hand.exitCode === null, 'never stopped by the update');
+    const notes = r.json.notes.join('\n');
+    assert.match(notes, /port 7602 \(1\.1\.1, started by hand\).*sec ui restart --port 7602/);
+    assert.doesNotMatch(notes, /7603/, 'a stale state file is ignored');
+    assert.match(fs.readFileSync(path.join(V, 'Secretary', 'Log.md'), 'utf8'), /\| update \| 1\.1\.1 → 1\.2\.0 \| plugin, systemd-unit, dashboard \| done \|/);
+
+    // Already on the newest version, with a hand-started dashboard still on the old one: nothing to
+    // run, but the report still says how to restart it.
+    writePlugins(sb.home, { scope: 'user', version: '1.2.0' });
+    const again = await sb.runAsync(SEC, ['update', '--check', '--text'], { env });
+    assert.match(again.out, /Secretary is up to date\.\n\nNotes:\n[\s\S]* {2}- The dashboard on port 7602 .*sec ui restart --port 7602/);
+  } finally {
+    for (const p of procs) p.kill();
+    await net.close();
+  }
+});
+
+test('update: post-update notes always mention the dashboard; an old one answering /healthz is found too', NOWIN, async () => {
+  const net = await fakeNet();
+  const old = http.createServer((req, res) => res.end(req.url === '/healthz' ? 'ok' : 'nope'));
+  await new Promise((r) => old.listen(0, '127.0.0.1', r));
+  try {
+    const sb = sandbox(net.env);
+    writePlugins(sb.home, { scope: 'user', version: '1.1.1', installPath: path.join(sb.home, 'old') });
+    const bin = fakeBin(sb.home, { pluginAfter: { scope: 'user', version: '1.2.0', installPath: path.join(sb.home, 'nowhere') } });
+    const r = await sb.runAsync(SEC, ['update', '--confirmed'], { env: { ...net.env, PATH: bin.PATH } });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.json.notes.join('\n'), /No running dashboard was found.*sec ui restart/);
+    const probed = await sb.runAsync(SEC, ['update', '--check'], { env: { ...net.env, PATH: bin.PATH, SECRETARY_UI_PROBE_PORTS: String(old.address().port) } });
+    assert.match(probed.json.notes.join('\n'), new RegExp(`port ${old.address().port} was started before Secretary recorded its version`));
+  } finally { await new Promise((r) => old.close(r)); await net.close(); }
 });
