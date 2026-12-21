@@ -15,10 +15,12 @@ import { collectEvents, calendarFile } from './calendar.mjs';
 import { syncOnce } from './connector-cal.mjs';
 import { timeStats, timeRecords } from './timelog.mjs';
 import { reflow, ReflowError } from './reflow.mjs';
+import { applyDayPlan, DayPlanError } from './dayplan.mjs';
 import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
 import { scrub as scrubResend } from './resend.mjs';
 import { storeElevenKey, scrubElevenKey, elevenKey, elevenKeyState } from './tts.mjs';
+import { localKokoro } from './kokoro-local.mjs';
 import {
   plaidCreds, plaidStatus, readStore, writeStore, userId, publicItem, clientFor, syncAll, completeLink,
   storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS, plaidSummary,
@@ -279,6 +281,19 @@ function voiceKey(cfg, body) {
   return { key: 'set' };
 }
 
+// The built-in Kokoro's one-time set-up (#108): installs its runtime into the plugin's data folder
+// and downloads the model. Only from the page's own Set up button (confirmed: true), and it runs in
+// the background: GET /api/tts shows its progress. Never from a scheduled run.
+function voiceSetup(cfg, body, kokoro) {
+  fields(body, ['confirmed']);
+  const local = kokoro || localKokoro();
+  const st = local.status(cfg);
+  if (st.state === 'ready') return { started: false, built_in: st };
+  if (!flag(body, 'confirmed')) throw new ConfirmError(`This downloads about ${st.download_mb.total} MB into ${st.folder} and runs Kokoro on this computer.`);
+  local.setup(cfg).catch(() => { /* shown through status() */ });
+  return { started: true, built_in: local.status(cfg) };
+}
+
 // ---------- scheduled jobs ----------
 
 export function scheduleView(cfg) {
@@ -367,6 +382,28 @@ async function timeReflow(cfg, body, { now }) {
   return { ...rest, published: pub ? pub.status === 0 : false };
 }
 
+// The day plan's changes on Today (#101): same lib function and gate as `sec day apply`. The
+// confirm step shows the server's own dry run; the yes carries its change_id, and a plan that has
+// changed since is refused (409 "changed") so a yes never applies other changes.
+async function dayApply(cfg, body, { now }) {
+  fields(body, ['date', 'expect', 'dry_run', 'confirmed']);
+  const date = text(body, 'date', { required: true, re: /^\d{4}-\d{2}-\d{2}$/ });
+  const expect = text(body, 'expect', { max: 40, re: /^[0-9a-f]{12}$/ }) || null;
+  const dryRun = flag(body, 'dry_run');
+  if (!dryRun && !expect) throw new ActionError(400, 'missing', 'expect is required: confirm the changes that were shown');
+  let r;
+  try {
+    r = await applyDayPlan(cfg, date, { dryRun, expect, confirmed: flag(body, 'confirmed'), ...(now ? { now } : {}) });
+  } catch (e) {
+    if (e instanceof DayPlanError) throw new ActionError(409, e.code, e.message);
+    throw e;
+  }
+  if (dryRun || !r.applied) return r;
+  const pub = hasPublish(cfg.settings) ? publishLogged(cfg, `day plan ${date}`) : null;
+  const { file, backup, ...rest } = r;
+  return { ...rest, published: pub ? pub.status === 0 : false };
+}
+
 // ---------- Held for you (#107): close a follow-up or a draft, dismiss a blocked action ----------
 // These edit one note's frontmatter in place (or, for a dismissal, a file in the cache) and add a
 // Log.md row. Nothing is sent, so there is no permission gate: "sent" means the user sent the draft
@@ -398,11 +435,11 @@ function heldDismiss(cfg, body, { now }) {
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'schedule', 'time/reflow', 'calendar/connector-sync',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'voice/setup', 'schedule', 'time/reflow', 'day/apply', 'calendar/connector-sync',
   'held/followup-done', 'held/draft', 'held/dismiss',
 ];
 
-export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
+export async function runAction(cfg, name, body, { links, now, connectorClaude, kokoro } = {}) {
   try {
     switch (name) {
       case 'study/preview': fields(body, ['pattern']); return await coursePreview(cfg, text(body, 'pattern', { max: 160 }));
@@ -419,8 +456,10 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
       case 'email/key': return emailKey(cfg, body);
       case 'email/test': return await emailTest(cfg, body);
       case 'voice/key': return voiceKey(cfg, body);
+      case 'voice/setup': return voiceSetup(cfg, body, kokoro);
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
+      case 'day/apply': return await dayApply(cfg, body, { now });
       case 'held/followup-done': return heldFollowupDone(cfg, body, { now });
       case 'held/draft': return heldDraft(cfg, body, { now });
       case 'held/dismiss': return heldDismiss(cfg, body, { now });

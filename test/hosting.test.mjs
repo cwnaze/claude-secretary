@@ -212,6 +212,10 @@ test('dashboard with a passphrase: login page, limited tries, session cookie, lo
     const locked = await login('correct horse battery');
     assert.equal(locked.status, 429, 'five wrong tries lock the login, even for the right passphrase');
     assert.ok(Number(locked.headers['retry-after']) > 0);
+    // Reading aloud from the hosted page passes the same-site check (#106: it used to answer 403).
+    const tts = await request(port, { method: 'POST', path: '/api/tts', headers: { ...base, cookie: session }, body: { text: 'Hi.' } });
+    assert.notEqual(tts.status, 403, tts.text);
+    assert.equal((await request(port, { method: 'POST', path: '/api/tts', headers: { ...base, origin: 'https://evil.example', cookie: session }, body: { text: 'Hi.' } })).status, 403);
     assert.equal((await request(port, { method: 'POST', path: '/auth/logout', headers: { ...base, cookie: session }, body: {} })).status, 200);
     assert.equal((await request(port, { headers: { host: 'secretary.example.com', cookie: session } })).status, 401, 'logged out');
   } finally { server.close(); }

@@ -16,10 +16,25 @@ export type TtsView = {
   ready: boolean;
   message: string;
   elevenlabs_key: 'set' | 'missing' | 'environment';
-  kokoro?: { url: string; voice: string };
+  kokoro?: {
+    url: string; auto?: boolean; voice: string;
+    // Which source reads now (#108), and the built-in Kokoro's state with its download size.
+    source?: { kind: 'engram' | 'server' | 'built-in' | 'none'; label: string; url?: string };
+    built_in?: BuiltIn;
+  };
   elevenlabs?: { key: 'set' | 'missing'; key_source: string; voice_id: string; model: string };
   skipping?: { provider: TtsProvider; until: string };
   limits: { max_text: number };
+};
+
+export type BuiltIn = {
+  state: 'ready' | 'not_set_up' | 'setting_up' | 'failed';
+  folder: string;
+  model: { source: 'engram' | 'download'; dtype: string } | null;
+  engram_model: boolean;
+  encoder: 'ffmpeg' | 'lamejs' | 'none';
+  download_mb: { runtime: number; model: number; encoder: number; total: number };
+  setup?: { step: string; label: string; loaded: number; total: number; error?: string };
 };
 
 export const PROVIDER_LABEL: Record<TtsProvider, string> = { browser: 'the browser voice', kokoro: 'Kokoro', elevenlabs: 'ElevenLabs' };
@@ -29,6 +44,25 @@ export async function loadTts(): Promise<TtsView | null> {
     const r = await fetch('/api/tts', { cache: 'no-store' });
     return r.ok ? ((await r.json()) as TtsView) : null;
   } catch { return null; }
+}
+
+// What every speech control says from the press until the first sound plays (#118).
+export const LOADING_VOICE = 'Loading voice…';
+
+// Warm-up (#118): when a page that can read aloud opens, the server loads Kokoro's model (the
+// built-in one, or engram's or a Kokoro server's, by reading one word there), so the first press
+// starts sooner. Only for Kokoro (ElevenLabs is never called without a press: it costs credits),
+// at most once every five minutes per page, and nothing waits for it.
+export const WARM_EVERY_MS = 5 * 60000;
+let lastWarm = 0;
+export function warmVoice(view: TtsView | null | undefined, now = Date.now()): boolean {
+  if (!view || view.provider !== 'kokoro') return false;
+  if (lastWarm && now - lastWarm < WARM_EVERY_MS) return false;
+  lastWarm = now;
+  if (typeof fetch === 'function') {
+    void fetch('/api/tts/warm', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => { lastWarm = 0; });
+  }
+  return true;
 }
 
 const canBrowserSpeak = () => typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
@@ -49,6 +83,15 @@ export function pieces(text: string, max = 600): string[] {
   }
   if (cur) out.push(cur);
   return out;
+}
+
+// The voice picker in Settings (review on #116): the saved voice stays a choice ("<id> (not listed right now)")
+// when the source doesn't list it (engram's voice while engram is down, an ElevenLabs id not on the
+// account), so picking another voice doesn't lose it. `listed`: the picker can show `value` itself.
+export function voiceChoices(voices: { id: string }[], value: string, saved: string): { current: string; listed: boolean } {
+  const has = (x: string) => voices.some((v) => v.id === x);
+  const current = saved && !has(saved) ? saved : '';
+  return { current, listed: !value || has(value) || (!!current && value === current) };
 }
 
 type Item = { text: string; audio: Promise<AudioBuffer | 'browser' | null> | null };
@@ -77,11 +120,22 @@ export class Reader {
   private source: AudioBufferSourceNode | null = null;
   private aborts = new Set<AbortController>();
   spoken = '';
-  constructor(private opts: ReaderOpts) {
+  // Build a Reader inside the click (or key press) that starts it: browsers only let sound start
+  // from a user gesture, and the audio arrives after a fetch, when the gesture is over (#106).
+  private opts: ReaderOpts; // a plain field (not a parameter property), so Node's type stripping can load this file in tests
+  constructor(opts: ReaderOpts) {
+    this.opts = opts;
     this.browser = opts.view.provider === 'browser';
     const Ctx = audioCtor();
-    if (!this.browser && Ctx) { try { this.ctx = new Ctx(); } catch { this.ctx = null; } }
+    if (!this.browser && Ctx) {
+      try { this.ctx = new Ctx(); void this.ctx.resume().catch(() => {}); } catch { this.ctx = null; }
+    }
     if (!this.browser && !this.ctx) this.browser = true;
+    // The server may answer "browser voice" after the fetch; Safari only speaks later if the page
+    // spoke inside the gesture, so say nothing now (an empty utterance) to allow it.
+    if (!this.browser && opts.view.fallback.includes('browser') && canBrowserSpeak()) {
+      try { window.speechSynthesis.speak(new SpeechSynthesisUtterance('')); } catch { /* fine */ }
+    }
   }
 
   get provider(): TtsProvider { return this.browser ? 'browser' : this.opts.view.provider; }
@@ -180,23 +234,56 @@ export class Reader {
     void this.next();
   }
 
-  private play(buf: AudioBuffer): Promise<void> {
+  private async play(buf: AudioBuffer): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx || this.cancelled) return;
+    // A context the browser keeps suspended never plays and never ends: say so instead of hanging.
+    if (ctx.state !== 'running') {
+      await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+      if ((ctx.state as string) !== 'running' && !this.cancelled) {
+        this.note('The browser blocked the sound. Press the button again to hear it.', true);
+        this.items.length = this.at + 1;
+        this.finished = true;
+        return;
+      }
+    }
     return new Promise((resolve) => {
-      if (!this.ctx || this.cancelled) return resolve();
-      void this.ctx.resume().catch(() => {});
-      const src = this.ctx.createBufferSource();
+      if (this.cancelled) return resolve();
+      const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(this.ctx.destination);
-      src.onended = () => { if (this.source === src) this.source = null; resolve(); };
+      src.connect(ctx.destination);
+      // onended never fires if the browser suspends or interrupts the context mid-piece (WebKit's
+      // "interrupted", an output device change), which left the button stuck on Stop (#106). So the
+      // piece also ends when the context leaves "running", or half a second after its own length.
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let over = false;
+      const done = (stop: boolean) => {
+        if (over) return;
+        over = true;
+        if (timer) clearTimeout(timer);
+        if (ctx.onstatechange === leave) ctx.onstatechange = null;
+        if (stop) { try { src.stop(); } catch { /* not started */ } } // so it can't play over the next piece if the context comes back
+        if (this.source === src) this.source = null;
+        resolve();
+      };
+      const leave = () => { if ((ctx.state as string) !== 'running') done(true); };
+      src.onended = () => done(false);
+      ctx.onstatechange = leave;
       this.source = src;
-      try { src.start(); } catch { resolve(); }
+      try { src.start(); } catch { done(false); return; }
+      timer = setTimeout(() => done(true), buf.duration * 1000 + 500);
     });
   }
+
+  private utterance: SpeechSynthesisUtterance | null = null;
 
   private sayBrowser(text: string): Promise<void> {
     return new Promise((resolve) => {
       if (!canBrowserSpeak() || this.cancelled) return resolve();
+      // Chrome can sit paused after an earlier page's speech: wake it before queueing.
+      if (window.speechSynthesis.paused) window.speechSynthesis.resume();
       const u = new SpeechSynthesisUtterance(text);
+      this.utterance = u; // kept, or Chrome may drop it before onend
       const v = window.speechSynthesis.getVoices().find((x) => x.name === this.opts.view.voice_name || x.voiceURI === this.opts.view.voice_name);
       if (v) u.voice = v;
       u.rate = this.opts.view.rate;

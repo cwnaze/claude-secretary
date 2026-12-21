@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
-import { InboxKey, ScheduleRow, VoiceKey } from './Features';
-import { ReadAloud } from './ReadAloud';
+import { InboxKey, ScheduleRow } from './Features';
+import { VoiceSettings, VOICE_FIELDS } from './VoiceSettings';
 import { BankPanel } from './Bank';
 import { VoicePicker } from './VoicePicker';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
@@ -15,7 +15,7 @@ import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } 
 import s from './SettingsForm.module.css';
 
 type Option = { value: string; label: string; hint?: string; swatch?: readonly [string, string] };
-type Field =
+export type Field =
   | { key: string; label: string; hint?: string; kind: 'text' | 'time' | 'tz' | 'list' | 'days' | 'bool' | 'voice' | 'rate'; placeholder?: string; clearable?: boolean }
   | { key: string; label: string; hint?: string; kind: 'number'; unit: string }
   | { key: string; label: string; hint?: string; kind: 'choice'; options: Option[] }
@@ -150,40 +150,7 @@ const LOOK: Field[] = [
   { key: 'dial_break_words', label: 'Meals and breaks', hint: 'Title words that mark a meal or break. Those blocks sit on the day dial’s outer ring. Separate with commas.', kind: 'list' },
 ];
 
-const VOICE: Field = {
-  key: 'voice', label: 'Talk to your secretary', kind: 'choice', options: [
-    { value: 'off', label: 'Off', hint: 'The chat button still works by typing.' },
-    { value: 'on', label: 'On', hint: 'Talk and hear replies in the chat. Your browser turns speech into text: Chrome sends audio to Google, Safari to Apple. Nothing is recorded.' },
-  ],
-};
-const VOICE_MORE: Field[] = [
-  { key: 'voice_handsfree', label: 'Hands-free', hint: 'Keeps listening after each reply, so you can just keep talking.', kind: 'bool' },
-];
-// Reading aloud (1.2.0): which voice reads briefings and replies.
-const TTS: Field = {
-  key: 'tts_provider', label: 'Read aloud with', kind: 'choice', options: [
-    { value: 'browser', label: 'Browser', hint: 'The voices this browser has. Free, and nothing leaves the page. Only the dashboard can use it.' },
-    { value: 'kokoro', label: 'Kokoro', hint: 'The open-weight Kokoro model on your own computer, through a Kokoro server. Free and private.' },
-    { value: 'elevenlabs', label: 'ElevenLabs', hint: 'ElevenLabs’ cloud voices. The text goes to ElevenLabs and uses your account’s credits.' },
-  ],
-};
-const TTS_BROWSER: Field[] = [
-  { key: 'voice_name', label: 'Voice', hint: 'The voices this browser has. Other browsers use their default.', kind: 'voice' },
-];
-const TTS_KOKORO: Field[] = [
-  { key: 'tts_kokoro_url', label: 'Kokoro server', hint: 'Start one with: docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest', kind: 'text', placeholder: 'http://127.0.0.1:8880' },
-  { key: 'tts_kokoro_voice', label: 'Kokoro voice', hint: 'Such as af_heart, af_bella, am_michael or bf_emma.', kind: 'text', placeholder: 'af_heart' },
-];
-const TTS_ELEVEN: Field[] = [
-  { key: 'tts_elevenlabs_voice_id', label: 'ElevenLabs voice ID', hint: 'Shown on the voice’s page in ElevenLabs.', kind: 'text' },
-  { key: 'tts_elevenlabs_model', label: 'ElevenLabs model', kind: 'text', placeholder: 'eleven_multilingual_v2' },
-];
-const TTS_MORE: Field[] = [
-  { key: 'voice_rate', label: 'Speaking speed', kind: 'rate' },
-  { key: 'tts_fallback', label: 'Fall back when a voice fails', hint: 'If ElevenLabs fails or runs out of credits, Kokoro reads instead, then the browser voice. Each fallback is written to the log.', kind: 'bool' },
-  { key: 'tts_read_briefings', label: 'Read briefings aloud in Claude Code', hint: 'Plays a brief you ask for in Claude Code (needs Kokoro or ElevenLabs). Never in scheduled runs.', kind: 'bool' },
-];
-const TTS_KEYS = ['tts_provider', 'voice_name', 'voice_rate', 'tts_fallback', ...TTS_KOKORO.map((f) => f.key), ...TTS_ELEVEN.map((f) => f.key)];
+// The Voice section's fields live in VoiceSettings.tsx.
 
 const NEWS: Field = {
   key: 'news', label: 'News in the morning brief', kind: 'choice', options: [
@@ -205,7 +172,7 @@ const NEWS_MORE: Field[] = [
   { key: 'news_stories_per_topic', label: 'Stories per topic', kind: 'number', unit: 'stories' },
 ];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, ...DAY_PLAN, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, NEWS, ...NEWS_MORE, ...TIME, VOICE, ...VOICE_MORE, TTS, ...TTS_BROWSER, ...TTS_KOKORO, ...TTS_ELEVEN, ...TTS_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, ...DAY_PLAN, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, NEWS, ...NEWS_MORE, ...TIME, ...VOICE_FIELDS, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 // Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
 const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
@@ -220,7 +187,7 @@ const SECTIONS: { id: string; keys: string[] }[] = [
   { id: 'calendar', keys: [CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES].map((f) => f.key).concat('calendar_feeds') },
   { id: 'briefings', keys: BRIEFINGS.map((f) => f.key) },
   { id: 'news', keys: [NEWS, ...NEWS_MORE].map((f) => f.key) },
-  { id: 'voice', keys: [TTS, ...TTS_BROWSER, ...TTS_KOKORO, ...TTS_ELEVEN, ...TTS_MORE, VOICE, ...VOICE_MORE].map((f) => f.key) },
+  { id: 'voice', keys: VOICE_FIELDS.map((f) => f.key) },
   { id: 'dayplan', keys: DAY_PLAN.map((f) => f.key) },
   { id: 'time', keys: TIME.map((f) => f.key) },
   { id: 'connections', keys: [EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS].map((f) => f.key).concat('email_inboxes', 'email_default_inbox') },
@@ -505,29 +472,7 @@ export function SettingsForm() {
           </Section>
 
           <Section {...at('voice')} title="Voice" aside="Reading aloud, and talking with the secretary">
-            {rows([TTS])}
-            {String(draft.tts_provider) === 'browser' && rows(TTS_BROWSER)}
-            {String(draft.tts_provider) === 'kokoro' && rows(TTS_KOKORO)}
-            {String(draft.tts_provider) === 'elevenlabs' && (
-              <>
-                <div className={s.row}>
-                  <div className={s.label}><span>ElevenLabs API key</span><small>Typed here once and kept on this computer, outside the vault. Never shown again.</small></div>
-                  <div className={s.control}><VoiceKey /></div>
-                </div>
-                {rows(TTS_ELEVEN)}
-              </>
-            )}
-            {rows(TTS_MORE)}
-            <div className={s.row}>
-              <div className={s.label}><span>Hear it</span><small>A short sample with the saved settings.</small></div>
-              <div className={s.control}>
-                {TTS_KEYS.some((k) => k in changes)
-                  ? <p className={s.sub}>Save to hear a sample with these settings.</p>
-                  : <ReadAloud key={view.version} fresh text="Good morning. Here is how your briefings will sound." label="Play a sample" />}
-              </div>
-            </div>
-            {rows([VOICE])}
-            {String(draft.voice) === 'on' && rows(VOICE_MORE)}
+            <VoiceSettings draft={draft} changes={changes} version={view.version} set={set} rows={rows} />
           </Section>
 
           <Section {...at('dayplan')} title="Day planning" aside="Optional: your routines around the calendar">{rows(DAY_PLAN)}</Section>

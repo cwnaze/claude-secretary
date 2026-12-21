@@ -105,7 +105,35 @@ day_travel_min: 15
 ```
 
 Weekends have their own wake and bed times (`day_wake_weekend`, `day_bed_weekend`). Routine lengths
-grow from your time log, up to each routine's maximum. What can't be solved, such as a meeting over
-lunch, is listed as a conflict rather than squeezed. `sec day plan` prints it, the morning brief
-uses it, Today shows it, and free-time search and study planning leave routines and sleep alone.
-The plan is read-only and worked out again on every read, so it follows calendar changes.
+grow from your time log, up to each routine's maximum.
+
+The calendar is the plan. Instead of keeping a second schedule, the planner works out what the
+calendar needs and offers it as a set of changes:
+
+- **Adds** routines and travel as events marked as the secretary's ("Travel to Dentist",
+  "Lunch"). An event already named like a routine counts as that routine (a "Dinner" series inside
+  the Dinner window is your dinner), and so does a meal (`dial_break_words`) inside a meal routine's
+  window. Events that are themselves travel ("Travel to …", "Commute") get no travel of their own.
+- **Moves or trims flexible blocks** to make room: the secretary's own events, focus and work
+  blocks by title ("Focus", "Deep work", "Work block", "Study session"…), and the day's instance of
+  your own meal when it counts as one of your routines. A meal stays where it is unless something
+  fixed is in its way; then it moves, inside its window when it has one. Work blocks are trimmed
+  around travel, meals and routines (to the 5-minute grid), never below 15 minutes and never
+  deleted. When something lands in the middle of a block, the block is split: its longest part
+  stays and the rest is added as a new block of the same title.
+- **Keeps fixed** appointments with a location, events with other people, travel already on the
+  calendar, and anything it may not edit: feeds, Apple Calendar, and any other event you made (with
+  remote-ics, anything the secretary didn't make or that repeats; on a connected calendar, anything
+  that isn't the secretary's, a focus or work block, or a routine's meal). The secretary's own
+  events on a connected calendar are the ones whose description starts "Planned by the secretary".
+- **Reports only what it can't fix**, each with one suggested change ("End "Standup" by 08:45 to
+  leave 15 min to get to "Dentist"").
+
+The changes follow `permission_manage_calendar`: `auto` makes them, `ask` shows them and waits for
+your yes, `off` only shows them. With remote-ics, `sec day apply [date] [--dry-run]` makes them in
+the calendar file (backed up first, `--expect <change_id>` refuses if the plan changed since you saw
+it, `--publish` uploads), and Today's day plan has **Put these on your calendar**. With a connector
+calendar the secretary makes them with the connector's tools when you ask in Claude Code or during
+the morning brief (never in a scheduled run). `sec day plan` prints the plan and its changes, Today
+shows only the changes and conflicts (one quiet line when the calendar already holds the day), and
+free-time search and study planning leave routines and sleep alone.

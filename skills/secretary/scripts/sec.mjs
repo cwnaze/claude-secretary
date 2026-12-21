@@ -30,12 +30,13 @@ import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
 import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
-import { planDay, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
+import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
 import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
-import { synthesize, ttsView, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
+import { localKokoro, stopChildrenOnSignals } from './lib/kokoro-local.mjs';
+import { synthesize, ttsStatus, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
 import { playAudio, findPlayer } from './lib/audio.mjs';
 import { latestBriefing, triageSpeech } from './lib/dashboard.mjs';
 import { briefingSpeech } from './lib/speech-script.mjs';
@@ -97,7 +98,11 @@ Savings goals (a goals: list in the budget note)
   news topics                     The preset topics and the ones you picked
 Day planning (day_planning: on, off by default; day_wake / day_bed / day_routines / day_travel_min)
   day plan [date] [--busy-json F] The whole day from wake to bed, to the minute: events, travel, routines, free
-                                 time, and conflicts it can't solve (a meeting over lunch). Reads only
+                                 time; the changes the calendar needs (routine and travel events to add, flexible
+                                 blocks to move or trim) and conflicts it can't fix, each with a suggestion. Reads only
+  day apply [date] [--dry-run] [--expect ID] [--confirmed] [--publish]
+                                 Make the plan's changes in the remote-ics calendar (permission_manage_calendar;
+                                 --expect: the change_id the user saw, refused if the plan changed since)
 Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
                                  Log a start; --event fills the task and planned length from today's calendar
@@ -146,7 +151,10 @@ Reading aloud (tts_provider: browser | kokoro | elevenlabs, in Settings)
   speak [TEXT] [--text T | --stdin | --note PATH | --briefing [DATE]] [--out FILE] [--no-play] [--provider P]
                                  Read text, a note or a briefing (default: the latest) aloud with kokoro or elevenlabs.
                                  Markdown is read as plain words. --out keeps the MP3; --no-play only writes it
-  speak status                   Provider, whether it is ready, and the audio player found
+  speak status                   Provider, whether it is ready, which Kokoro reads (engram, server <url>, built-in)
+                                 and the built-in Kokoro's download size before its set-up
+  speak setup [--confirmed]      One-time set-up of the built-in Kokoro (installs its runtime into the plugin's
+                                 data folder and downloads the model). Without --confirmed it shows the size, exit 4
   speak key set|clear            Store the ElevenLabs API key on this computer (read from stdin), or remove it
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--host 127.0.0.1] [--open]   Serve the web dashboard (actions follow your permissions).
@@ -534,8 +542,9 @@ async function main() {
     const port = await listen(server, Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
     // What runs here, for `sec update` and `sec ui restart`; removed on a clean exit.
     try { recordDashboard({ port, host, version: versionAt(PKG_ROOT) }); } catch (e) { console.error(`(could not record the running dashboard: ${e.message})`); }
-    const stop = () => { clearDashboard(port); server.close(); process.exit(0); };
-    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, stop);
+    // Stopping the dashboard (Ctrl-C, a closed terminal, a service stop) also stops a built-in
+    // Kokoro set-up (npm) or encode (ffmpeg) it started, so none is left running on its own.
+    stopChildrenOnSignals(() => { clearDashboard(port); server.close(); });
     process.on('exit', () => clearDashboard(port));
     const url = `http://localhost:${port}/`;
     console.log(`Secretary dashboard: ${url}  (Ctrl-C to stop)`);
@@ -793,8 +802,22 @@ async function main() {
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
     case 'day': {
-      if (sub !== 'plan') throw new Error('Usage: day plan [date] [--busy-json FILE]');
+      if (sub !== 'plan' && sub !== 'apply') throw new Error('Usage: day plan [date] [--busy-json FILE] | day apply [date] [--dry-run] [--expect ID] [--confirmed] [--publish]');
       const d = rest[0] ? formatLocal(parseWhen(rest[0], tz), tz).slice(0, 10) : todayIn(tz);
+      if (sub === 'apply') {
+        // Same gate as `sec ics add|update` (exit 3 off, 4 ask without --confirmed); the guard treats it as a calendar write.
+        let r;
+        try {
+          r = await applyDayPlan(cfg, d, { dryRun: !!flags['dry-run'], confirmed: !!flags.confirmed, expect: flags.expect && flags.expect !== true ? String(flags.expect) : null });
+        } catch (e) {
+          if (e instanceof GateError) throw gateExit(e);
+          if (e instanceof DayPlanError) throw new Exit(1, e.message);
+          throw e;
+        }
+        const pub = r.applied ? afterWrite(cfg, flags, `day plan ${d}`) : null;
+        out({ ...r, ...(r.applied ? { published: pub ? pub.status === 0 : false, publish: pub || undefined } : {}) });
+        return;
+      }
       const extra = flags['busy-json'] ? extraEvents(JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8')), tz) : null;
       const p = await planDay(cfg, d, { extra });
       out(p);
@@ -818,7 +841,22 @@ async function speakCommand(cfg, sub, rest, flags) {
   }
   if (sub === 'status') {
     const p = findPlayer();
-    out({ ...ttsView(cfg), player: p ? path.basename(p[0]) : null }); return;
+    out({ ...(await ttsStatus(cfg)), player: p ? path.basename(p[0]) : null }); return;
+  }
+  if (sub === 'setup') {
+    stopChildrenOnSignals(); // Ctrl-C stops npm too
+    const local = localKokoro();
+    const st = local.status(cfg);
+    if (st.state === 'ready') { out({ ...st, note: 'The built-in Kokoro is already set up.' }); return; }
+    if (!flags.confirmed) {
+      throw new Exit(4, `This installs the built-in Kokoro into ${st.folder} and downloads about ${st.download_mb.total} MB (runtime ${st.download_mb.runtime} MB, model ${st.download_mb.model} MB${st.engram_model ? ', engram\'s model files are reused when they load' : ''}${st.download_mb.encoder ? `, MP3 encoder ${st.download_mb.encoder} MB` : ''}). Tell the user the size, get an explicit yes, then re-run with --confirmed. Never in scheduled runs.`);
+    }
+    let last = '';
+    const done = await local.setup(cfg, { onProgress: (e) => {
+      const line = `${e.label}${e.total ? ` ${Math.round((e.loaded / e.total) * 100)}%` : ''}`;
+      if (line !== last) { last = line; process.stderr.write(`${line}\n`); }
+    } });
+    out(done); return;
   }
   // What to read: positional words, --text, --stdin, --note or --briefing.
   // A briefing or triage note is read as its spoken script (#109), already plain words.
@@ -847,6 +885,7 @@ async function speakCommand(cfg, sub, rest, flags) {
   const key = elevenKey(cfg.pointer).key;
   let r;
   try {
+    stopChildrenOnSignals(); // Ctrl-C during a built-in read stops its ffmpeg too
     r = await synthesize(cfg, text, { ...(provider ? { provider } : {}), ...(plain ? { plain: true } : {}) });
   } catch (e) {
     if (e instanceof TtsError) throw new Error(scrubElevenKey(e.message, key));

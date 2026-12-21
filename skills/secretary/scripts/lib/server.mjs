@@ -15,6 +15,8 @@
 // only through the same gate as `sec ics` (ask: after the user's yes on the page).
 // POST /api/tts turns text into speech with tts_provider (Kokoro on this computer, or ElevenLabs) and
 // returns the MP3; it writes nothing but a Log.md row when a fallback voice had to read instead.
+// GET /api/tts/voices lists the provider's voices for Settings (read here; the ElevenLabs key stays
+// here). The built-in Kokoro (lib/kokoro-local.mjs) stays loaded in this process between reads.
 // GET /api/home also says which version this server runs and, when a newer one is installed on
 // disk (an update ran while it was up), restart_needed: true (lib/running.mjs).
 
@@ -31,7 +33,8 @@ import { plaidSummary } from './plaid.mjs';
 import { createChatManager, chatView, ChatError, LIMITS as CHAT_LIMITS } from './chat.mjs';
 import { newsRecap } from './news.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
-import { synthesize, ttsView, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
+import { synthesize, ttsStatus, listVoices, warmVoice, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
+import { localKokoro } from './kokoro-local.mjs';
 import { DEFAULT_PORT, createVersionCheck } from './running.mjs';
 import { LOCAL_ONLY, isAllowedHost, isAllowedOrigin, createAccessVerifier, accessToken, createPasswordAuth, parseCookies, SESSION_COOKIE, LOGIN_HTML } from './hosting.mjs';
 
@@ -108,8 +111,8 @@ export function resolveStatic(uiDir, urlPath) {
 
 const ACTION_ROUTES = new Map(ACTION_NAMES.map((n) => [`/api/${n}`, n]));
 const CHAT_ROUTES = ['/api/chat/message', '/api/chat/reset'];
-const WRITES = ['/api/settings', '/api/timelog', '/api/tts', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
-const POST_ONLY = ['/api/timelog', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const WRITES = ['/api/settings', '/api/timelog', '/api/tts', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const POST_ONLY = ['/api/timelog', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
 
 // Read aloud: at most this much text per request (the page sends a briefing a few sentences at a
 // time) and this many requests at once, so a stuck page can't run up an ElevenLabs bill.
@@ -138,7 +141,7 @@ async function ttsSpeak(req, res, cfg, state) {
   res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
   state.busy++;
   try {
-    const r = await synthesize(cfg, body.text, { signal: ctrl.signal, skip: state.skip, now: state.clock() });
+    const r = await synthesize(cfg, body.text, { signal: ctrl.signal, skip: state.skip, now: state.clock(), local: state.local });
     if (r.fallback_from) logOnce(state, cfg, r, key);
     return send(res, 200, r.audio, r.mime, {
       'X-Secretary-TTS-Provider': r.provider,
@@ -215,10 +218,10 @@ async function passwordRoute(req, res, url, hosting, auth) {
 }
 
 // versionInfo: () => { version, installed_version, restart_needed } for GET /api/home.
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined, versionInfo = createVersionCheck() } = {}) {
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined, kokoro = null, versionInfo = createVersionCheck() } = {}) {
   const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
   const chats = chat || createChatManager({ getConfig });
-  const tts = { busy: 0, skip: new Map(), logged: new Map(), clock };
+  const tts = { busy: 0, skip: new Map(), logged: new Map(), clock, local: kokoro || localKokoro() };
   const auth = createAuth(hosting, { fetchImpl, clock });
   const server = http.createServer(async (req, res) => {
     try {
@@ -252,7 +255,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         try {
           const body = await readJson(req, MAX_ACTION_BODY);
-          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock(), connectorClaude }));
+          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock(), connectorClaude, kokoro: tts.local }));
         } catch (e) {
           if (e.status === 413) res.setHeader('Connection', 'close');
           if (e instanceof ActionError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
@@ -271,10 +274,27 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         }
       }
       if (req.method === 'POST' && url.pathname === '/api/tts') {
-        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Reading aloud only works from the dashboard page.' });
+        // The hosting config too: a hosted dashboard's own origin may read aloud (#106).
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Reading aloud only works from the dashboard page.' });
         let cfg;
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         return await ttsSpeak(req, res, cfg, tts);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tts/warm') {
+        // Warm-up when a page that can read opens (#118): the built-in Kokoro loads its model, engram
+        // or a Kokoro server reads one word. Never ElevenLabs, nothing written. Body: {}.
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Only the dashboard page can warm up the voice.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        let body;
+        try { body = await readJson(req, 256); } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          return json(res, e.status || 400, { error: e.code || 'bad_json', message: e.message });
+        }
+        if (body && (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length)) return json(res, 400, { error: 'bad_request', message: 'Expected an empty JSON object' });
+        const ctrl = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+        return json(res, 200, await warmVoice(cfg, { local: tts.local, now: clock(), signal: ctrl.signal }));
       }
       if (req.method === 'POST' && url.pathname === '/api/settings') {
         if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });
@@ -348,9 +368,16 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         if (url.pathname === '/api/tts') {
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
-          const v = ttsView(cfg);
+          const v = await ttsStatus(cfg, { local: tts.local, now: clock() });
           const until = skippedUntil(tts.skip, v.provider, skipSig(cfg), clock());
           return json(res, 200, { ...v, elevenlabs_key: elevenKeyState(cfg), ...(until ? { skipping: { provider: v.provider, until: new Date(until).toISOString() } } : {}), limits: { max_text: TTS_LIMITS.maxText } });
+        }
+        if (url.pathname === '/api/tts/voices') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          const want = url.searchParams.get('provider') || cfg.settings.tts_provider;
+          if (!['kokoro', 'elevenlabs', 'browser'].includes(want)) return json(res, 400, { error: 'bad_provider', message: 'provider must be kokoro, elevenlabs or browser' });
+          return json(res, 200, await listVoices(cfg, want, { local: tts.local, now: clock(), fresh: url.searchParams.get('refresh') === '1' }));
         }
         if (url.pathname === '/api/settings') {
           let cfg;
@@ -373,7 +400,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
       else res.end();
     }
   });
-  server.on('close', () => { links.close(); chats.closeAll(); });
+  server.on('close', () => { links.close(); chats.closeAll(); tts.local.close?.(); }); // close: stops a running npm/ffmpeg of the built-in Kokoro
   return server;
 }
 

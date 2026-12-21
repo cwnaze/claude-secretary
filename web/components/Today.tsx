@@ -13,7 +13,7 @@ import { act } from '@/lib/act';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
 import { ReadAloud } from './ReadAloud';
-import { Outcome } from './Action';
+import { Confirm, Outcome, RunButton, useAction } from './Action';
 import s from './Today.module.css';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -101,34 +101,95 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
   );
 }
 
-/* ---------- Day plan (#70) ---------- */
+/* ---------- Day plan (#70, #101) ---------- */
 
-const PLAN_TAG: Record<string, string> = { routine: 'routine', travel: 'travel', free: 'free', event: 'calendar' };
+// The calendar is the plan: this panel is a short list of what the calendar still needs (events to
+// add, blocks to move or shorten) and what the planner can't fix, each with one suggestion, then
+// one action. When the calendar already holds the day it is one quiet line. Applying goes through
+// POST /api/day/apply with permission_manage_calendar: off only shows, ask answers 428 and the
+// confirm step sends the yes, auto applies on the press. The press carries the plan's change_id, so
+// the server refuses (409 "changed") if the plan changed since it was shown.
+type PlanChange = NonNullable<NonNullable<HomeData['day_plan']>['changes']>[number];
+const PLAN_SHOWN = 4;
+const hm = (local: string) => local.slice(11, 16);
+function planChange(c: PlanChange): { sub: string; tag: string } {
+  if (c.op === 'add') return { sub: `${hm(c.start)}–${hm(c.end)}`, tag: 'add' };
+  return { sub: `${hm(c.to.start)}–${hm(c.to.end)}, was ${hm(c.from.start)}–${hm(c.from.end)}`, tag: c.what === 'moved' ? 'move' : 'shorten' };
+}
+// "Add 2 events, move 1 and shorten 1 on your calendar?"
+function planAsk(changes: PlanChange[]) {
+  const adds = changes.filter((c) => c.op === 'add').length;
+  const moves = changes.filter((c) => c.op === 'update' && c.what === 'moved').length;
+  const trims = changes.length - adds - moves;
+  const parts = [adds && `add ${plural(adds, 'event')}`, moves && `move ${plural(moves, 'block')}`, trims && `shorten ${plural(trims, 'block')}`].filter(Boolean) as string[];
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] ?? '';
+  return `${cap(list)} on your calendar?`;
+}
 
-// Wake to bed to the minute, with day_planning on: routines in a quieter style than calendar
-// events, free time as slack, conflicts the planner couldn't solve on top.
-export function DayPlanPanel({ data, nowMin }: { data: HomeData; nowMin: number }) {
+export function DayPlanPanel({ data, onChanged }: { data: HomeData; onChanged?: () => void }) {
+  const [all, setAll] = useState(false);
+  const day = useAction<{ applied?: number }>('day/apply', () => { burst(pressed(), 'ok'); onChanged?.(); });
   const plan = data.day_plan;
   if (!plan?.enabled) return null;
-  const items = plan.items.filter((x) => x.kind !== 'sleep');
-  const mins = (t: string) => minutesOf(t);
+  const changes = plan.changes ?? [];
+  const conflicts = plan.conflicts ?? [];
+  const failed = day.result && !day.result.ok ? day.result : null;
+  const made = day.result?.ok ? day.result.data.applied ?? 0 : 0;
+  const level = plan.apply?.permission ?? data.permissions.manage_calendar;
+  const connector = (plan.apply?.backend ?? data.calendar_backend) === 'connector';
+  if (plan.in_calendar && !plan.error && !plan.incomplete) {
+    return (
+      <section className="panel" aria-labelledby="plan-h">
+        <h2 id="plan-h" className="plabel"><span>day plan</span><b>in your calendar{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
+        {made > 0 && <p className="visually-hidden" role="status">Done: {plural(made, 'change')} made. The day plan is in your calendar.</p>}
+      </section>
+    );
+  }
+  // A refused "changed" reloads the plan; a confirm step shown for an older plan is dropped.
+  const after = (r: { ok: boolean; error?: string } | undefined) => { if (r && !r.ok && r.error === 'changed') onChanged?.(); };
+  const press = () => { void day.run({ date: plan.date ?? data.date, expect: plan.change_id ?? '' }).then(after); };
+  const asking = !!day.pending && day.pending.body.expect === (plan.change_id ?? '');
+  const locked = connector ? 'Ask Claude to make these changes: this page can’t change a connected calendar.'
+    : level === 'off' ? 'Calendar changes are off in Settings, so these are only shown.' : null;
+  const shown = all ? changes : changes.slice(0, PLAN_SHOWN);
+  const figure = [changes.length && plural(changes.length, 'change'), conflicts.length && plural(conflicts.length, 'conflict')].filter(Boolean).join(' · ') || 'nothing to change';
   return (
     <section className="panel" aria-labelledby="plan-h">
-      <h2 id="plan-h" className="plabel"><span>the day, to the minute</span><b>{plan.wake?.slice(11)}–{plan.bed?.slice(11)}{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
+      <h2 id="plan-h" className="plabel"><span>day plan</span><b>{figure}</b></h2>
       {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
-      {plan.incomplete && <p className={s.notice}>Your calendar comes from a connector, so its meetings aren&apos;t in this plan. Time shown as free may not be.</p>}
-      {plan.conflicts.map((c) => <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}</p>)}
-      <ul className={`rows ${s.gapTop}`} data-rows>
-        {items.map((x) => {
-          const now = data.date === data.now.slice(0, 10) && mins(x.start) <= nowMin && nowMin < (x.end.slice(0, 10) > x.start.slice(0, 10) ? 1440 : mins(x.end));
-          return (
-            <li key={`${x.kind}-${x.start}-${x.title}`} className={s.planRow} data-kind={x.kind} data-now={now || undefined}>
-              <span><b>{x.kind === 'free' ? 'Free' : x.title}</b><span className="sub">{x.start.slice(11)}–{x.end.slice(11)} · {duration(x.minutes)}{x.location ? ` · ${x.location}` : ''}</span></span>
-              <span className="tag" data-tone={x.kind === 'event' ? 'accent' : 'muted'}>{now ? 'now' : PLAN_TAG[x.kind] ?? x.kind}</span>
+      {plan.incomplete && <p className={s.more}>Your connected calendar hasn&apos;t been read yet, so its events aren&apos;t in this plan.</p>}
+      {conflicts.length + shown.length > 0 && (
+        <ul id="plan-rows" className={`rows ${s.gapTop}`} data-rows>
+          {conflicts.map((c) => (
+            <li key={`conflict-${c.item}-${c.reason}`} className={s.planRow}>
+              <span><b>{c.item}</b><span className="sub">{cap(c.reason)}</span>{c.suggestion ? <span className="sub">{cap(c.suggestion)}</span> : null}</span>
+              <span className="tag" data-tone="alert">conflict</span>
             </li>
-          );
-        })}
-      </ul>
+          ))}
+          {shown.map((c) => {
+            const l = planChange(c);
+            return (
+              <li key={`${c.op}-${c.title}-${c.op === 'add' ? c.start : c.to.start}`} className={s.planRow}>
+                <span><b>{c.title}</b><span className="sub">{l.sub}</span></span>
+                <span className="tag">{l.tag}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {changes.length > PLAN_SHOWN && (
+        <button type="button" className={`btn ${s.gapTop}`} data-small aria-expanded={all} aria-controls="plan-rows" onClick={() => setAll(!all)}>
+          {all ? 'Show fewer' : `Show all ${changes.length} changes`}
+        </button>
+      )}
+      {changes.length > 0 && (locked ? <p className={s.more}>{locked}</p> : asking ? (
+        <Confirm text={planAsk(changes)} yes={`Make ${plural(changes.length, 'change')}`} busy={day.busy} onYes={() => { void day.yes()?.then(after); }} onNo={day.no} />
+      ) : (
+        <div className={s.actions}>
+          <RunButton primary busy={day.busy} onClick={press}>Put {changes.length === 1 ? 'this' : 'these'} on your calendar</RunButton>
+        </div>
+      ))}
+      {failed ? <Outcome tone="alert">{failed.message}</Outcome> : made > 0 && <Outcome tone="ok">Done: {plural(made, 'change')} made.</Outcome>}
     </section>
   );
 }

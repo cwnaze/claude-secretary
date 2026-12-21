@@ -80,10 +80,8 @@ ul.notice li + li { margin-top: 4px; }
 }
 .timeLink { margin-top: 14px; font-size: 13px; }
 .timeLink a { color: var(--accent); }
-/* Day plan (#70): routines, travel and free time quieter than calendar events. */
-.planRow[data-kind='routine'] b, .planRow[data-kind='travel'] b { font-weight: 500; color: var(--body); }
-.planRow[data-kind='free'] b { font-weight: 400; color: var(--muted); }
-.planRow[data-now] b { color: var(--accent); }
+/* Day plan (#70, #101): one list of calendar changes and conflicts; the time, then any suggestion, under each title. */
+.planRow .sub { display: block; margin-top: 2px; }
 
 /* Held for you (#107, #103): the state as words in its tone, then small text actions. */
 .heldState { font-weight: 600; }

@@ -204,8 +204,8 @@ follow your permission: on *Ask* you get **Confirm** and **Cancel**, and nothing
 confirm.
 
 **Read aloud.** Briefings, the triage and each chat reply can be read to you with your browser's
-voices (free, the default), a local [Kokoro](https://github.com/remsky/Kokoro-FastAPI) server
-(free) or ElevenLabs (your own key), falling back in that order if one fails.
+voices (free, the default), Kokoro on your own computer (free: engram's voices, a Kokoro server, or a
+built-in Kokoro after a one-time download) or ElevenLabs (your own key), falling back in that order if one fails.
 
 The dashboard only listens on 127.0.0.1, and every write is one narrow action that runs the same
 code and permission check as the matching `sec` command. To use it from your phone, host it behind
