@@ -29,14 +29,15 @@ const applied = (events, p) => [
 ];
 
 // The issue's Dec 21 day: a connector (Google) calendar, Lunch and Dinner series, a haircut at an address.
+// The work blocks are the secretary's (their description starts "Planned by the secretary").
 const CON = 'connector:Google';
 const dec21 = () => [
-  { uid: 'w1', summary: 'Nori: ROS security analysis', start: T(10), end: T(12, 30), source: CON },
+  { uid: 'w1', summary: 'Nori: ROS security analysis', start: T(10), end: T(12, 30), source: CON, ours: true },
   { uid: 'lunch', summary: 'Lunch', start: T(12, 30), end: T(13), source: CON },
   { uid: 'cut', summary: 'Mid-Length Cut', start: T(13), end: T(13, 44), location: "Floyd's 99 Barbershop, 1 Main St", source: CON },
-  { uid: 'w2', summary: 'Nori: ROS security analysis', start: T(13), end: T(17, 30), source: CON },
+  { uid: 'w2', summary: 'Nori: ROS security analysis', start: T(13), end: T(17, 30), source: CON, ours: true },
   { uid: 'dinner', summary: 'Dinner', start: T(17, 30), end: T(18, 30), source: CON },
-  { uid: 'w3', summary: 'Nori: write-up', start: T(18, 30), end: T(19, 30), source: CON },
+  { uid: 'w3', summary: 'Nori: write-up', start: T(18, 30), end: T(19, 30), source: CON, ours: true },
 ];
 const dec21Cfg = () => cfgOf({ calendar_backend: 'connector', day_routines: ['Lunch 30-45 12:00-12:30', 'Dinner 45 17:30-18:30'], day_travel_min: 15 });
 
@@ -113,7 +114,14 @@ test('day plan (#101): flexible blocks give way, fixed ones are reported with on
   assert.match(p.conflicts[0].suggestion, /^Move "Email" at \d\d:\d\d–\d\d:\d\d instead$/);
   // A routine with no free time in its window takes a work block's time, and the block is trimmed.
   p = planFromEvents(cfgOf({ day_routines: ['Lunch 30 12:00-13:00'], day_travel_min: 0 }), '2026-12-21', [mine('w', 'Deep work', T(9), T(13))]);
-  assert.deepEqual(said(p), ['shortened Deep work 09:00-13:00 -> 09:00-12:00', 'add routine Lunch 12:00-12:30']);
+  // The block is split around it: its longest part stays, the rest is added, nothing is lost (review).
+  assert.deepEqual(said(p), ['shortened Deep work 09:00-13:00 -> 09:00-12:00', 'add routine Lunch 12:00-12:30', 'add block Deep work 12:30-13:00']);
+  assert.equal(p.changes.find((c) => c.kind === 'block').split_from, 'w');
+  assert.match(p.changes.find((c) => c.op === 'update').reason, /the rest of the block is added at 12:30–13:00/);
+  // A fixed appointment in the middle of a focus block splits it (review: "Focus: thesis" around a dentist visit).
+  p = planFromEvents(cfg, '2026-12-21', [mine('f', 'Focus: thesis', T(9), T(17)), mine('d', 'Dentist', T(12), T(13), { location: 'Clinic' })]);
+  assert.deepEqual(p.conflicts, []);
+  assert.deepEqual(said(p).sort(), ['add block Focus: thesis 09:00-11:45', 'add travel Travel from Dentist 13:00-13:15', 'add travel Travel to Dentist 11:45-12:00', 'shortened Focus: thesis 09:00-17:00 -> 13:15-17:00']);
   // A routine blocked by fixed events says so, with the nearest free time as the fix.
   p = planFromEvents(cfgOf({ day_routines: ['Lunch 30 12:00-13:00'], day_travel_min: 0 }), '2026-12-21', [{ uid: 'm', summary: 'Offsite', start: T(11), end: T(13, 30), others: 4, source: 'main' }]);
   assert.deepEqual(p.conflicts.map((c) => [c.item, c.suggestion]), [['Lunch', 'Have Lunch at 13:30–14:00 instead']]);
@@ -148,7 +156,7 @@ test('CLI day apply (#101): gated like ics add, writes the change set once, merg
   assert.match(plan.apply.how, new RegExp(`sec day apply ${D} --expect ${plan.change_id}`));
   assert.equal(plan.in_calendar, false);
   assert.deepEqual(plan.changes.map((c) => c.op === 'add' ? `+${c.title} ${c.start.slice(11)}` : `~${c.title} ${c.to.start.slice(11)}-${c.to.end.slice(11)}`),
-    ['+Travel to Haircut 08:45', '+Travel from Haircut 09:45', '~Deep work 10:00-12:00', '+Lunch 12:00']);
+    ['+Travel to Haircut 08:45', '+Travel from Haircut 09:45', '~Deep work 10:00-12:00', '+Lunch 12:00', '+Deep work 12:30']);
   const before = fs.readFileSync(ics, 'utf8');
   const dry = run('day', 'apply', D, '--dry-run').json;
   assert.equal(dry.dry_run, true);
@@ -158,11 +166,11 @@ test('CLI day apply (#101): gated like ics add, writes the change set once, merg
   assert.equal(fs.readFileSync(ics, 'utf8'), before, 'nothing written yet');
   const done = run('day', 'apply', D, '--expect', plan.change_id, '--confirmed');
   assert.equal(done.code, 0, done.err);
-  assert.equal(done.json.applied, 4);
+  assert.equal(done.json.applied, 5);
   assert.ok(done.json.backup && fs.existsSync(done.json.backup), 'backed up first');
   const { events } = occurrences(parseCalendar(fs.readFileSync(ics, 'utf8')), zonedToUtc(2099, 12, 21, 0, 0, 0, NY), zonedToUtc(2099, 12, 22, 0, 0, 0, NY), NY);
-  const by = Object.fromEntries(events.map((e) => [e.summary, `${formatLocal(e.start, NY).slice(11)}-${formatLocal(e.end, NY).slice(11)}`]));
-  assert.deepEqual(by, { 'Travel to Haircut': '08:45-09:00', Haircut: '09:00-09:45', 'Travel from Haircut': '09:45-10:00', 'Deep work': '10:00-12:00', Lunch: '12:00-12:30' });
+  const by = events.map((e) => `${e.summary} ${formatLocal(e.start, NY).slice(11)}-${formatLocal(e.end, NY).slice(11)}`).sort();
+  assert.deepEqual(by, ['Deep work 10:00-12:00', 'Deep work 12:30-13:00', 'Haircut 09:00-09:45', 'Lunch 12:00-12:30', 'Travel from Haircut 09:45-10:00', 'Travel to Haircut 08:45-09:00']);
   assert.ok(events.every((e) => e.ours), 'everything added is marked X-CLAUDE-SECRETARY');
   assert.match(fs.readFileSync(path.join(home, 'V', 'Secretary', 'Log.md'), 'utf8'), /calendar_add.*Travel to Haircut.*day plan/);
   const after = run('day', 'plan', D).json;
@@ -201,7 +209,8 @@ test('CLI day apply (#101): off refuses, connector is the skill\'s job, the guar
 test('CLI day plan (#101): no false banner once the connector calendar has been read', (t) => {
   const { run } = sandbox(t, ['calendar_backend=connector']);
   assert.equal(run('day', 'plan', '2099-12-23').json.incomplete, true, 'never read: say so');
-  const ev = { events: [{ uid: 'g1', summary: 'Nori: work', start: '2099-12-23T10:00:00-05:00', end: '2099-12-23T12:30:00-05:00', calendar: 'Google', attendees: 0 },
+  const ev = { events: [{ uid: 'g1', summary: 'Nori: work', description: 'Planned by the secretary (day plan).', start: '2099-12-23T10:00:00-05:00', end: '2099-12-23T12:30:00-05:00', calendar: 'Google', attendees: 0 },
+    { uid: 'g3', summary: 'Call Mom', start: '2099-12-23T12:00:00-05:00', end: '2099-12-23T12:30:00-05:00', calendar: 'Google', attendees: 0 },
     { uid: 'g2', summary: 'Sync with Sam', start: '2099-12-23T12:15:00-05:00', end: '2099-12-23T13:00:00-05:00', calendar: 'Google', attendees: 1 }] };
   const st = spawnSync(process.execPath, [SEC, 'ics', 'connector', 'store', '--from', '2099-12-22', '--to', '2099-12-24'], { env: { ...process.env }, input: JSON.stringify(ev), encoding: 'utf8' });
   assert.equal(st.status, 0, st.stderr);
@@ -211,6 +220,8 @@ test('CLI day plan (#101): no false banner once the connector calendar has been 
   // The connector's work block gives way to lunch; the meeting with Sam (another guest) doesn't move.
   assert.ok(p.changes.some((c) => c.op === 'update' && c.uid === 'g1'));
   assert.ok(!p.changes.some((c) => c.uid === 'g2'));
+  // An event the user made that isn't a focus or work block or a routine's meal never moves (review).
+  assert.ok(!p.changes.some((c) => c.uid === 'g3'));
 });
 
 test('dashboard (#101): POST /api/day/apply follows the calendar gate and the change_id', async (t) => {
@@ -243,11 +254,31 @@ test('dashboard (#101): POST /api/day/apply follows the calendar gate and the ch
   assert.equal(fs.readFileSync(ics, 'utf8'), before);
   const ok = await post({ date: D, expect: id, confirmed: true });
   assert.equal(ok.status, 200, JSON.stringify(ok.json));
-  assert.equal(ok.json.applied, 2);
+  assert.equal(ok.json.applied, 3, 'Lunch, the trimmed block and the rest of it');
   assert.equal(ok.json.file, undefined, 'no paths back to the page');
   assert.equal(ok.json.backup, undefined);
   assert.equal(run('init', '--non-interactive', '--set', 'calendar_backend=connector').code, 0);
   const con = await post({ date: D, expect: id, confirmed: true });
   assert.equal(con.status, 409);
   assert.equal(con.json.error, 'connector');
+});
+
+test('day plan (#101 review): on a connected calendar only the secretary\'s events, focus or work blocks and routine meals move', () => {
+  const cfg = cfgOf({ calendar_backend: 'connector', day_routines: [], day_travel_min: 15 });
+  const con = (uid, summary, a, b, more = {}) => ({ uid, summary, start: a, end: b, source: 'connector:Google', ...more });
+  const p = planFromEvents(cfg, '2026-12-21', [
+    con('lec', 'PHY2048 Lecture', T(9), T(10)), con('den', 'Dentist', T(10, 15), T(11), { location: 'Clinic' }),
+    con('mom', 'Call Mom', T(11), T(11, 30)), con('fw', 'Focus time', T(11, 30), T(13)),
+  ]);
+  // The lecture and the call are the user's own: never trimmed or moved; what they block is a conflict.
+  assert.ok(!p.changes.some((c) => c.op === 'update' && ['lec', 'mom'].includes(c.uid)), JSON.stringify(p.changes));
+  assert.deepEqual(p.conflicts.map((c) => c.item), ['Travel from Dentist']);
+  assert.match(p.conflicts[0].suggestion, /Call Mom/);
+  // A focus block by title still gives way.
+  const q = planFromEvents(cfg, '2026-12-21', [con('den', 'Dentist', T(11), T(12), { location: 'Clinic' }), con('fw', 'Focus time', T(12), T(14))]);
+  assert.ok(q.changes.some((c) => c.op === 'update' && c.uid === 'fw'));
+  // A meal the user made moves only as one of their routines.
+  const meal = [con('den', 'Dentist', T(12), T(12, 45), { location: 'Clinic' }), con('l', 'Lunch with Sam', T(12, 45), T(13, 15))];
+  assert.ok(!planFromEvents(cfg, '2026-12-21', meal).changes.some((c) => c.uid === 'l'), 'no routine: fixed');
+  assert.ok(planFromEvents(cfgOf({ calendar_backend: 'connector', day_routines: ['Lunch 30 12:00-14:00'], day_travel_min: 15 }), '2026-12-21', meal).changes.some((c) => c.uid === 'l'), 'a routine meal moves');
 });

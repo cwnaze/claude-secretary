@@ -107,13 +107,24 @@ const isMeal = (title, words) => words.some((w) => hasWords(title, w));
 const TRAVEL_RE = /^\s*(travel|commute|commuting)\b|^\s*(drive|walk|ride|bike|cycle|fly|flight|train|bus|transit)\s+(to|from|home|back)\b/iu;
 export const isTravel = (title) => TRAVEL_RE.test(String(title ?? ''));
 
-// Whether the planner may move or trim an event. remote-ics: the secretary's own one-off events
-// in the calendar file (what `sec ics update` edits without --force). connector: the connected
-// calendar's events, which the calendar skill edits one occurrence at a time with the connector's
-// tools. Feeds, Apple Calendar and anything read-only stay where they are.
-export function editable(e, s) {
+// Titles that name a focus or work block: the only events the user made that the planner may
+// trim on a connected calendar (#101 review). Whole words, case-insensitive.
+export const WORK_BLOCK_WORDS = ['focus', 'focus time', 'deep work', 'work block', 'work session', 'heads down', 'study block', 'study session'];
+export const isWorkBlock = (title) => WORK_BLOCK_WORDS.some((w) => hasWords(title, w));
+
+// Whether the planner may move or trim an event, by where it lives. remote-ics: the secretary's own
+// one-off events in the calendar file (what `sec ics update` edits without --force). connector:
+// the connected calendar's events the calendar skill can edit one occurrence at a time, but only
+// these (as remote-ics needs --force for the rest): events the secretary made (their description
+// starts "Planned by the secretary"), focus or work blocks by title, and a meal matched to one of
+// the user's routines (decided once routines are matched, in planFromEvents). Everything else the
+// user made, feeds, Apple Calendar and anything read-only stay where they are.
+export function editable(e, s, { meal = false } = {}) {
   const src = String(e.source || '');
-  if (s.calendar_backend === 'connector') return src.startsWith('connector:') || src.startsWith('google:');
+  if (s.calendar_backend === 'connector') {
+    if (!(src.startsWith('connector:') || src.startsWith('google:'))) return false;
+    return !!e.ours || isWorkBlock(e.summary) || meal;
+  }
   return src === 'main' && !!e.ours && !e.recurring;
 }
 
@@ -142,8 +153,9 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
       const title = e.summary || 'Untitled';
       const start = Math.max(e.start, dayStart); const end = Math.min(e.end, dayEnd);
       const travel = isTravel(title);
-      const flexible = !travel && !e.location && !(Number(e.others) > 0) && start === e.start && end === e.end && editable(e, s);
-      return { kind: travel ? 'travel' : 'event', title, start, end, uid: e.uid, location: e.location || undefined, ours: e.ours || undefined, source: e.source, recurring: e.recurring || undefined, flexible, meal: isMeal(title, words) };
+      const meal = isMeal(title, words);
+      const flexible = !travel && !e.location && !(Number(e.others) > 0) && start === e.start && end === e.end && editable(e, s, { meal });
+      return { kind: travel ? 'travel' : 'event', title, start, end, uid: e.uid, location: e.location || undefined, ours: e.ours || undefined, source: e.source, recurring: e.recurring || undefined, flexible, meal, mealOnly: flexible && meal && s.calendar_backend === 'connector' && !e.ours && !isWorkBlock(title) };
     })
     .sort((a, b) => a.start - b.start);
   const placed = []; // what the plan adds: travel and routines
@@ -182,6 +194,8 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
     cands.sort((a, b) => away(a, w) - away(b, w) || a.start - b.start);
     if (cands[0]) cands[0].routine = r.name;
   }
+  // On a connected calendar a meal the user made is flexible only as one of their routines.
+  for (const x of evs) if (x.mealOnly && !x.routine) x.flexible = false;
   const onCalendar = (r) => evs.find((x) => x.routine === r.name) || null;
 
   // 3. Travel before and after events with a location (a fixed buffer for now). Not for travel
@@ -272,8 +286,10 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
     });
   }
 
-  // 6. Work blocks give way: trimmed to the longest part left around what's fixed, travel, meals
-  // and new routines. One with less than 15 min left is reported, never deleted.
+  // 6. Work blocks give way around what's fixed, travel, meals and new routines. When something
+  // sits in the middle, the block is split: the longest part stays on the event, every other part
+  // of 15 min or more is added as a new block of the same title, and shorter leftovers are named
+  // in the change's reason. One with no part of 15 min left is reported, never deleted.
   const grid = ROUND_MIN * MIN;
   for (const x of evs.filter((e) => e.flexible && !e.routine)) {
     const blockers = busyHard(x).filter((y) => overlap(y, x)).sort((a, b) => a.start - b.start);
@@ -281,21 +297,25 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
     const segs = []; let t = x.start;
     for (const b of blockers) { if (b.start > t) segs.push([t, b.start]); t = Math.max(t, b.end); }
     if (t < x.end) segs.push([t, x.end]);
-    const best = segs.map(([a, b]) => [a === x.start ? a : Math.ceil(a / grid) * grid, b === x.end ? b : Math.floor(b / grid) * grid])
-      .filter(([a, b]) => b - a >= MIN_BLOCK_MIN * MIN)
-      .sort((p, q) => (q[1] - q[0]) - (p[1] - p[0]) || p[0] - q[0])[0];
+    const rounded = segs.map(([a, b]) => [a === x.start ? a : Math.ceil(a / grid) * grid, b === x.end ? b : Math.floor(b / grid) * grid]);
+    const kept = rounded.filter(([a, b]) => b - a >= MIN_BLOCK_MIN * MIN);
+    const lostMin = Math.round(rounded.filter(([a, b]) => b > a && b - a < MIN_BLOCK_MIN * MIN).reduce((n, [a, b]) => n + (b - a), 0) / MIN);
+    const best = [...kept].sort((p, q) => (q[1] - q[0]) - (p[1] - p[0]) || p[0] - q[0])[0];
     const names = [...new Set(blockers.map((b) => `"${b.title}"`))].join(', ');
     if (!best) {
       conflicts.push({ item: x.title, reason: `${names} leave${blockers.length === 1 ? 's' : ''} less than ${MIN_BLOCK_MIN} min of ${span(x.start, x.end)}`, suggestion: suggest(x.title, Math.round((x.end - x.start) / MIN), { after: x.end, skip: x, verb: `Move "${x.title}"` }) });
       continue;
     }
+    const rest = kept.filter((p) => p !== best);
     x.was = { start: x.start, end: x.end }; x.start = best[0]; x.end = best[1];
-    x.change = 'shortened'; x.reason = `makes room for ${names}`;
+    x.change = 'shortened';
+    x.reason = `makes room for ${names}${rest.length ? `; the rest of the block is added at ${rest.map(([a, b]) => span(a, b)).join(', ')}` : ''}${lostMin ? `; ${lostMin} min too short to keep` : ''}`;
+    for (const [a, b] of rest) placed.push({ kind: 'block', title: x.title, start: a, end: b, split_from: x.uid, add: true });
   }
 
   // 7. Sleep, and the rest of waking time as free (slack).
   const items = [
-    ...evs.map(({ flexible, meal, was, change, reason, ...e }) => ({ ...e, ...(change ? { change, was } : {}) })),
+    ...evs.map(({ flexible, meal, mealOnly, was, change, reason, ...e }) => ({ ...e, ...(change ? { change, was } : {}) })),
     ...placed,
   ];
   if (wake > dayStart) items.push({ kind: 'sleep', title: 'Sleep', start: dayStart, end: wake });
@@ -309,7 +329,7 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
   if (f < bed) items.push({ kind: 'free', title: 'Free', start: f, end: bed });
   items.sort((a, b) => a.start - b.start || a.end - b.end);
   const changes = [
-    ...placed.map((p) => ({ op: 'add', kind: p.kind, title: p.title, start: p.start, end: p.end, ...(p.for ? { for: p.for } : {}) })),
+    ...placed.map((p) => ({ op: 'add', kind: p.kind, title: p.title, start: p.start, end: p.end, ...(p.for ? { for: p.for } : {}), ...(p.split_from ? { split_from: p.split_from } : {}) })),
     ...evs.filter((x) => x.change).map((x) => ({ op: 'update', uid: x.uid, title: x.title, source: x.source, ...(x.recurring ? { recurring: true } : {}), what: x.change, from: x.was, to: { start: x.start, end: x.end }, reason: x.reason })),
   ].sort((a, b) => (a.start ?? a.to.start) - (b.start ?? b.to.start));
   return { date, wake, bed, work_day: work, items, conflicts, changes };
@@ -408,7 +428,7 @@ export async function applyDayPlan(cfg, date, { confirmed = false, dryRun = fals
     const startMs = parseWhen(c.op === 'add' ? c.start : c.to.start, tz); const endMs = parseWhen(c.op === 'add' ? c.end : c.to.end, tz);
     if (c.op === 'add') {
       const uid = newUid();
-      out = addEvent(out, { uid, startMs, endMs, summary: c.title, description: c.kind === 'travel' ? 'Travel time, planned by the secretary (day plan).' : 'Planned by the secretary (day plan).' });
+      out = addEvent(out, { uid, startMs, endMs, summary: c.title, description: c.kind === 'travel' ? 'Planned by the secretary (day plan): travel time.' : c.kind === 'block' ? 'Planned by the secretary (day plan): the rest of a block split around another event.' : 'Planned by the secretary (day plan).' });
       touched.push(uid);
     } else {
       out = rewriteEvent(out, c.uid, (ev) => patchEventLines(ev, { startMs, endMs }));

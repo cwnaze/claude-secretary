@@ -157,11 +157,18 @@ them only through the normal steps below, with the user's yes.
 The calendar is the plan. `sec day plan [date]` returns `changes`, what the
 calendar still needs, and `conflicts`, what it can't fix, each with one
 `suggestion` to offer (never act on a suggestion without the user's yes).
-- `{"op":"add","kind":"routine"|"travel","title","start","end"}`: a new event.
+- `{"op":"add","kind":"routine"|"travel"|"block","title","start","end"}`: a new
+  event. `block` (with `split_from`) is the rest of a work block that something
+  now sits in the middle of: the block keeps its longest part and the rest is
+  added under the same title, so no work time disappears.
 - `{"op":"update","uid","title","what":"moved"|"shortened","from","to","reason"}`:
-  a flexible block (the secretary's own, a focus or work block, a meal of the
-  user's own series) moved or trimmed to make room. Appointments with a
-  location and events with other people are never in `changes`.
+  a flexible block moved or trimmed to make room. Flexible means the
+  secretary's own events, focus or work blocks by title ("Focus", "Deep work",
+  "Work block", "Study session"…), and a meal of the user's own that counts as
+  one of their routines. On a connected calendar, any other event the user made
+  is never in `changes`: what it blocks is a conflict instead (the same rule as
+  `--force` on remote-ics). Appointments with a location and events with other
+  people are never in `changes`.
 They follow `manage_calendar` like any edit (`day_plan.apply.permission`):
 `off` → show them as suggestions; `ask` → show the list (title, before →
 after) and wait for one yes for the set; `auto` → make them and report.
@@ -173,7 +180,8 @@ after) and wait for one yes for the set; `auto` → make them and report.
   as an event with that title and time and the description "Planned by the
   secretary (day plan)." so it reads as the secretary's; for each `update`,
   first get the event and skip it (say so) if it has other guests or a
-  location, then change only that occurrence's start and end (for a recurring
+  location, or if it isn't the secretary's own, a focus or work block, or a
+  meal that matches a routine, then change only that occurrence's start and end (for a recurring
   meal, the instance on that day, never the series). Then apply the merge rule
   below and run `sec ics connector sync`, and `sec day plan` again: it should
   have no `changes` left.
