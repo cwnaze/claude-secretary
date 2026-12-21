@@ -119,9 +119,13 @@ reported, never silently skipped.
 - Never invent facts, dates, prices or commitments. Leave `[[TODO: …]]`
   placeholders for anything the user must fill in and point them out.
 - **Where the draft goes**: if the email tool can create drafts, create one
-  there (creating a draft is not sending). Resend has no drafts. Otherwise:
-  `sec email draft --to <addr> --subject "Re: …" [--inbox <inbox>] [--in-reply-to <id>] --stdin`
-  with the body as a heredoc (a `draft` note in `Inbox/Drafts`; it never sends).
+  there (creating a draft is not sending). Resend has no drafts. **Always** also record it:
+  `sec email draft --to <addr> --subject "Re: …" [--inbox <inbox>] [--in-reply-to <id>] [--external gmail:<draft id>] --stdin`
+  with the body as a heredoc (a `draft` note in `Inbox/Drafts`; it never sends). Pass
+  `--external` with the email tool's draft id when you made one there. The note is what the
+  dashboard's **Needs your input** shows, so the user can review it and approve or ignore it.
+- **Draft without being asked**: whenever a thread needs a reply from the user (Urgent, Reply,
+  a follow-up nudge that's due), draft it, in scheduled runs too. Drafting is never sending.
 - **Which inbox**: a reply goes out from the inbox the email came to (its
   connector account, or `--inbox <name>` with `sec email send`), never another
   one. A new email goes from `email_default_inbox` unless the user says otherwise.

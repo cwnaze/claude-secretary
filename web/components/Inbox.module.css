@@ -75,3 +75,15 @@ p.sub { margin-top: 8px; }
   .thread { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .action { text-align: left; }
 }
+
+/* Review draft (#120): the draft in full, headers as a readout, the body as written. */
+.review { border-color: color-mix(in srgb, var(--accent) 45%, var(--seam)); }
+.review .h2 button { margin-left: auto; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.headers { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 10px 0 14px; }
+.headers dt { font: 400 11px/1.9 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.headers dd { margin: 0; color: var(--body); overflow-wrap: anywhere; }
+.body { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 68ch; padding: 14px 16px; border-radius: 12px; background: var(--ground); color: var(--body); line-height: 1.55; max-height: 28rem; overflow: auto; }
+.reviewActs { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 14px; }
+.sub[data-tone='ok'] { color: var(--ok); }
+.sub[data-tone='alert'] { color: var(--alert); }
+.review .h2:focus { outline: none; }

@@ -103,97 +103,6 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
 
 /* ---------- Day plan (#70, #101) ---------- */
 
-// The calendar is the plan: this panel is a short list of what the calendar still needs (events to
-// add, blocks to move or shorten) and what the planner can't fix, each with one suggestion, then
-// one action. When the calendar already holds the day it is one quiet line. Applying goes through
-// POST /api/day/apply with permission_manage_calendar: off only shows, ask answers 428 and the
-// confirm step sends the yes, auto applies on the press. The press carries the plan's change_id, so
-// the server refuses (409 "changed") if the plan changed since it was shown.
-type PlanChange = NonNullable<NonNullable<HomeData['day_plan']>['changes']>[number];
-const PLAN_SHOWN = 4;
-const hm = (local: string) => local.slice(11, 16);
-function planChange(c: PlanChange): { sub: string; tag: string } {
-  if (c.op === 'add') return { sub: `${hm(c.start)}–${hm(c.end)}`, tag: 'add' };
-  return { sub: `${hm(c.to.start)}–${hm(c.to.end)}, was ${hm(c.from.start)}–${hm(c.from.end)}`, tag: c.what === 'moved' ? 'move' : 'shorten' };
-}
-// "Add 2 events, move 1 and shorten 1 on your calendar?"
-function planAsk(changes: PlanChange[]) {
-  const adds = changes.filter((c) => c.op === 'add').length;
-  const moves = changes.filter((c) => c.op === 'update' && c.what === 'moved').length;
-  const trims = changes.length - adds - moves;
-  const parts = [adds && `add ${plural(adds, 'event')}`, moves && `move ${plural(moves, 'block')}`, trims && `shorten ${plural(trims, 'block')}`].filter(Boolean) as string[];
-  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] ?? '';
-  return `${cap(list)} on your calendar?`;
-}
-
-export function DayPlanPanel({ data, onChanged }: { data: HomeData; onChanged?: () => void }) {
-  const [all, setAll] = useState(false);
-  const day = useAction<{ applied?: number }>('day/apply', () => { burst(pressed(), 'ok'); onChanged?.(); });
-  const plan = data.day_plan;
-  if (!plan?.enabled) return null;
-  const changes = plan.changes ?? [];
-  const conflicts = plan.conflicts ?? [];
-  const failed = day.result && !day.result.ok ? day.result : null;
-  const made = day.result?.ok ? day.result.data.applied ?? 0 : 0;
-  const level = plan.apply?.permission ?? data.permissions.manage_calendar;
-  const connector = (plan.apply?.backend ?? data.calendar_backend) === 'connector';
-  if (plan.in_calendar && !plan.error && !plan.incomplete) {
-    return (
-      <section className="panel" aria-labelledby="plan-h">
-        <h2 id="plan-h" className="plabel"><span>day plan</span><b>in your calendar{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
-        {made > 0 && <p className="visually-hidden" role="status">Done: {plural(made, 'change')} made. The day plan is in your calendar.</p>}
-      </section>
-    );
-  }
-  // A refused "changed" reloads the plan; a confirm step shown for an older plan is dropped.
-  const after = (r: { ok: boolean; error?: string } | undefined) => { if (r && !r.ok && r.error === 'changed') onChanged?.(); };
-  const press = () => { void day.run({ date: plan.date ?? data.date, expect: plan.change_id ?? '' }).then(after); };
-  const asking = !!day.pending && day.pending.body.expect === (plan.change_id ?? '');
-  const locked = connector ? 'Ask Claude to make these changes: this page can’t change a connected calendar.'
-    : level === 'off' ? 'Calendar changes are off in Settings, so these are only shown.' : null;
-  const shown = all ? changes : changes.slice(0, PLAN_SHOWN);
-  const figure = [changes.length && plural(changes.length, 'change'), conflicts.length && plural(conflicts.length, 'conflict')].filter(Boolean).join(' · ') || 'nothing to change';
-  return (
-    <section className="panel" aria-labelledby="plan-h">
-      <h2 id="plan-h" className="plabel"><span>day plan</span><b>{figure}</b></h2>
-      {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
-      {plan.incomplete && <p className={s.more}>Your connected calendar hasn&apos;t been read yet, so its events aren&apos;t in this plan.</p>}
-      {conflicts.length + shown.length > 0 && (
-        <ul id="plan-rows" className={`rows ${s.gapTop}`} data-rows>
-          {conflicts.map((c) => (
-            <li key={`conflict-${c.item}-${c.reason}`} className={s.planRow}>
-              <span><b>{c.item}</b><span className="sub">{cap(c.reason)}</span>{c.suggestion ? <span className="sub">{cap(c.suggestion)}</span> : null}</span>
-              <span className="tag" data-tone="alert">conflict</span>
-            </li>
-          ))}
-          {shown.map((c) => {
-            const l = planChange(c);
-            return (
-              <li key={`${c.op}-${c.title}-${c.op === 'add' ? c.start : c.to.start}`} className={s.planRow}>
-                <span><b>{c.title}</b><span className="sub">{l.sub}</span></span>
-                <span className="tag">{l.tag}</span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {changes.length > PLAN_SHOWN && (
-        <button type="button" className={`btn ${s.gapTop}`} data-small aria-expanded={all} aria-controls="plan-rows" onClick={() => setAll(!all)}>
-          {all ? 'Show fewer' : `Show all ${changes.length} changes`}
-        </button>
-      )}
-      {changes.length > 0 && (locked ? <p className={s.more}>{locked}</p> : asking ? (
-        <Confirm text={planAsk(changes)} yes={`Make ${plural(changes.length, 'change')}`} busy={day.busy} onYes={() => { void day.yes()?.then(after); }} onNo={day.no} />
-      ) : (
-        <div className={s.actions}>
-          <RunButton primary busy={day.busy} onClick={press}>Put {changes.length === 1 ? 'this' : 'these'} on your calendar</RunButton>
-        </div>
-      ))}
-      {failed ? <Outcome tone="alert">{failed.message}</Outcome> : made > 0 && <Outcome tone="ok">Done: {plural(made, 'change')} made.</Outcome>}
-    </section>
-  );
-}
-
 /* ---------- Finished early (#73) ---------- */
 
 export interface Early { done: Placed; next: Placed; at: number }
@@ -310,7 +219,12 @@ function followupLine(f: Followup): string {
 }
 
 type HeldAct = { label: string; name: string; action: string; body: Record<string, unknown>; done: string; quiet?: boolean };
-type HeldRow = { key: string; title: string; state: string; tone: string; sub: string; href?: string; acts: HeldAct[] };
+// `link`: a plain link (Review draft). `other`: the text "Other…" puts in the chat. `dismiss`: the ×.
+// `stack`: the choices sit on their own line under the text (a conflict's two fixes).
+type HeldRow = { key: string; title: string; state: string; tone: string; sub: string; href?: string; acts: HeldAct[]; link?: { label: string; href: string; name: string }; other?: string; dismiss?: HeldAct; stack?: boolean };
+
+// "Other…" on a conflict: open the chat with the conflict written out, for the user to finish.
+const askChat = (text: string) => window.dispatchEvent(new CustomEvent('secretary:ask', { detail: { text } }));
 type Closing = { act: HeldAct; title: string; phase: 'undo' | 'saving' | 'done' };
 
 // How long a closed row offers Undo before the note is changed. Nothing on the page can reverse
@@ -330,32 +244,50 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
   const headRef = useRef<HTMLHeadingElement>(null);
   const changed = useRef(onChanged); changed.current = onChanged;
 
+  const plan = data.day_plan && data.day_plan.enabled && data.day_plan.date === data.date ? data.day_plan : null;
+  const calOff = data.permissions.manage_calendar === 'off';
+  const dismissKey = (key: string, title: string): HeldAct => ({ label: '×', name: `Dismiss “${title}”`, action: 'input/dismiss', body: { key }, done: 'Dismissed' });
   const rows: HeldRow[] = [
+    // The day plan's own changes (travel, routines, a trimmed block): one row to put them on the calendar.
+    // On auto the dashboard adds them itself (#122): the row is only the ask step, or a retry.
+    ...(plan && plan.changes?.length && plan.change_id && !plan.changes_dismissed && !calOff && (data.permissions.manage_calendar === 'ask' || plan.auto === 'failed') ? [{
+      key: `plan-${plan.change_id}`, title: plan.auto === 'failed' ? `Today's plan couldn't be added to your calendar` : `Today's plan: ${plural(plan.changes.length, 'change')} for your calendar`,
+      state: plan.auto === 'failed' ? 'try again' : 'to add', tone: plan.auto === 'failed' ? 'alert' : 'accent',
+      sub: plan.changes.slice(0, 3).map((c) => (c.op === 'add' ? `${c.title} ${c.start.slice(11, 16)}` : `${c.title} to ${c.to.start.slice(11, 16)}`)).join(' · ') + (plan.changes.length > 3 ? ' …' : ''),
+      acts: [{ label: 'Put on my calendar', name: `Put today's ${plural(plan.changes.length, 'change')} on your calendar`, action: 'input/resolve', body: { date: plan.date, id: `plan:${plan.change_id}`, option: 0 }, done: 'Put on your calendar' }],
+      dismiss: dismissKey(`conflict:${plan.change_id}`, "today's plan"),
+    }] : []),
+    // Conflicts the plan can't fix by itself: two fixes to pick from, or Other… in the chat.
+    ...(plan?.conflicts ?? []).filter((c) => c.id).map((c) => ({
+      key: `conflict-${c.id}`, title: c.item, state: 'conflict', tone: 'alert', sub: cap(c.reason), stack: true,
+      acts: calOff ? [] : (c.options ?? []).map((o, i) => ({ label: o.label, name: `${o.label} (fixes ${c.item})`, action: 'input/resolve', body: { date: plan!.date, id: c.id, option: i }, done: o.changes.length ? o.label.replace(/^(\w+)/, (w) => ({ Move: 'Moved', End: 'Ended', Start: 'Started', Have: 'Added', Add: 'Added', Skip: 'Skipped', Leave: 'Left' }[w] || w)) : 'Left as it is', quiet: !o.changes.length })),
+      other: `About "${c.item}" on ${plan!.date}: ${c.reason}. Instead, `,
+      dismiss: dismissKey(`conflict:${c.id}`, c.item),
+    })),
     ...data.blocked.map((r) => {
       const title = `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`;
       return {
         key: `b-${r.when}-${r.action}-${r.target}`, title,
-        state: 'blocked', tone: 'alert', sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`,
-        acts: [{ label: 'Dismiss', name: `Dismiss “${title}” at ${r.when.slice(11, 16)}`, action: 'held/dismiss', body: { when: r.when, action: r.action, target: r.target }, done: 'Dismissed' }],
+        state: 'blocked', tone: 'alert', sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`, acts: [],
+        dismiss: { label: '×', name: `Dismiss “${title}” at ${r.when.slice(11, 16)}`, action: 'held/dismiss', body: { when: r.when, action: r.action, target: r.target }, done: 'Dismissed' },
+      };
+    }),
+    ...data.drafts.map((d) => {
+      const title = d.subject || d.title;
+      return {
+        key: d.path, title,
+        state: send.tag, tone: send.tone,
+        sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
+        acts: [], link: { label: 'Review draft', href: `/inbox?draft=${encodeURIComponent(d.path)}`, name: `Review the draft “${title}”` },
+        dismiss: dismissKey(`draft:${d.path}`, title),
       };
     }),
     ...data.followups.due.map((f) => ({
       key: f.path, title: f.title, href: obsidian(data.vault, f.path),
       state: f.overdue_days ? `${plural(f.overdue_days, 'day')} late` : 'due today', tone: f.overdue_days ? 'alert' : 'due', sub: followupLine(f),
       acts: [{ label: 'Mark done', name: `Mark “${f.title}” done`, action: 'held/followup-done', body: { path: f.path }, done: 'Marked done' }],
+      dismiss: dismissKey(`followup:${f.path}`, f.title),
     })),
-    ...data.drafts.map((d) => {
-      const title = d.subject || d.title;
-      return {
-        key: d.path, title, href: obsidian(data.vault, d.path),
-        state: send.tag, tone: send.tone,
-        sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
-        acts: [
-          { label: 'I sent it', name: `I sent “${title}” myself`, action: 'held/draft', body: { path: d.path, status: 'sent' }, done: 'Marked sent' },
-          { label: 'Discard', name: `Discard the draft “${title}” (the note stays)`, action: 'held/draft', body: { path: d.path, status: 'discarded' }, done: 'Discarded', quiet: true },
-        ],
-      };
-    }),
   ];
   const waiting = data.followups.waiting_on_others;
   const open = rows.filter((r) => !closing[r.key]);
@@ -429,30 +361,41 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Nothing needs the user: no panel at all (#122). Rows closing (Undo, saving) keep it up.
+  if (shown.length === 0 && !waiting) return null;
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
-      <h2 id="held-h" className="plabel" tabIndex={-1} ref={headRef}><span>held for you</span><b><Ticker value={open.length} format={String} /></b></h2>
-      {shown.length === 0 && !waiting ? (
-        <p className={`empty ${s.gapTop}`}>Nothing held: no drafts, nothing due{data.date === today ? ' today' : ''}, nothing blocked.</p>
-      ) : (
+      <h2 id="held-h" className="plabel" tabIndex={-1} ref={headRef}><span>needs your input</span><b><Ticker value={open.length} format={String} /></b></h2>
+      {(
         <ul className={`rows ${s.gapTop}`} data-rows ref={listRef}>
           {shown.map((r) => {
             const c = closing[r.key];
             return (
-              <li key={r.key} data-key={r.key} data-closing={c ? c.phase : undefined} className={s.heldRow}>
+              <li key={r.key} data-key={r.key} data-closing={c ? c.phase : undefined} data-stack={r.stack || undefined} className={s.heldRow}>
                 <span>
                   {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
                   <span className="sub"><span className={s.heldState} data-tone={r.tone}>{r.state}</span>{r.sub ? ` · ${r.sub}` : ''}</span>
                 </span>
+                {!c && r.dismiss && (
+                  <button type="button" className={s.heldX} aria-label={r.dismiss.name} title="Dismiss" onClick={() => choose(r, r.dismiss!)}>
+                    <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+                  </button>
+                )}
                 <span className={s.heldActs}>
                   {c ? (
                     <>
-                      <span className={s.heldDone} data-tone={c.phase === 'done' ? 'ok' : undefined}>{c.act.done}</span>
+                      <span className={s.heldDone} data-tone={c.phase === 'done' ? 'ok' : undefined}>{c.phase === 'saving' && c.act.action === 'input/resolve' ? 'Changing your calendar…' : c.act.done}</span>
                       {c.phase === 'undo' && <button type="button" className="textlink" data-undo aria-label={`Undo: ${c.act.done.toLowerCase()}, ${r.title}`} onClick={() => undo(r)}>Undo</button>}
                     </>
-                  ) : r.acts.map((a) => (
-                    <button key={a.label} type="button" className="textlink" data-quiet={a.quiet || undefined} aria-label={a.name} onClick={() => choose(r, a)}>{a.label}</button>
-                  ))}
+                  ) : (
+                    <>
+                      {r.acts.map((a) => (
+                        <button key={a.label} type="button" className="textlink" data-quiet={a.quiet || undefined} aria-label={a.name} onClick={() => choose(r, a)}>{a.label}</button>
+                      ))}
+                      {r.link && <Link className="textlink" href={r.link.href} aria-label={r.link.name}>{r.link.label}</Link>}
+                      {r.other !== undefined && <button type="button" className="textlink" data-quiet aria-label={`Something else for ${r.title}: ask in the chat`} onClick={() => askChat(r.other!)}>Other…</button>}
+                    </>
+                  )}
                 </span>
               </li>
             );
@@ -482,7 +425,19 @@ export function GlanceLine({ data, study }: { data: HomeData; study: Extract<Stu
   return (
     <p className={`quiet ${s.glance}`}>
       {items.map((it, i) => (
-        <span key={it.key}>{i > 0 && ' · '}<Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link></span>
+        <span key={it.key}>{i > 0 && ' · '}
+          {it.bar ? (
+            <Link href={it.href} className={s.budget} data-tone={it.alert ? 'alert' : undefined}>
+              Budget
+              <span className={s.budgetBar} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(it.bar.used, 1) * 100)} aria-label={it.bar.label}
+                data-tone={it.bar.used > 1 ? 'alert' : it.bar.used >= 0.8 ? 'near' : undefined}>
+                <i style={{ transform: `scaleX(${Math.min(it.bar.used, 1)})` }} />
+              </span>
+              <span className={s.budgetAmt} aria-hidden="true">{it.bar.amount}</span>
+              {it.text && <>, {it.text}</>}
+            </Link>
+          ) : <Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link>}
+        </span>
       ))}
     </p>
   );
@@ -650,8 +605,19 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
 
 /* ---------- Briefing and people ---------- */
 
+// A briefing counts as heard once it has started playing or been skipped (#122), per brief.
+const HEARD_KEY = 'secretary.brief.heard';
+
 export function BriefingPanel({ data, today }: { data: HomeData; today: string }) {
   const b = data.briefing;
+  // Today's brief that hasn't been heard yet reads itself aloud (#122).
+  const [autoRead, setAutoRead] = useState(false);
+  useEffect(() => {
+    let was = '';
+    try { was = localStorage.getItem(HEARD_KEY) || ''; } catch { /* private mode */ }
+    setAutoRead(!!b && b.date === today && data.date === today && !!b.spoken && was !== b.path);
+  }, [b?.path, b?.date, b?.spoken, data.date, today]);
+  const heard = () => { setAutoRead(false); try { if (b) localStorage.setItem(HEARD_KEY, b.path); } catch { /* private mode */ } };
   const mine = b && b.date === data.date && (b.summary || b.body);
   const secs = mine && b.body ? sections(b.body) : [];
   const [first, ...rest] = secs;
@@ -664,7 +630,7 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
       {mine ? (
         <>
           {b.summary && <p className={s.lead}>{b.summary}</p>}
-          {b.spoken && <ReadAloud text={b.spoken} label="Read the briefing aloud" />}
+          {b.spoken && <ReadAloud text={b.spoken} auto={autoRead} onAuto={heard} label="Read the briefing aloud" />}
           {first && (
             <div className={s.section}>
               {first.heading && <h3 className={s.h3}>{first.heading}</h3>}

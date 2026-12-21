@@ -155,7 +155,7 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
       const travel = isTravel(title);
       const meal = isMeal(title, words);
       const flexible = !travel && !e.location && !(Number(e.others) > 0) && start === e.start && end === e.end && editable(e, s, { meal });
-      return { kind: travel ? 'travel' : 'event', title, start, end, uid: e.uid, location: e.location || undefined, ours: e.ours || undefined, source: e.source, recurring: e.recurring || undefined, flexible, meal, mealOnly: flexible && meal && s.calendar_backend === 'connector' && !e.ours && !isWorkBlock(title) };
+      return { kind: travel ? 'travel' : 'event', title, start, end, uid: e.uid, event_id: e.event_id || undefined, location: e.location || undefined, ours: e.ours || undefined, source: e.source, recurring: e.recurring || undefined, flexible, meal, mealOnly: flexible && meal && s.calendar_backend === 'connector' && !e.ours && !isWorkBlock(title) };
     })
     .sort((a, b) => a.start - b.start);
   const placed = []; // what the plan adds: travel and routines
@@ -179,6 +179,46 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
     const ms = minutes * MIN; const busy = busyAll(skip);
     const st = (after !== null ? firstFit(after, bed, ms, busy) : null) ?? firstFit(wake, bed, ms, busy);
     return st !== null ? `${verb} at ${span(st, st + ms)} instead` : `Move something off ${date} to make ${minutes} min for ${name}`;
+  };
+  // Needs your input (#120): each conflict offers two fixes the user can pick, each a list of
+  // calendar changes in the dashboard chat's proposal format (lib/chat.mjs checkProposal), or none
+  // for "leave it". The user's pick is their yes; manage_calendar still applies (off: refused).
+  const when = (ms) => formatLocal(ms, tz);
+  const eid = (x) => x.event_id || x.uid;
+  const canEdit = (x) => !!x && !!eid(x) && (s.calendar_backend === 'connector'
+    ? /^(connector:|google:)/.test(String(x.source || ''))
+    : String(x.source || '') === 'main' && !x.recurring);
+  const moveTo = (x, start, end, label) => ({ label, changes: [{ action: 'update', uid: eid(x), start: when(start), end: when(end) }] });
+  const addAt = (title, start, end) => ({ action: 'add', summary: title, start: when(start), end: when(end), description: 'Planned by the secretary' });
+  const leave = (label) => ({ label, changes: [] });
+  const slot = (minutes, { after = null, skip = null, from = wake, until = bed } = {}) => {
+    const ms = minutes * MIN; const busy = busyAll(skip);
+    const st = (after !== null ? firstFit(Math.max(after, from), until, ms, busy) : null) ?? firstFit(from, until, ms, busy);
+    return st === null ? null : { start: st, end: st + ms };
+  };
+  // A wake-up routine only makes sense near waking, a bedtime one near bed: no shower at 9 PM.
+  const NEAR = 3 * 60 * MIN;
+  // A routine with no room: have it at the nearest free time (moving the calendar's copy, or adding
+  // one), or skip it today.
+  // `clash` (wake and bed routines): what's in the way, which can give the time instead.
+  const routineOptions = (name, minutes, { after = null, existing = null, anchor = null, clash = null } = {}) => {
+    const near = anchor === 'wake' ? { from: wake, until: wake + NEAR } : anchor === 'bed' ? { from: bed - NEAR, until: bed } : {};
+    const sl = slot(minutes, { after, skip: existing, ...near });
+    const first = !sl ? null : existing
+      ? (canEdit(existing) ? moveTo(existing, sl.start, sl.end, `Move "${existing.title}" to ${span(sl.start, sl.end)}`) : null)
+      : { label: `Have ${name} at ${span(sl.start, sl.end)}`, changes: [addAt(name, sl.start, sl.end)] };
+    const ms = minutes * MIN;
+    let give = null;
+    if (clash && canEdit(clash) && clash.end - clash.start > ms + 15 * MIN) {
+      if (anchor === 'wake') {
+        const st = Math.max(wake, clash.start);
+        give = { label: `Start "${clash.title}" at ${hm(st + ms, tz)}`, changes: [...moveTo(clash, st + ms, clash.end).changes, addAt(name, st, st + ms)] };
+      } else if (anchor === 'bed') {
+        const en = Math.min(bed, clash.end);
+        give = { label: `End "${clash.title}" at ${hm(en - ms, tz)}`, changes: [...moveTo(clash, clash.start, en - ms).changes, addAt(name, en - ms, en)] };
+      }
+    }
+    return [first, give, leave(`Skip ${name} today`)].filter(Boolean).slice(0, 2);
   };
 
   // 2. Routines already on the calendar: an event named like the routine, or a meal (dial_break_words)
@@ -211,9 +251,25 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
         if (placed.some((x) => overlap(x, t))) continue; // one trip between two places
         const clash = evs.find((x) => x !== e && !x.flexible && overlap(x, t));
         if (clash) {
+          const trip = addAt(label, t.start, t.end);
+          const dur = clash.end - clash.start;
+          const options = [];
+          // A move only to time that is free (other than the event itself): never onto another event.
+          const freeFor = (a, b) => a >= wake && b <= bed && !busyAll(clash).some((x) => overlap(x, { start: a, end: b }));
+          if (canEdit(clash)) {
+            if (side === 'to') {
+              if (t.start - clash.start >= 5 * MIN) options.push({ ...moveTo(clash, clash.start, t.start, `End "${clash.title}" at ${hm(t.start, tz)}`), changes: [...moveTo(clash, clash.start, t.start).changes, trip] });
+              if (freeFor(t.start - dur, t.start)) options.push({ ...moveTo(clash, t.start - dur, t.start, `Move "${clash.title}" to ${span(t.start - dur, t.start)}`), changes: [...moveTo(clash, t.start - dur, t.start).changes, trip] });
+            } else {
+              if (clash.end - t.end >= 5 * MIN) options.push({ ...moveTo(clash, t.end, clash.end, `Start "${clash.title}" at ${hm(t.end, tz)}`), changes: [...moveTo(clash, t.end, clash.end).changes, trip] });
+              if (freeFor(t.end, t.end + dur)) options.push({ ...moveTo(clash, t.end, t.end + dur, `Move "${clash.title}" to ${span(t.end, t.end + dur)}`), changes: [...moveTo(clash, t.end, t.end + dur).changes, trip] });
+            }
+          } else options.push({ label: `Add the ${travel} min trip anyway`, changes: [trip] });
+          if (options.length < 2) options.push(leave('No travel block'));
           conflicts.push({
             item: label, reason: `no time to travel: "${clash.title}" runs ${span(clash.start, clash.end)}`,
             suggestion: side === 'to' ? `End "${clash.title}" by ${hm(t.start, tz)} to leave ${travel} min to get to "${e.title}"` : `Start "${clash.title}" at ${hm(t.end, tz)} or later, after ${travel} min to get back`,
+            options: options.slice(0, 2),
           });
         } else placed.push({ kind: 'travel', title: label, start: t.start, end: t.end, for: e.uid, add: true });
       }
@@ -235,7 +291,7 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
       if (st !== null) { l = ms; break; }
     }
     if (st === null) {
-      conflicts.push({ item: r.name, reason: `"${x.title}" ${span(x.start, x.end)} overlaps "${clash.title}" ${span(clash.start, clash.end)}, and no ${r.min} min is free ${r.window ? `between ${r.window[0]} and ${r.window[1]}` : 'today'}`, suggestion: suggest(r.name, r.min, { after: w.end, skip: x, verb: `Move "${x.title}"` }) });
+      conflicts.push({ item: r.name, reason: `"${x.title}" ${span(x.start, x.end)} overlaps "${clash.title}" ${span(clash.start, clash.end)}, and no ${r.min} min is free ${r.window ? `between ${r.window[0]} and ${r.window[1]}` : 'today'}`, suggestion: suggest(r.name, r.min, { after: w.end, skip: x, verb: `Move "${x.title}"` }), options: routineOptions(r.name, r.min, { after: w.end, existing: x }) });
       continue;
     }
     x.was = { start: x.start, end: x.end }; x.start = st; x.end = st + l;
@@ -254,7 +310,7 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
     const l = len(r);
     if (fitsAt(cur, l * MIN, busyAll())) { place(r, cur, l); cur += l * MIN; continue; }
     const clash = busyAll().find((x) => overlap(x, { start: cur, end: cur + l * MIN }));
-    conflicts.push({ item: r.name, reason: `"${clash?.title}" at ${clash ? hm(clash.start, tz) : '?'} leaves no ${l} min after waking`, suggestion: suggest(r.name, l, { after: clash?.end ?? cur }) });
+    conflicts.push({ item: r.name, reason: `"${clash?.title}" at ${clash ? hm(clash.start, tz) : '?'} leaves no ${l} min after waking`, suggestion: suggest(r.name, l, { after: clash?.end ?? cur }), options: routineOptions(r.name, l, { after: clash?.end ?? cur, anchor: 'wake', clash }) });
   }
   // 5b. Before bed: back to back up to bedtime, the last listed nearest bed.
   cur = bed;
@@ -264,7 +320,7 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
     const l = len(r);
     if (fitsAt(cur - l * MIN, l * MIN, busyAll())) { place(r, cur - l * MIN, l); cur -= l * MIN; continue; }
     const clash = busyAll().find((x) => overlap(x, { start: cur - l * MIN, end: cur }));
-    conflicts.push({ item: r.name, reason: `"${clash?.title}" at ${clash ? hm(clash.start, tz) : '?'} leaves no ${l} min before bed`, suggestion: suggest(r.name, l) });
+    conflicts.push({ item: r.name, reason: `"${clash?.title}" at ${clash ? hm(clash.start, tz) : '?'} leaves no ${l} min before bed`, suggestion: suggest(r.name, l), options: routineOptions(r.name, l, { anchor: 'bed', clash }) });
   }
   // 5c. Windows, then anywhere: the earliest free stretch at the learned length, else the minimum;
   // then the same over work blocks (they're trimmed below). Otherwise a conflict.
@@ -283,6 +339,7 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
       item: r.name,
       reason: `no ${r.min} min free ${r.window ? `between ${r.window[0]} and ${r.window[1]}` : 'between waking and bed'}${inWay.length ? ` (${inWay.map((x) => `"${x.title}" ${span(x.start, x.end)}`).join(', ')})` : ''}`,
       suggestion: suggest(r.name, r.min, { after: w.end }),
+      options: routineOptions(r.name, r.min, { after: w.end }),
     });
   }
 
@@ -303,7 +360,10 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
     const best = [...kept].sort((p, q) => (q[1] - q[0]) - (p[1] - p[0]) || p[0] - q[0])[0];
     const names = [...new Set(blockers.map((b) => `"${b.title}"`))].join(', ');
     if (!best) {
-      conflicts.push({ item: x.title, reason: `${names} leave${blockers.length === 1 ? 's' : ''} less than ${MIN_BLOCK_MIN} min of ${span(x.start, x.end)}`, suggestion: suggest(x.title, Math.round((x.end - x.start) / MIN), { after: x.end, skip: x, verb: `Move "${x.title}"` }) });
+      conflicts.push({ item: x.title, reason: `${names} leave${blockers.length === 1 ? 's' : ''} less than ${MIN_BLOCK_MIN} min of ${span(x.start, x.end)}`, suggestion: suggest(x.title, Math.round((x.end - x.start) / MIN), { after: x.end, skip: x, verb: `Move "${x.title}"` }), options: (() => {
+        const sl = slot(Math.round((x.end - x.start) / MIN), { after: x.end, skip: x });
+        return [sl && canEdit(x) ? moveTo(x, sl.start, sl.end, `Move "${x.title}" to ${span(sl.start, sl.end)}`) : null, leave(`Leave "${x.title}" as it is`)].filter(Boolean);
+      })() });
       continue;
     }
     const rest = kept.filter((p) => p !== best);
@@ -330,8 +390,9 @@ export function planFromEvents(cfg, date, events, { lengths = null } = {}) {
   items.sort((a, b) => a.start - b.start || a.end - b.end);
   const changes = [
     ...placed.map((p) => ({ op: 'add', kind: p.kind, title: p.title, start: p.start, end: p.end, ...(p.for ? { for: p.for } : {}), ...(p.split_from ? { split_from: p.split_from } : {}) })),
-    ...evs.filter((x) => x.change).map((x) => ({ op: 'update', uid: x.uid, title: x.title, source: x.source, ...(x.recurring ? { recurring: true } : {}), what: x.change, from: x.was, to: { start: x.start, end: x.end }, reason: x.reason })),
+    ...evs.filter((x) => x.change).map((x) => ({ op: 'update', uid: x.uid, ...(x.event_id ? { event_id: x.event_id } : {}), title: x.title, source: x.source, ...(x.recurring ? { recurring: true } : {}), what: x.change, from: x.was, to: { start: x.start, end: x.end }, reason: x.reason })),
   ].sort((a, b) => (a.start ?? a.to.start) - (b.start ?? b.to.start));
+  for (const c of conflicts) c.id = crypto.createHash('sha256').update(`${date}\n${c.item}\n${c.reason}`).digest('hex').slice(0, 12);
   return { date, wake, bed, work_day: work, items, conflicts, changes };
 }
 

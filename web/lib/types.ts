@@ -89,11 +89,14 @@ export interface DayPlanItem { kind: 'event' | 'routine' | 'travel' | 'block' | 
 // What the calendar needs for the plan (#101): events to add, flexible blocks to move or trim.
 export type DayPlanChange =
   | { op: 'add'; kind: 'routine' | 'travel' | 'block'; title: string; start: string; end: string; for?: string; split_from?: string }
-  | { op: 'update'; uid: string; title: string; what: 'moved' | 'shortened'; from: { start: string; end: string }; to: { start: string; end: string }; reason?: string; source?: string };
+  | { op: 'update'; uid: string; event_id?: string; title: string; what: 'moved' | 'shortened'; from: { start: string; end: string }; to: { start: string; end: string }; reason?: string; source?: string };
 export interface DayPlan {
   enabled: boolean; date?: string; wake?: string; bed?: string; items: DayPlanItem[];
-  conflicts: { item: string; reason: string; suggestion?: string }[];
-  changes?: DayPlanChange[]; change_id?: string; in_calendar?: boolean;
+  // Needs your input (#120): each conflict's id and its two fixes (or one fix and "leave it").
+  conflicts: { id?: string; item: string; reason: string; suggestion?: string; options?: { label: string; changes: unknown[] }[] }[];
+  changes?: DayPlanChange[]; change_id?: string; in_calendar?: boolean; changes_dismissed?: boolean;
+  // permission auto (#122): the dashboard puts the plan on the calendar by itself.
+  auto?: 'applying' | 'done' | 'failed';
   apply?: { permission: Level; backend: 'remote-ics' | 'connector'; how: string };
   free_min?: number; error?: string; incomplete?: boolean; note?: string;
 }

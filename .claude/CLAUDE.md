@@ -278,7 +278,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
   (bronze, midnight, aubergine, deepsea) × dark/light, chosen by the `ui_theme` / `ui_mode` settings;
   tokens in `web/app/globals.css` keyed by `[data-theme][data-mode]`. Components use role variables,
   never palette hex. One raised press (the Now panel's Start/Finish); everything else is flat.
-- Reads are open (`GET /api/home|contacts|study|expenses|inbox|news|features|bank|time|settings|chat|tts|tts/voices`, all
+- Reads are open (`GET /api/draft` (#120: one held draft in full, path must be a listed draft), `GET /api/home|contacts|study|expenses|inbox|news|features|bank|time|settings|chat|tts|tts/voices`, all
   read-only); writes are narrow. Every write is a POST that passes `isSameSiteWrite()`
   (localhost Origin, `Sec-Fetch-Site`, `application/json`) behind the localhost Host check, with a
   capped body and a strict per-endpoint body (unknown fields → 400). The full list, and there must
@@ -382,3 +382,5 @@ echo '{"tool_name":"mcp__claude_ai_Gmail__send_email","tool_input":{}}' | node h
 - RRULE parts BYSETPOS / BYWEEKNO / BYYEARDAY are ignored (with a warning).
 - The guard classifies tools by name; servers with unusual tool names may slip past it.
 - No plugin icon yet (needed only for Anthropic's plugin directory: square PNG, 512–2048 px).
+
+- `POST /api/input/resolve` (#120): `{date, id, option}`. The server re-plans the day, finds the conflict (or `plan:<change_id>` for the plan's own changes) and applies that option through `chats.applyChanges()` (remote-ics: `sec ics … --confirmed --force`; connector: one confirmed turn per change with a one-time pass). The page never sends changes; manage_calendar off refuses.

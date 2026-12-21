@@ -231,6 +231,18 @@ function typicalLengths(cfg) {
 // (#77); `refresh` downloads them now (the Refresh button, after a connector edit, #74).
 export const HOME_FEED_TTL_MS = 60000;
 
+// Minutes for a local "YYYY-MM-DDTHH:MM" time, for gaps between two of them (both read the same way).
+const localMin = (t) => { const ms = Date.parse(`${String(t || '').slice(0, 16)}:00Z`); return Number.isNaN(ms) ? NaN : ms / 60000; };
+
+// A blocked send that names its recipients ("blocked by guard (to a@x.com)") and is followed, within
+// 30 minutes, by a draft to one of them: the draft stands for it (#122). No recipients, no match.
+function draftedInstead(r, later) {
+  const to = /\(to ([^)]+)\)$/.exec(r.summary || '')?.[1]?.toLowerCase().split(/,\s*/).filter(Boolean) || [];
+  if (!to.length) return false;
+  return later.some((x) => x.action === 'draft_email' && localMin(x.when) - localMin(r.when) <= 30
+    && String(x.target || '').toLowerCase().split(/,\s*/).some((a) => to.includes(a)));
+}
+
 export async function homeData(cfg, { date = null, now = Date.now(), refresh = false } = {}) {
   const st = cfg.settings; const tz = st.timezone;
   const day = date || todayIn(tz, now);
@@ -266,16 +278,20 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     connector: connectorStatus(st, now), // calendar_backend: connector (#64): cache age, error, stale
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
-    drafts,
-    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))),
+    drafts: drafts.filter((d) => !dismissed.has(`draft:${d.path}`)),
+    // A blocked send that was saved as a draft right after shows as that draft only (#122).
+    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))
+      // The log is in the order things happened, so "after" holds within the same minute too.
+      && !(r.action === 'send_email' && draftedInstead(r, log.slice(log.indexOf(r) + 1)))),
     sent_today: log.filter((r) => r.status === 'done').length,
-    followups: followupsDue(cfg, 0, day),
+    followups: (() => { const f = followupsDue(cfg, 0, day); return { ...f, due: f.due.filter((n) => !dismissed.has(`followup:${n.path}`)) }; })(),
     people: peopleDue(cfg, 7, day),
     invoices: invoicesDue(cfg, 7, day),
     spend,
     permissions: Object.fromEntries(ACTIONS.map((a) => [a, permission(st, a)])),
     // Minute-by-minute day plan (#70), only with day_planning: on.
-    ...(dayPlanningOn(st) ? { day_plan: await planDay(cfg, day, { events: cal.events }).catch((e) => ({ enabled: true, items: [], conflicts: [], error: e.message })) } : {}),
+    // Its conflicts go to Needs your input (#120); the plan itself is the calendar.
+    ...(dayPlanningOn(st) ? { day_plan: await planDay(cfg, day, { events: cal.events }).then((p) => ({ ...p, conflicts: (p.conflicts || []).filter((c) => !dismissed.has(`conflict:${c.id}`)), ...(p.change_id && dismissed.has(`conflict:${p.change_id}`) ? { changes_dismissed: true } : {}) })).catch((e) => ({ enabled: true, items: [], conflicts: [], error: e.message })) } : {}),
   };
 }
 

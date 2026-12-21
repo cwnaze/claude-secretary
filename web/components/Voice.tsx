@@ -64,6 +64,19 @@ export function Voice() {
   const add = useCallback((l: NewLine) => { const id = nextId.current++; setLines((ls) => [...ls, { ...l, id } as Line]); return id; }, []);
 
   useEffect(() => { setSupported(!!recognitionCtor()); }, []);
+  // "Other…" on a conflict in Needs your input (#120): open the chat with it written out, for the
+  // user to finish and send.
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const text = (e as CustomEvent<{ text?: string }>).detail?.text;
+      if (typeof text !== 'string') return;
+      setOpen(true);
+      setDraft(text.slice(0, 1500));
+      requestAnimationFrame(() => { const el = document.querySelector<HTMLInputElement>('[data-chat-input]'); el?.focus(); el?.setSelectionRange(el.value.length, el.value.length); });
+    };
+    window.addEventListener('secretary:ask', onAsk);
+    return () => window.removeEventListener('secretary:ask', onAsk);
+  }, []);
   // The voice replies are read with (tts_provider): read when the panel opens.
   // Kokoro is warmed up when the panel opens (#118), so the first spoken reply starts sooner.
   useEffect(() => { if (open) loadTts().then((v) => { setTts(v); warmVoice(v); }); }, [open]);
@@ -370,7 +383,7 @@ export function Voice() {
           {viewError && <p className={s.unavailable}>{viewError}</p>}
 
           <form className={s.compose} onSubmit={(e) => { e.preventDefault(); if (!busy) { send(draft); setDraft(''); } }}>
-            <input className={s.input} value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={view?.limits.max_text ?? 2000}
+            <input data-chat-input className={s.input} value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={view?.limits.max_text ?? 2000}
               placeholder={canTalk ? 'Type, or hold the mic' : 'Type a message'} aria-label="Message" disabled={!available} />
             {canTalk && (
               <button type="button" className={s.mic} data-on={listening} aria-pressed={listening}

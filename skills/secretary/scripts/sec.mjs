@@ -538,7 +538,7 @@ async function main() {
     const hosting = hostingConfig({ pointer: readPointer() || {}, env: process.env });
     const host = String(flags.host || process.env.SECRETARY_HOST || '127.0.0.1');
     checkServe(hosting, host); // refuses a public address or a non-loopback bind with no auth
-    const server = createServer({ hosting });
+    const server = createServer({ hosting, autoApply: true });
     const port = await listen(server, Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
     // What runs here, for `sec update` and `sec ui restart`; removed on a clean exit.
     try { recordDashboard({ port, host, version: versionAt(PKG_ROOT) }); } catch (e) { console.error(`(could not record the running dashboard: ${e.message})`); }
@@ -982,6 +982,13 @@ async function emailCommand(cfg, sub, rest, flags) {
         const fields = { to: to.join(', '), ...(cc.length ? { cc: cc.join(', ') } : {}), subject, channel: 'email', status: 'draft' };
         if (inReplyTo) fields.in_reply_to = inReplyTo;
         if (inbox && !inbox.legacy) fields.inbox = inbox.name;
+        // The same draft made in the email tool too (#120), e.g. gmail:<draft id>: the note is what
+        // Needs your input shows; the dashboard links to it there.
+        const external = one('external');
+        if (external) {
+          if (!/^[a-z][a-z0-9_-]{0,30}:[A-Za-z0-9_.:-]{1,200}$/.test(external)) throw new Error('--external must look like gmail:<draft id>');
+          fields.external = external;
+        }
         const f = createNote(cfg, { type: 'draft', title: subject, fields, body: String(text) });
         const rel = path.relative(cfg.vault, f);
         logAction(cfg, { action: 'draft_email', target: to.join(', '), summary: `${subject} (${rel})`, status: 'drafted' });
