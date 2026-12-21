@@ -48,7 +48,10 @@ call); the older `... sync duet` means the same. Follow the core skill's
 settings changes), then `sec expenses summary` for budget categories at 80% or
 more. Log it with `sec log --action bank_sync --summary "<n new, n updated>"`
 (`--status "failed: <why>"` on an error; a bank that needs signing in again is
-reported, not relinked) and
+reported, not relinked). Each bank is synced on its own: a row with `error` and
+`transient: true` was slow or unreachable after retries and needs nothing from
+the user (the next sync tries again); a row with a `fix` says what the user
+can do. "Another bank sync is running" means skip quietly. Then
 reply in at most 5 plain lines: new expenses, budget warnings, banks that need
 attention. No banks linked: log that and say so in one line. Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 
@@ -66,8 +69,12 @@ with `sec plaid status` (`configured`, linked `items` with `last_sync`).
   with `--dry-run`. New transactions become `source: plaid` notes; a pending charge
   that posts, or a changed amount, updates the same note; a transaction the bank drops
   gets `status: removed` (never deleted; excluded from totals). Running it twice
-  creates nothing new. Transfers and card payments are skipped (`plaid_skip_categories`),
-  as are refunds unless `plaid_include_credits` is true. Report counts in one line,
+  creates nothing new. Transfers and card payments are skipped (`plaid_skip_categories`).
+  Refunds to a credit card become negative expenses (`refund: true`, `plaid_include_refunds`);
+  other money in (pay, deposits) only with `plaid_include_credits`, and a bank's `skipped_note`
+  says when some was left out: mention it in one line. When those settings change, the next sync
+  reads each bank's history again (`replayed: true`) and picks up what was skipped before; nothing
+  is made twice. `sec plaid resync [<bank>]` does the same on request. Report counts in one line,
   then show the new ones as a table if there are a few.
 - **Categories**: if new notes land in categories that don't match the budget's
   `limit_*` names, suggest a `plaid_category_map` entry (e.g.

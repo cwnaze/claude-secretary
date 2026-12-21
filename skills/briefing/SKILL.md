@@ -32,8 +32,12 @@ below; the older `duet` means the same).
    - **Bank sync**: if `sec plaid status` lists linked `items` and
      `plaid_sync_on_briefing` is true (`sec config`), run `sec plaid sync` before
      `briefing-data` so budget alerts include today's card charges (scheduled runs
-     too). Mention new bank expenses in one line; on an error, say the bank needs
-     attention (expenses skill) and carry on.
+     too). Mention new bank expenses in one line. A bank row with `error` didn't
+     sync: when `transient` is true, Plaid was slow or unreachable (it already
+     retried), so say "Bank sync didn't finish (Plaid was slow); totals are from
+     <last sync>" and nothing about fixing it; otherwise give its `fix`, or say
+     the bank needs attention (expenses skill). "Another bank sync is running"
+     means another run is syncing: say nothing. Then carry on.
    - If `calendar_backend` is `connector`: fetch the same day's events from the
      calendar tool and merge with the feed events from `briefing-data` (which may
      already hold a cached copy of them: match by title and start). Then save what
@@ -307,7 +311,16 @@ mode** (no questions, drafts only, never `--confirmed`) and:
   and *Drafts waiting for you*; link the triage note.
 - Note in Heads-up what you couldn't check (e.g. "Email not checked: connector
   tools not allowed in scheduled runs"), and any connector that needs signing
-  in again ("Run /mcp to reconnect Gmail").
+  in again ("Run /mcp to reconnect Gmail"). A connector that didn't answer
+  gets the core skill's retry at the end of the run first, and "/mcp" is only
+  for a sign-in error.
+- When two or more of the network sources failed with a timeout or "couldn't
+  reach" (bank sync, news, an email or calendar connector that didn't
+  respond), the network was most likely down when the run started: say it once
+  as the first Heads-up line ("The network wasn't up when this brief ran at
+  7:31, so the bank, news and email weren't checked; the next run tries
+  again.") instead of one line per source, and don't tell the user to fix or
+  reconnect any of them. A sign-in error is still its own line.
 - Write the note as usual, passing the body as a heredoc on the `sec` command
   itself (`sec note new ... --stdin <<'EOF'`) so it matches `Bash(sec *)`.
 - Don't offer next actions. Reply in at most 5 plain lines: the day's

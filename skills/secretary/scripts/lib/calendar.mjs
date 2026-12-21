@@ -9,7 +9,7 @@ import { parseCalendar, occurrences, emptyCalendar } from './ics.mjs';
 import { expandHome, readPointer } from './config.mjs';
 import { googleConfig, googleEvents, feedIsGoogleApiCalendar, googleCalendarIds } from './google-cal.mjs';
 import { cachedEvents, mergeConnector } from './connector-cal.mjs';
-import { readAppleEvents } from './apple.mjs';
+import { appleEventsWithCache } from './apple.mjs';
 
 export function cacheDir() {
   const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
@@ -154,7 +154,10 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
       // Calendar.app often subscribes to the same files (our published .ics, a
       // Canvas feed), so drop occurrences we already have from another source.
       const seen = new Set(all.map((e) => `${e.uid}|${e.start}`));
-      for (const e of readAppleEvents(fromMs, toMs, { calendars: settings.calendar_apple_names || [] })) {
+      // A run without Calendar access (a scheduled brief, #129) uses the copy the last read saved.
+      const got = appleEventsWithCache(fromMs, toMs, { calendars: settings.calendar_apple_names || [] });
+      if (got.warning) warnings.push(got.warning);
+      for (const e of got.events) {
         if (!seen.has(`${e.uid}|${e.start}`)) all.push(e);
       }
     } catch (e) { warnings.push(`Apple Calendar: ${e.message}`); }
