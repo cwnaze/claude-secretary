@@ -12,7 +12,7 @@ import { parseFrontmatter, setNoteFields, readNoteText } from '../skills/secreta
 import { classify, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { createServer, listen, isLocalHost, resolveStatic } from '../skills/secretary/scripts/lib/server.mjs';
 import { leadParagraph, briefingRest, triageBuckets, deadlineOf, eventLinks, cleanDescription, maskNumbers } from '../skills/secretary/scripts/lib/dashboard.mjs';
-import { mapAppleEvents, appleSupported } from '../skills/secretary/scripts/lib/apple.mjs';
+import { mapAppleEvents, appleSupported, appleEventsWithCache, AppleAccessError, appleCachePath } from '../skills/secretary/scripts/lib/apple.mjs';
 import { loadConfig, defaultSettings } from '../skills/secretary/scripts/lib/config.mjs';
 import { createResend, apiBase, buildSendPayload, redactKey, scrub, resendKey, readableReceived } from '../skills/secretary/scripts/lib/resend.mjs';
 import { validateSettings } from '../skills/secretary/scripts/lib/wizard.mjs';
@@ -1194,6 +1194,44 @@ test('apple: EventKit rows map to the occurrences() event shape', () => {
   assert.equal(free.location, undefined);
   assert.equal(cancelled.status, 'CANCELLED');
   assert.equal(cancelled.source, 'apple:calendar');
+});
+
+test('apple (#129): a read with access saves 14 days; a run without access uses that copy', () => {
+  const keep = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-apple-'));
+  try {
+    const H = 3600000; const now = Date.UTC(2026, 11, 21, 12);
+    const ev = (uid, h) => ({ uid, summary: uid, start: now + h * H, end: now + (h + 1) * H });
+    const calls = [];
+    const granted = (from, to) => { calls.push([from, to]); return [ev('today', 2), ev('in3days', 72), ev('in20days', 480)].filter((e) => e.end > from && e.start < to); };
+    const denied = () => { throw new AppleAccessError('Apple Calendar access is not_determined.', 'not_determined'); };
+    // No copy yet and no access: a scheduled run says why, an interactive one keeps the old message.
+    assert.throws(() => appleEventsWithCache(now, now + 24 * H, { read: denied, now, scheduled: true }), /scheduled runs can't read Calendar\.app directly.*no saved copy/);
+    assert.throws(() => appleEventsWithCache(now, now + 24 * H, { read: denied, now, scheduled: false }), /access is not_determined/);
+    // A read with access returns its own window and saves the next 14 days (a second read).
+    const r = appleEventsWithCache(now, now + 24 * H, { read: granted, now });
+    assert.deepEqual(r.events.map((e) => e.uid), ['today']);
+    assert.equal(r.warning, undefined);
+    assert.equal(calls.length, 2);
+    const saved = JSON.parse(fs.readFileSync(appleCachePath(), 'utf8'));
+    assert.deepEqual(saved.events.map((e) => e.uid), ['today', 'in3days']);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(appleCachePath()).mode & 0o777, 0o600);
+    // Within the hour no second read.
+    appleEventsWithCache(now, now + 24 * H, { read: granted, now: now + 10 * 60000 });
+    assert.equal(calls.length, 3);
+    // Next morning, from launchd: the copy, with its age.
+    const later = now + 18 * H;
+    const s = appleEventsWithCache(now + 60 * H, now + 84 * H, { read: denied, now: later, scheduled: true });
+    assert.deepEqual(s.events.map((e) => e.uid), ['in3days']);
+    assert.match(s.warning, /Apple Calendar from a saved copy \(18 h ago\): scheduled runs start without an app/);
+    // Other calendars asked for than the copy holds: not used.
+    assert.throws(() => appleEventsWithCache(now, now + 24 * H, { read: denied, now: later, calendars: ['Work'], scheduled: true }), /no saved copy/);
+    // Any other error still throws.
+    assert.throws(() => appleEventsWithCache(now, now + H, { read: () => { throw new Error('osascript failed: boom'); }, now }), /boom/);
+  } finally {
+    fs.rmSync(process.env.XDG_CACHE_HOME, { recursive: true, force: true });
+    if (keep === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = keep;
+  }
 });
 
 test('CLI: calendar_apple setting is validated, names are a list', () => {

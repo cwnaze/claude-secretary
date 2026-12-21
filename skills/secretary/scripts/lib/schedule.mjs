@@ -299,7 +299,11 @@ export function installSchedule({ settings, cwd, claude, sec = null, dryRun = fa
 
   if (kind === 'launchd') {
     const files = jobs.map((j) => ({ kind: j.kind, file: plistPath(j.kind), content: plist(j, ctx) }));
-    if (dryRun) return { scheduler: kind, dry_run: true, jobs, files, sec: sec || undefined };
+    // #129: launchd jobs can't read Calendar.app; the brief uses the copy the last interactive read saved.
+    const apple = String(settings.calendar_apple || '').toLowerCase() === 'macos'
+      ? 'Scheduled briefs can\'t read Apple Calendar directly (macOS gives calendar access to the app you granted it to). They use the copy saved the last time the dashboard or `sec` in your terminal read it, and say how old it is. For always-current events in scheduled runs, add your iCloud calendars as calendar_feeds.'
+      : undefined;
+    if (dryRun) return { scheduler: kind, dry_run: true, jobs, files, sec: sec || undefined, apple_calendar: apple };
     removeSchedule();
     fs.mkdirSync(launchAgentsDir(), { recursive: true });
     fs.mkdirSync(path.dirname(logPath('morning')), { recursive: true });
@@ -309,7 +313,7 @@ export function installSchedule({ settings, cwd, claude, sec = null, dryRun = fa
       const r = launchctl('bootstrap', `gui/${uid}`, f.file);
       if (r.status !== 0) throw new Error(`launchctl bootstrap ${f.file} failed: ${(r.stderr || '').trim()}`);
     }
-    return { scheduler: kind, jobs, files: files.map((f) => f.file) };
+    return { scheduler: kind, jobs, files: files.map((f) => f.file), apple_calendar: apple };
   }
 
   const lines = jobs.flatMap((j) => cronLines(j, ctx));
