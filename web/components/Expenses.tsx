@@ -118,7 +118,7 @@ export function Expenses() {
   const owedOther = sumLine(d.reimbursements.totals_by_currency, cur);
   const diff = d.total - d.previous.total;
   // Budgets are drawn once (#103): a bar per category with a limit. Categories without one are in
-  // the donut's legend above, so they aren't listed again here.
+  // the donut's legend above (by name, or in its "Other includes …" line), so they aren't listed again here.
   const budgeted = budgetUse(d.categories);
   const goals = d.goals ?? [];
   // Empty parts say so in one line of the month's summary instead of taking a panel each.

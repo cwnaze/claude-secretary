@@ -25,8 +25,13 @@ export function SpendDonut({ categories, cur, label }: { categories: Category[];
     at += x.share * C;
     return arc;
   });
+  // The categories folded into "Other" have no row of their own, so one muted line under the
+  // legend says what each spent (#103: unbudgeted ones have no other place on the page).
+  const folded = slices.at(-1)?.folded ?? [];
+  const foldedText = folded.map((c) => `${c.category} ${money(c.spent, cur)}`).join(', ');
   const summary = `${label}: ${money(total, cur)} across ${slices.length} ${slices.length === 1 ? 'category' : 'categories'}. ` +
-    slices.map((x, i) => `${cap(x.category)} ${money(x.spent, cur)}, ${pct[i]}%`).join('; ') + '.';
+    slices.map((x, i) => `${cap(x.category)} ${money(x.spent, cur)}, ${pct[i]}%`).join('; ') + '.' +
+    (foldedText ? ` Other includes ${foldedText}.` : '');
   return (
     <figure className={s.split}>
       <svg className={s.donut} viewBox="0 0 140 140" role="img" aria-label={summary}>
@@ -51,6 +56,7 @@ export function SpendDonut({ categories, cur, label }: { categories: Category[];
             </li>
           ))}
         </ul>
+        {foldedText && <p className={s.folded}>Other includes {foldedText}</p>}
       </figcaption>
     </figure>
   );
