@@ -17,7 +17,10 @@ permissions: replies are left as drafts for you. It may use only `sec` and the t
 tools are added for you (Gmail, Google Calendar). If a claude.ai connector needs signing in again,
 the brief says "Run /mcp to reconnect …" under Heads-up. Each run logs to
 `~/.cache/claude-secretary/`, skips a brief that's already written, and uses Claude usage like a
-normal chat; the computer has to be on (a Mac that was asleep runs a missed job when it wakes).
+normal chat; the computer has to be on (a Mac that was asleep runs a missed job when it wakes). Jobs
+that need the internet (briefs, inbox triage, bank sync) first wait up to about four minutes for the
+network to come back, so a brief that runs right after wake doesn't find Wi-Fi still connecting; the
+job log notes how long it waited. Every job runs with `SECRETARY_SCHEDULED=1` set.
 
 `sec schedule` shows what your settings ask for and what's installed (and any hand-made secretary
 jobs it didn't write), `sec schedule install` again after changing times or linking a bank,

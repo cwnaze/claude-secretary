@@ -25,12 +25,12 @@ import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeIn
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD, validAddress, addrList } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
-import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs } from './lib/schedule.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs, connectorLoginWarnings } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
 import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
-import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
+import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents, isRoutineItem } from './lib/dayplan.mjs';
 import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
 import { scrubSecrets } from './lib/secrets.mjs';
 import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
@@ -197,6 +197,7 @@ Bank sync through Plaid (keys and bank tokens stay on this computer, never in th
   plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
   plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
   plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
+  plaid resync [<institution>] [--dry-run]   Read the bank's whole history again (picks up what earlier rules skipped; nothing is made twice)
   plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
                                  (--forget: drop it locally even if Plaid can't revoke it)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
@@ -726,7 +727,8 @@ async function main() {
       out({
         date, days, timezone: tz, calendar_backend: s.calendar_backend,
         calendar_note: s.calendar_backend === 'connector' ? 'Fetch events from the connected calendar tool; only extra feeds are included below.' : undefined,
-        events: fmtEvents(cal.events, tz, s.all_day_is_busy), calendar_warnings: cal.warnings,
+        // routine: getting up, meals, winding down… (#132): in the written Schedule, not read aloud.
+        events: fmtEvents(cal.events, tz, s.all_day_is_busy).map((e) => (isRoutineItem(e, s) ? { ...e, routine: true } : e)), calendar_warnings: cal.warnings,
         followups: followupsDue(cfg, 0, date),
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
@@ -772,8 +774,10 @@ async function main() {
     case 'schedule': {
       if (!sub || sub === 'show') {
         const other = otherJobs();
+        const wanted = scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 });
+        const warnings = connectorLoginWarnings(wanted, s);
         out({
-          scheduler: scheduler(), wanted: scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 }), installed: installedJobs(),
+          scheduler: scheduler(), wanted, installed: installedJobs(), ...(warnings.length ? { warnings } : {}),
           ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. Once `sec schedule install` covers them, remove each with `launchctl bootout gui/$(id -u) <file>` and delete the file.' } : {}),
           note: 'Run `sec schedule install` after changing briefing_*, triage_every_hours, work hours or study_scan_time, or linking a bank.',
         });
@@ -788,7 +792,8 @@ async function main() {
         }
         const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'], plaidLinked: plaidSummary()?.linked || 0 });
         if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.times.map((t) => t.time).join('/')}`).join(', ') || 'none' });
-        out(r); return;
+        const warnings = connectorLoginWarnings(r.jobs, s);
+        out(warnings.length ? { ...r, warnings } : r); return;
       }
       throw new Error('Usage: schedule show|install|remove');
     }
@@ -869,7 +874,7 @@ async function speakCommand(cfg, sub, rest, flags) {
     const note = readNoteText(fs.readFileSync(f, 'utf8'));
     const title = path.basename(f, '.md');
     const type = String(note.data.type ?? '');
-    if (type === 'briefing') { text = briefingSpeech(note.body, { settings: cfg.settings, data: note.data, title }); plain = true; }
+    if (type === 'briefing') { text = briefingSpeech(note.body, { settings: cfg.settings, data: note.data, title, isRoutine: (t, n) => isRoutineItem({ title: t, location: n }, cfg.settings) }); plain = true; }
     else if (type === 'triage') { text = triageSpeech(note.body, String(note.data.date ?? title.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '').slice(0, 10) || undefined); plain = true; }
     else text = note.body;
     source = path.relative(cfg.vault, f);
@@ -1192,18 +1197,23 @@ async function plaidCommand(cfg, sub, rest, flags) {
         }
         out({ env: creds.env, items: rows }); return;
       }
-      case 'sync': {
+      case 'sync':
+      case 'resync': {
         const client = clientFor(cfg);
         const days = flags.days !== undefined && flags.days !== true ? Number(flags.days) : null;
         if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 730)) throw new Error('--days must be a whole number from 1 to 730');
-        out(await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'] })); return;
+        const res = await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'], resync: sub === 'resync' });
+        out(res);
+        // Some banks synced: exit 0, the failed ones are rows with `error`. None did: exit 1.
+        if (res.failed && res.failed === res.items.length) throw new Exit(1, `Bank sync failed: ${res.items.map((i) => `${i.institution}: ${i.error}`).join('; ')}`);
+        return;
       }
       case 'unlink': {
         const ref = rest.join(' ');
         if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
         out(await unlinkItem(cfg, ref, { confirmed: !!flags.confirmed, forget: !!flags.forget })); return;
       }
-      default: throw new Error('Usage: plaid status|key|link|accounts|sync|unlink');
+      default: throw new Error('Usage: plaid status|key|link|accounts|sync|resync|unlink');
     }
   } catch (e) { throw hide(e); }
 }

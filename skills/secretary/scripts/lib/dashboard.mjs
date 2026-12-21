@@ -10,7 +10,7 @@ import { collectEvents } from './calendar.mjs';
 import { connectorStatus } from './connector-cal.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
-import { planDay, dayPlanningOn } from './dayplan.mjs';
+import { planDay, dayPlanningOn, isRoutineItem } from './dayplan.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
 import { plaidSummary } from './plaid.mjs';
 import { MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
@@ -64,7 +64,7 @@ export function latestBriefing(cfg, date, { full = false } = {}) {
   const hit = latestDated(cfg, 'briefing', 'Briefing', date);
   if (!hit) return null;
   const body = noteBody(cfg, hit.n);
-  const spoken = body ? briefingSpeech(body, { settings: cfg.settings, data: { kind: hit.n.kind, date: hit.n.date ?? hit.d }, title: hit.n.title }).slice(0, MAX_SPOKEN) : null;
+  const spoken = body ? briefingSpeech(body, { settings: cfg.settings, data: { kind: hit.n.kind, date: hit.n.date ?? hit.d }, title: hit.n.title, isRoutine: (t, n) => isRoutineItem({ title: t, location: n }, cfg.settings) }).slice(0, MAX_SPOKEN) : null;
   const shown = body ? withoutSpokenSection(body) : null;
   return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: shown ? leadParagraph(shown) : null, body: shown ? briefingRest(shown) : null, spoken: spoken || null, ...(full ? { text: body || '' } : {}) };
 }
