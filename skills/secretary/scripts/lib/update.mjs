@@ -33,7 +33,7 @@ import { readNoteText, setNoteFields } from './yaml.mjs';
 import { ensureLayout, logAction } from './vault.mjs';
 import { installedJobs, installSchedule, findClaude, findSec } from './schedule.mjs';
 import { pluginState } from './unattended.mjs';
-import { runningDashboards, probeDashboard, stableSec, writeLauncher, launcherPath, isVersionedPath, versionInPath, describeStartedBy, serviceRestart, sudo, stateDir, waitForNewDashboard, DEFAULT_PORT } from './running.mjs';
+import { runningDashboards, unitMainPid, probeDashboard, stableSec, writeLauncher, launcherPath, isVersionedPath, versionInPath, describeStartedBy, serviceRestart, sudo, stateDir, waitForNewDashboard, DEFAULT_PORT } from './running.mjs';
 import { ourUiUnit, repointUiUnit } from './hosting.mjs';
 import { plaidSummary } from './plaid.mjs';
 import { parseVersion, compareVersions } from './semver.mjs';
@@ -163,6 +163,15 @@ export function claudeOnPath() {
   return r.status === 0;
 }
 
+// A dashboard recorded as run by a systemd unit, with the unit's main pid now (null: systemctl
+// can't tell), so planAfter restarts the unit only when the dashboard is still its main process.
+export function withMainPid(d, mainPid = unitMainPid) {
+  if (d?.started_by?.kind !== 'systemd') return d;
+  let main = null;
+  try { main = mainPid(d.started_by.unit, d.started_by.scope); } catch { main = null; }
+  return { ...d, unit_main_pid: main ?? null };
+}
+
 export function readFacts({ root = PKG_ROOT } = {}) {
   const global = globalPackage();
   const safe = (fn, dflt) => { try { return fn(); } catch { return dflt; } };
@@ -173,7 +182,7 @@ export function readFacts({ root = PKG_ROOT } = {}) {
     plugin: pluginInstall(),
     global,
     claude: claudeOnPath(),
-    dashboards: safe(runningDashboards, []),
+    dashboards: safe(() => runningDashboards().map(withMainPid), []),
     units: safe(pinnedUnits, []),
     jobs: safe(pinnedJobs, []),
     stable: safe(() => { const st = stableSec({ root, installed: true }); return { path: st.path, kind: st.kind }; }, null),
@@ -269,7 +278,17 @@ export function planAfter(facts, target) {
   for (const d of facts.dashboards || []) {
     if (parseVersion(d.version) && parseVersion(target) && compareVersions(d.version, target) >= 0) continue;
     if (d.root && fs.existsSync(path.join(d.root, '.git'))) continue; // a git checkout: `git pull` moves it, not this
-    const sb = d.started_by || { kind: 'hand' };
+    let sb = d.started_by || { kind: 'hand' };
+    // A systemd unit is the dashboard's own only while the dashboard is its main process (a `sec ui`
+    // started inside another unit, e.g. Remote Control's tmux, inherits that unit's marks).
+    if (sb.kind === 'systemd' && d.unit_main_pid !== d.pid) {
+      if (Number.isInteger(d.unit_main_pid)) sb = { kind: 'hand' };
+      else {
+        const svc = serviceRestart(sb);
+        notes.push(`The dashboard on port ${d.port} (${d.version || 'version unknown'}) was recorded as run by ${sb.unit}, but systemd could not confirm it is that unit's main process, so it was not restarted. If it is, run: ${svc?.manual || `systemctl restart ${sb.unit}`}; otherwise restart it with ${outsideClaude(d.port)}.`);
+        continue;
+      }
+    }
     const label = `The dashboard on port ${d.port} (${d.version || 'version unknown'}, ${describeStartedBy(sb)})`;
     if (sb.kind === 'systemd' && byUnit.has(sb.unit)) { byUnit.get(sb.unit).verify = { port: d.port, pid: d.pid }; continue; }
     const svc = serviceRestart(sb);

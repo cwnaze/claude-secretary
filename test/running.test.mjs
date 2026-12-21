@@ -11,7 +11,7 @@ import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  startedBy, parseStartedBy, serviceRestart, recordDashboard, clearDashboard, readDashboards, createVersionCheck, statePath, LAUNCHER, writeLauncher,
+  startedBy, parseStartedBy, serviceRestart, restartDashboard, isUnitMain, isUserManagerCgroup, recordDashboard, clearDashboard, readDashboards, createVersionCheck, statePath, LAUNCHER, writeLauncher,
 } from '../skills/secretary/scripts/lib/running.mjs';
 import { ourUiUnit, repointUiUnit, systemdUnits, UNIT_MARKER } from '../skills/secretary/scripts/lib/hosting.mjs';
 
@@ -71,16 +71,52 @@ test('running: how a dashboard was started (launchd, systemd, by hand)', () => {
   assert.deepEqual(startedBy({ env: { XPC_SERVICE_NAME: '0' }, ppid: 1 }), { kind: 'hand' }, 'Terminal sets 0');
   assert.deepEqual(startedBy({ env: { XPC_SERVICE_NAME: 'application.com.googlecode.iterm2.123' }, ppid: 1 }), { kind: 'hand' });
   assert.deepEqual(startedBy({ env: { XPC_SERVICE_NAME: 'com.example.ui' }, ppid: 4242 }), { kind: 'hand' }, 'launchd is the parent of its jobs');
-  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, cgroup: '0::/system.slice/secretary-ui.service\n' }), { kind: 'systemd', unit: 'secretary-ui.service', scope: 'system' });
-  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, cgroup: '0::/user.slice/user-1000.slice/user@1000.service/app.slice/dash.service' }), { kind: 'systemd', unit: 'dash.service', scope: 'user' });
-  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, cgroup: '0::/user.slice/user-1000.slice/session-3.scope' }), { kind: 'hand' });
-  assert.deepEqual(startedBy({ env: {}, cgroup: '0::/system.slice/secretary-ui.service' }), { kind: 'hand' }, 'no INVOCATION_ID: not run by systemd');
+  // systemd: the unit's own only when this process is its main process (systemctl), or, when
+  // systemctl can't tell, when the parent is the manager.
+  const main = (n) => () => n;
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 500, ppid: 1, mainPid: main(500), cgroup: '0::/system.slice/secretary-ui.service\n' }), { kind: 'systemd', unit: 'secretary-ui.service', scope: 'system' });
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 500, ppid: 1, mainPid: main(null), cgroup: '0::/system.slice/secretary-ui.service\n' }), { kind: 'systemd', unit: 'secretary-ui.service', scope: 'system' }, 'no systemctl: parent is pid 1');
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 500, ppid: 4242, mainPid: main(500), cgroup: '0::/user.slice/user-1000.slice/user@1000.service/app.slice/dash.service' }), { kind: 'systemd', unit: 'dash.service', scope: 'user' });
+  const userMgr = () => '0::/user.slice/user-1000.slice/user@1000.service/init.scope\n';
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 500, ppid: 900, mainPid: main(null), parentCgroup: userMgr, cgroup: '0::/user.slice/user-1000.slice/user@1000.service/app.slice/dash.service' }), { kind: 'systemd', unit: 'dash.service', scope: 'user' }, 'no systemctl: parent is systemd --user');
+  // The review's case: a `sec ui` started inside the tmux of the Remote Control unit inherits
+  // INVOCATION_ID and the unit's cgroup, but it is not the unit's main process.
+  const rc = '0::/system.slice/secretary-remote-control.service';
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 5000, ppid: 4242, mainPid: main(4100), cgroup: rc }), { kind: 'hand' });
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 5000, ppid: 4242, mainPid: main(null), parentCgroup: () => rc, cgroup: rc }), { kind: 'hand' }, 'no systemctl, parent not the manager');
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 5000, ppid: 1, mainPid: main(4100), cgroup: rc }), { kind: 'hand' }, 'systemctl wins over a reparented child');
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 5000, ppid: 1, mainPid: () => { throw new Error('x'); }, cgroup: rc }), { kind: 'systemd', unit: 'secretary-remote-control.service', scope: 'system' }, 'a throwing check falls back to the parent');
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, pid: 5000, ppid: 900, mainPid: main(null), parentCgroup: () => '0::/user.slice/user-1000.slice/user@1000.service/app.slice/tmux.service', cgroup: '0::/user.slice/user-1000.slice/user@1000.service/app.slice/tmux.service' }), { kind: 'hand' });
+  assert.equal(isUserManagerCgroup('0::/user.slice/user-1000.slice/user@1000.service/init.scope'), true);
+  assert.equal(isUserManagerCgroup('0::/user.slice/user-1000.slice/session-3.scope'), false);
+  assert.equal(isUnitMain({ kind: 'systemd', unit: 'a.service' }, 7, { mainPid: () => 0 }), false, 'unit not running');
+  assert.deepEqual(startedBy({ env: { INVOCATION_ID: 'x' }, ppid: 1, cgroup: '0::/user.slice/user-1000.slice/session-3.scope' }), { kind: 'hand' });
+  assert.deepEqual(startedBy({ env: {}, ppid: 1, cgroup: '0::/system.slice/secretary-ui.service' }), { kind: 'hand' }, 'no INVOCATION_ID: not run by systemd');
   assert.deepEqual(startedBy({ env: { SECRETARY_UI_STARTED_BY: 'restart' } }), { kind: 'restart' });
   assert.deepEqual(parseStartedBy('launchd:bad label; rm'), { kind: 'hand' }, 'names that could break a command are refused');
   assert.deepEqual(serviceRestart({ kind: 'launchd', label: 'com.x' }, { uid: 501 }).commands, [['launchctl', 'kickstart', '-k', 'gui/501/com.x']]);
   assert.equal(serviceRestart({ kind: 'systemd', unit: 'secretary-ui.service', scope: 'system' }).manual, 'sudo systemctl restart secretary-ui.service');
   assert.ok(serviceRestart({ kind: 'systemd', unit: 'secretary-ui.service', scope: 'system' }).commands[0].join(' ').endsWith('systemctl restart secretary-ui.service'));
   assert.equal(serviceRestart({ kind: 'hand' }), null);
+});
+
+test('sec ui restart: never restarts a unit the dashboard is not the main process of', NOWIN, async () => {
+  const calls = [];
+  const run = (cmd) => { calls.push(cmd.join(' ')); return { status: 0 }; };
+  const sb = { kind: 'systemd', unit: 'secretary-remote-control.service', scope: 'user' };
+  const before = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-cache-')); // never this machine's state files
+  try {
+  // systemd can't tell: nothing is restarted, and the note gives both ways.
+  const r = await restartDashboard({ pid: 999999, port: 7499, started_by: sb }, { run, mainPid: () => null, waitMs: 100 });
+  assert.equal(r.restarted, false); assert.match(r.note, /could not confirm.*secretary-remote-control\.service.*sec ui --port 7499/s);
+  // Another process is the unit's main one: treated as started by hand (here the pid is gone, so nothing is stopped).
+  await assert.rejects(restartDashboard({ pid: 999999, port: 7499, started_by: sb }, { run, mainPid: () => 4100, waitMs: 100 }), /no longer the dashboard/);
+  assert.deepEqual(calls, [], 'systemctl restart never ran');
+  // Its own main process: restarted through the unit.
+  const own = await restartDashboard({ pid: 999999, port: 7499, started_by: { ...sb, unit: 'dash.service' } }, { run, mainPid: () => 999999, waitMs: 100 });
+  assert.equal(own.restarted, true); assert.deepEqual(calls, ['systemctl --user restart dash.service']);
+  } finally { if (before === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = before; }
 });
 
 test('running: the state file is written at 600, only its own process removes it, and a dead pid is stale', NOWIN, () => {

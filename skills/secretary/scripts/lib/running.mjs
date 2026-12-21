@@ -57,9 +57,16 @@ export function versionInPath(p) {
 
 // ---------- how this process was started ----------
 
-function readCgroup() {
-  try { return fs.readFileSync('/proc/self/cgroup', 'utf8'); } catch { return ''; }
+function readCgroup(pid = 'self') {
+  try { return fs.readFileSync(`/proc/${pid}/cgroup`, 'utf8'); } catch { return ''; }
 }
+// The cgroup v2 path ("0::/…"), else the first line's.
+const cgroupPath = (text) => {
+  const lines = String(text || '').trim().split('\n');
+  return (lines.find((l) => l.startsWith('0::')) || lines[0] || '').split(':').slice(2).join(':').trim();
+};
+// The user's own systemd manager (`systemd --user`) runs in user@<uid>.service/init.scope.
+export const isUserManagerCgroup = (text) => /\/user@\d+\.service\/init\.scope$/.test(cgroupPath(text));
 
 // "launchd:LABEL", "systemd:UNIT", "systemd-user:UNIT", "restart" or "hand" → started_by.
 export function parseStartedBy(v) {
@@ -70,19 +77,45 @@ export function parseStartedBy(v) {
   return { kind: 'hand' };
 }
 
+// The main pid systemd has for `unit` (0 when it isn't running), or null when systemctl can't tell.
+export function unitMainPid(unit, scope = 'system', { run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 3000 }) } = {}) {
+  if (!NAME_OK.test(String(unit || ''))) return null;
+  const r = run('systemctl', [...(scope === 'user' ? ['--user'] : []), 'show', '-p', 'MainPID', '--value', String(unit)]);
+  if (!r || r.error || r.status !== 0) return null;
+  const v = String(r.stdout || '').trim();
+  return /^\d+$/.test(v) ? Number(v) : null;
+}
+
+// Whether `pid` is the unit's own main process: true, false, or null when this system can't tell.
+export function isUnitMain(sb, pid, { mainPid = unitMainPid } = {}) {
+  if (sb?.kind !== 'systemd') return false;
+  const main = mainPid(sb.unit, sb.scope);
+  return main === null || main === undefined ? null : main === pid;
+}
+
 // launchd sets XPC_SERVICE_NAME to the job's label (terminal apps set "0" or "application.…")
 // and is the parent of its jobs. systemd sets INVOCATION_ID and puts the process in the unit's
-// cgroup. Anything else counts as started by hand. SECRETARY_UI_STARTED_BY overrides (tests, and
-// `sec ui restart` marking the copy it starts).
-export function startedBy({ env = process.env, ppid = process.ppid, cgroup = null } = {}) {
+// cgroup, but every descendant inherits both (a `sec ui` typed in the tmux of a Remote Control
+// unit has them too), so it counts as the unit's only when it is the unit's main process: what
+// `systemctl show -p MainPID` says, or, when systemctl can't tell, when its parent is the manager
+// (pid 1, or the user's `systemd --user`). Anything else counts as started by hand.
+// SECRETARY_UI_STARTED_BY overrides (tests, and `sec ui restart` marking the copy it starts).
+export function startedBy({ env = process.env, pid = process.pid, ppid = process.ppid, cgroup = null, mainPid = unitMainPid, parentCgroup = () => readCgroup(ppid) } = {}) {
   if (env.SECRETARY_UI_STARTED_BY) return parseStartedBy(env.SECRETARY_UI_STARTED_BY);
   const label = env.XPC_SERVICE_NAME;
   if (label && label !== '0' && !/^application\./.test(label) && ppid === 1 && NAME_OK.test(label)) return { kind: 'launchd', label };
   if (env.INVOCATION_ID) {
-    const lines = String(cgroup ?? readCgroup()).trim().split('\n');
-    const p = (lines.find((l) => l.startsWith('0::')) || lines[0] || '').split(':').slice(2).join(':').trim();
+    const p = cgroupPath(cgroup ?? readCgroup());
     const m = p.match(/\/([^/]+\.service)$/);
-    if (m && NAME_OK.test(m[1]) && !/^user@\d+\.service$/.test(m[1])) return { kind: 'systemd', unit: m[1], scope: /\/user@\d+\.service\//.test(p) ? 'user' : 'system' };
+    if (m && NAME_OK.test(m[1]) && !/^user@\d+\.service$/.test(m[1])) {
+      const sb = { kind: 'systemd', unit: m[1], scope: /\/user@\d+\.service\//.test(p) ? 'user' : 'system' };
+      let own = null;
+      try { own = isUnitMain(sb, pid, { mainPid }); } catch { own = null; }
+      if (own === null) {
+        try { own = sb.scope === 'system' ? ppid === 1 : isUserManagerCgroup(parentCgroup()); } catch { own = false; }
+      }
+      if (own) return sb;
+    }
   }
   return { kind: 'hand' };
 }
@@ -328,9 +361,19 @@ export const waitForNewDashboard = (port, oldPid, ms) => waitFor(() => {
 // Stops a dashboard started by hand and starts the newest code in the background with the same
 // port and host, logging to ~/.cache/claude-secretary/dashboard-<port>.log. A dashboard run by a
 // service is restarted through its service instead (launchd agents here; system units need sudo,
-// so the command is returned for the user).
-export async function restartDashboard(st, { waitMs = Number(process.env.SECRETARY_UI_RESTART_WAIT_MS) || 15000, run = (cmd) => spawnSync(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: 30000 }) } = {}) {
-  const sb = st.started_by || { kind: 'hand' };
+// so the command is returned for the user). A systemd unit is restarted only while this dashboard
+// is still its main process: one that merely runs inside a unit (say in the tmux of a Remote
+// Control unit) is restarted like one started by hand, and the unit is left alone.
+export async function restartDashboard(st, { waitMs = Number(process.env.SECRETARY_UI_RESTART_WAIT_MS) || 15000, run = (cmd) => spawnSync(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: 30000 }), mainPid = unitMainPid } = {}) {
+  let sb = st.started_by || { kind: 'hand' };
+  if (sb.kind === 'systemd') {
+    const own = isUnitMain(sb, st.pid, { mainPid });
+    if (own === false) sb = { kind: 'hand' };
+    else if (own === null) {
+      const svc = serviceRestart(sb);
+      return { restarted: false, port: st.port, pid: st.pid, started_by: sb, manual: svc?.manual, note: `systemd could not confirm that pid ${st.pid} is the main process of ${sb.unit}, so nothing was restarted. If it is, restart it with: ${svc?.manual}; otherwise stop it with Ctrl-C and run \`sec ui --port ${st.port}\` again.` };
+    }
+  }
   const svc = serviceRestart(sb);
   if (svc) {
     if (sb.kind === 'systemd' && sb.scope !== 'user' && !isRoot()) {

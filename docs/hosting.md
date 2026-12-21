@@ -171,6 +171,10 @@ and how it was started), and after your yes:
   waits for the new process and says which version it serves. If the agent or unit starts sec from a
   versioned folder itself, the update says so and leaves it alone, since it didn't write it: change
   its command to `node ~/.local/share/claude-secretary/sec-launch.mjs ui …` (or the global `sec`).
+  A dashboard counts as the unit's only while it is the unit's main process (`systemctl show -p
+  MainPID`). One you start inside another unit, say in the tmux of `secretary-remote-control`, counts
+  as started by hand, so that unit is never restarted; when systemd can't tell, nothing is restarted
+  and the update prints the command instead.
 - **A dashboard started by hand** is never stopped by the update. It tells you to run
   `sec ui restart` (`npx claude-secretary@latest ui restart` outside Claude Code), which stops it and
   starts the newest version in the background with the same port and host, logging to

@@ -10,7 +10,7 @@ import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  parseVersion, compareVersions, parseChangelog, changelogBetween, planUpdate, installedVersion, installKind, formatReport, MIGRATIONS, planAfter,
+  parseVersion, compareVersions, parseChangelog, changelogBetween, planUpdate, installedVersion, installKind, formatReport, MIGRATIONS, planAfter, withMainPid,
 } from '../skills/secretary/scripts/lib/update.mjs';
 import { classifySecArgs, classifyBash, decide } from '../skills/secretary/scripts/lib/guard.mjs';
 import { DENIED_SEC } from '../skills/secretary/scripts/lib/chat.mjs';
@@ -396,8 +396,12 @@ test('update: what happens to running dashboards, pinned units and jobs (plan)',
       dash(7411, '1.1.1', { kind: 'launchd', label: 'com.example.ui' }),
       dash(7412, '1.2.0', { kind: 'launchd', label: 'com.example.new' }),
       dash(7413, '1.1.1', { kind: 'hand' }, ROOT), // a git checkout: `git pull`, not this
-      dash(7414, '1.1.1', { kind: 'systemd', unit: 'secretary-ui.service', scope: 'system' }),
-      dash(7415, '1.1.1', { kind: 'systemd', unit: 'other.service', scope: 'user' }),
+      { ...dash(7414, '1.1.1', { kind: 'systemd', unit: 'secretary-ui.service', scope: 'system' }), unit_main_pid: 7514 },
+      { ...dash(7415, '1.1.1', { kind: 'systemd', unit: 'other.service', scope: 'user' }), unit_main_pid: 7515 },
+      // Started inside the Remote Control unit (its tmux), not that unit's main process: never restart the unit.
+      { ...dash(7416, '1.1.1', { kind: 'systemd', unit: 'secretary-remote-control.service', scope: 'system' }), unit_main_pid: 4100 },
+      // systemd couldn't say: no restart either, only a note.
+      { ...dash(7417, '1.1.1', { kind: 'systemd', unit: 'mystery.service', scope: 'user' }), unit_main_pid: null },
     ],
     units: [{ name: 'secretary-ui.service', file: '/etc/systemd/system/secretary-ui.service', scope: 'system', sec: '/c/plugins/cache/cwnaze/secretary/1.1.1/skills/secretary/scripts/sec.mjs', version: '1.1.1' }],
     jobs: [{ kind: 'study', path: '/c/plugins/cache/cwnaze/secretary/1.1.1/bin/sec' }],
@@ -416,6 +420,13 @@ test('update: what happens to running dashboards, pinned units and jobs (plan)',
   const all = notes.join('\n');
   assert.match(all, /port 7410 \(1\.1\.1, started by hand\) keeps serving 1\.1\.1.*`sec ui restart --port 7410` \(outside Claude Code: `npx claude-secretary@latest ui restart --port 7410`\)/);
   assert.match(all, /port 7499 was started before Secretary recorded its version/);
+  assert.match(all, /port 7416 \(1\.1\.1, started by hand\) keeps serving 1\.1\.1.*sec ui restart --port 7416/);
+  assert.match(all, /port 7417 \(1\.1\.1\) was recorded as run by mystery\.service, but systemd could not confirm/);
+  assert.doesNotMatch(JSON.stringify(after), /secretary-remote-control|mystery/, 'no step restarts a unit that is not the dashboard\'s own');
+  // Facts: the unit's main pid is read for systemd dashboards only.
+  assert.equal(withMainPid(dash(1, '1.1.1', { kind: 'systemd', unit: 'u.service', scope: 'user' }), () => 4100).unit_main_pid, 4100);
+  assert.equal(withMainPid(dash(1, '1.1.1', { kind: 'systemd', unit: 'u.service', scope: 'user' }), () => { throw new Error('x'); }).unit_main_pid, null);
+  assert.equal('unit_main_pid' in withMainPid(dash(1, '1.1.1', { kind: 'hand' }), () => 1), false);
   assert.doesNotMatch(all, /7412|7413/, 'up to date, or a git checkout: nothing to say');
   // Nothing running and nothing pinned: no steps.
   assert.deepEqual(planAfter({ stable }, '1.2.0'), { after: [], notes: [] });
