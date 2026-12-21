@@ -110,13 +110,17 @@ calendar needs and offers it as a set of changes:
   the Dinner window is your dinner), and so does a meal (`dial_break_words`) inside a meal routine's
   window. Events that are themselves travel ("Travel to …", "Commute") get no travel of their own.
 - **Moves or trims flexible blocks** to make room: the secretary's own events, focus and work
-  blocks, and the day's instance of your own meal series. A meal stays where it is unless something
+  blocks by title ("Focus", "Deep work", "Work block", "Study session"…), and the day's instance of
+  your own meal when it counts as one of your routines. A meal stays where it is unless something
   fixed is in its way; then it moves, inside its window when it has one. Work blocks are trimmed
   around travel, meals and routines (to the 5-minute grid), never below 15 minutes and never
-  deleted.
+  deleted. When something lands in the middle of a block, the block is split: its longest part
+  stays and the rest is added as a new block of the same title.
 - **Keeps fixed** appointments with a location, events with other people, travel already on the
-  calendar, and anything it may not edit (feeds, Apple Calendar, and with remote-ics anything the
-  secretary didn't make or that repeats).
+  calendar, and anything it may not edit: feeds, Apple Calendar, and any other event you made (with
+  remote-ics, anything the secretary didn't make or that repeats; on a connected calendar, anything
+  that isn't the secretary's, a focus or work block, or a routine's meal). The secretary's own
+  events on a connected calendar are the ones whose description starts "Planned by the secretary".
 - **Reports only what it can't fix**, each with one suggested change ("End "Standup" by 08:45 to
   leave 15 min to get to "Dentist"").
 

@@ -294,7 +294,7 @@ export function cachedOccurrences(fromMs, toMs, tz) {
       const start = ev.all_day ? dateMs(ev.start, tz) : Date.parse(ev.start);
       const end = ev.all_day ? dateMs(ev.end, tz) : Date.parse(ev.end);
       if (!(end > fromMs && start < toMs)) continue;
-      out.push({ uid: ev.ical_uid || ev.id, summary: ev.summary, location: ev.location, description: ev.description, url: ev.link, allDay: ev.all_day, start, end, status: ev.status === 'tentative' ? 'TENTATIVE' : 'CONFIRMED', transparent: ev.transparent, ours: false, recurring: ev.recurring, others: ev.others || 0, event_id: ev.id, source: `google:${id}` });
+      out.push({ uid: ev.ical_uid || ev.id, summary: ev.summary, location: ev.location, description: ev.description, url: ev.link, allDay: ev.all_day, start, end, status: ev.status === 'tentative' ? 'TENTATIVE' : 'CONFIRMED', transparent: ev.transparent, ours: /^\s*planned by the secretary\b/i.test(String(ev.description ?? '')), recurring: ev.recurring, others: ev.others || 0, event_id: ev.id, source: `google:${id}` });
     }
   }
   return out.sort((a, b) => a.start - b.start);
