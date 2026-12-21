@@ -7,7 +7,8 @@
 //   while a bank is linked;
 // - study: the study scan at study_scan_time while study_support is on.
 // Scheduled runs follow the core skill's Unattended mode and get unattendedTools() (sec plus the
-// connector read/draft tools). The job calls `claude` directly, never a path inside the plugin
+// connector read/draft tools). Every job has SECRETARY_SCHEDULED=1 set, and the jobs that need the
+// internet wait for it first (WAIT_FOR_NETWORK, #126). The job calls `claude` directly, never a path inside the plugin
 // cache, so plugin updates don't break it; a global `sec` (the npm package's) runs the jobs that
 // need no model call.
 
@@ -142,6 +143,22 @@ export function jobArgs(job, { claude, sec = null, settings }) {
   return [claude, ...claudeArgs(job.kind, settings)];
 }
 
+// Jobs that need the internet (#126). launchd runs a job missed while the Mac slept as soon as it
+// wakes, often before Wi-Fi is back, so these first wait for the network: one HEAD request to
+// claude.ai every few seconds (any answer counts) for up to about 4 minutes, then the job runs either
+// way. Plain sh with no single quote or % (it goes inside a crontab line's quotes), and if curl is
+// missing it runs at once.
+export const NETWORK_JOBS = ['morning', 'evening', 'triage', 'bank'];
+export const WAIT_FOR_NETWORK = 'n=0; while [ "$n" -lt 40 ]; do command -v curl >/dev/null 2>&1 || break; '
+  + 'curl -s -o /dev/null --head --max-time 5 https://claude.ai/ && break; n=$((n+1)); sleep 3; done; '
+  + '[ "$n" -gt 0 ] && echo "claude-secretary: waited for the network ($n tries)"; exec "$@"';
+
+// What the scheduler runs: the job's own command, behind the network wait for NETWORK_JOBS.
+export function programArgs(job, ctx) {
+  const args = jobArgs(job, ctx);
+  return NETWORK_JOBS.includes(job.kind) ? ['/bin/sh', '-c', WAIT_FOR_NETWORK, 'claude-secretary-job', ...args] : args;
+}
+
 function logPath(kind) {
   const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
   const name = { study: 'study-scan.log', triage: 'inbox-triage.log', bank: 'bank-sync.log' }[kind] || `briefing-${kind}.log`;
@@ -160,7 +177,7 @@ export function launchAgentsDir() { return path.join(os.homedir(), 'Library', 'L
 export function plistPath(kind) { return path.join(launchAgentsDir(), `${LABEL}.${kind}.plist`); }
 
 export function plist(job, { claude, sec = null, cwd, settings }) {
-  const args = jobArgs(job, { claude, sec, settings });
+  const args = programArgs(job, { claude, sec, settings });
   const intervals = job.weekdays.flatMap((d) => (job.times || [job]).map((t) => `    <dict><key>Weekday</key><integer>${d}</integer><key>Hour</key><integer>${t.hour}</integer><key>Minute</key><integer>${t.minute}</integer></dict>`));
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -176,6 +193,7 @@ ${args.map((a) => `    <string>${xml(a)}</string>`).join('\n')}
   <dict>
     <key>PATH</key><string>${xml(jobPath(claude, SEC_JOBS[job.kind] ? sec : null))}</string>
     <key>HOME</key><string>${xml(os.homedir())}</string>
+    <key>SECRETARY_SCHEDULED</key><string>1</string>
   </dict>
   <key>StartCalendarInterval</key>
   <array>
@@ -196,12 +214,12 @@ export function cronLines(job, ctx) {
 export function cronLine(job, { claude, sec = null, cwd, settings }) {
   const q = (s) => `'${s}'`;
   const own = SEC_JOBS[job.kind] ? sec : null;
-  const args = jobArgs(job, { claude, sec: own, settings });
-  for (const v of [args[0], cwd, logPath(job.kind), jobPath(claude, own)]) {
+  const raw = jobArgs(job, { claude, sec: own, settings });
+  for (const v of [raw[0], cwd, logPath(job.kind), jobPath(claude, own)]) {
     if (unsafeValue(v)) throw new Error(`Path "${v}" contains characters that can't go in a crontab line`);
   }
-  const cmd = args.map(q).join(' ');
-  return `${job.minute} ${job.hour} * * ${job.weekdays.join(',')} cd ${q(cwd)} && PATH=${q(jobPath(claude, own))} ${cmd} >> ${q(logPath(job.kind))} 2>&1 ${CRON_MARK} ${job.kind}`;
+  const cmd = programArgs(job, { claude, sec: own, settings }).map(q).join(' ');
+  return `${job.minute} ${job.hour} * * ${job.weekdays.join(',')} cd ${q(cwd)} && SECRETARY_SCHEDULED=1 PATH=${q(jobPath(claude, own))} ${cmd} >> ${q(logPath(job.kind))} 2>&1 ${CRON_MARK} ${job.kind}`;
 }
 
 function readCrontab() {
