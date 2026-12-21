@@ -47,6 +47,8 @@ skills/secretary/scripts/lib/
   calendar.mjs  remote-ics backend: read/write master file, backups, feed fetch+cache, publish, pull
   connector-cal.mjs  connector calendar (#64): read-only `claude -p` fetch of the connector's events into
                 ~/.cache/claude-secretary/connector-events.json (600), `sec ics connector status|sync|store`, merged in collectEvents
+                by mergeConnector() (fresher copy wins, by event id; #102). The run streams; diagnose() reads its init line
+                (server status, tools, apiKeySource) for the error. Read tools: calendarReadTools() in unattended.mjs
   wizard.mjs    interactive (readline) or --set driven setup; discovers vaults from Obsidian's obsidian.json
   email.mjs     inboxes(): email_inboxes + inbox_<name>_<field> keys (or legacy email_backend → one "default" inbox),
                 pickInbox/defaultInbox/ownAddresses, per-inbox key lookup, API_BACKENDS registry (resend today)

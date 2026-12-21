@@ -21,7 +21,12 @@ Two backends:
   again by a short read-only Claude run when it's older than
   `connector_cache_minutes` (default 15) or when you press Refresh, and saved
   by briefs as they go. If the connector needs signing in again, the dashboard
-  says so (run `/mcp` in Claude Code).
+  says so (run `/mcp` in Claude Code). claude.ai connectors load only when
+  Claude Code is signed in with your claude.ai account, so a dashboard started
+  with `ANTHROPIC_API_KEY` in its environment can't read them; `sec ics
+  connector sync` says when that, or anything else, is the reason. When a feed
+  or the Google API also shows the same calendar, an edited event appears once,
+  from whichever copy is newer.
 
 With either backend you can add extra read-only feeds (Canvas, iCloud public
 calendar links…) that count as busy time.
