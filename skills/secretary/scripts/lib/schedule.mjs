@@ -279,14 +279,53 @@ export function installedJobs() {
 }
 
 // Hand-made launchd jobs for the secretary that `sec schedule` didn't write (e.g. a triage job
-// made before 1.2.0): listed by `sec schedule`, never touched.
-export function otherJobs() {
-  if (scheduler() !== 'launchd') return [];
-  try {
-    return fs.readdirSync(launchAgentsDir())
-      .filter((f) => /^com\.cwnaze\.claude-secretary\..+\.plist$/.test(f) && !f.startsWith(`${LABEL}.`))
-      .map((f) => path.join(launchAgentsDir(), f));
-  } catch { return []; }
+// made before 1.2.0), found by label or by running a /secretary: skill or `sec` (#142). Each says
+// which kind of job it seems to run, so a second copy of a job `sec schedule` runs is flagged:
+// two runs at once make every note twice.
+export function jobKindOf(text) {
+  const t = String(text);
+  if (/secretary:briefing\s+morning/.test(t)) return 'morning';
+  if (/secretary:briefing\s+evening/.test(t)) return 'evening';
+  if (/secretary:inbox\s+triage/.test(t)) return 'triage';
+  if (/secretary:expenses\s+sync|plaid\s+sync/.test(t)) return 'bank';
+  if (/study\s+scan|secretary:study/.test(t)) return 'study';
+  return null;
+}
+export function otherJobs({ dir = launchAgentsDir(), wanted = [] } = {}) {
+  if (scheduler() !== 'launchd' && dir === launchAgentsDir()) return [];
+  let files = [];
+  try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.plist') && !f.startsWith(`${LABEL}.`)); } catch { return []; }
+  const kinds = new Set(wanted.map((j) => j.kind));
+  const out = [];
+  for (const f of files) {
+    const file = path.join(dir, f);
+    let text = '';
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    // By label, or by running one of the jobs; a dashboard service (`sec.mjs ui`) or a path that
+    // merely mentions claude-secretary is not a job.
+    const kind = jobKindOf(text);
+    if (!/^com\.cwnaze\.claude-secretary\./.test(f) && !kind) continue;
+    const label = (text.match(/<key>Label<\/key>\s*<string>([^<]+)<\/string>/) || [])[1] || f.replace(/\.plist$/, '');
+    out.push({ file, label, kind, duplicate: !!(kind && kinds.has(kind)) || undefined });
+  }
+  return out;
+}
+export function otherJobsWarning(other) {
+  const dup = other.filter((o) => o.duplicate);
+  if (!dup.length) return undefined;
+  return `${dup.map((o) => `${o.label} (${o.kind})`).join(', ')} also run${dup.length === 1 ? 's' : ''} a job sec schedule runs, so it runs twice and makes every note twice. Remove the extra with \`sec schedule remove-other <label> --confirmed\` after the user says yes (the file is kept in ~/.cache/claude-secretary/launchagents-backup).`;
+}
+
+// Takes a hand-made job out of launchd and moves its file to a backup folder (#142).
+export function removeOtherJob(label, { dir = launchAgentsDir(), backup = path.join(os.homedir(), '.cache', 'claude-secretary', 'launchagents-backup'), unload = true } = {}) {
+  const hit = otherJobs({ dir }).find((o) => o.label === label || path.basename(o.file) === label);
+  if (!hit) throw new Error(`No hand-made secretary job "${label}". \`sec schedule\` lists them under other_jobs.`);
+  if (unload) launchctl('bootout', `gui/${process.getuid()}/${hit.label}`);
+  fs.mkdirSync(backup, { recursive: true });
+  const dest = path.join(backup, `${path.basename(hit.file, '.plist')}.${Date.now()}.plist`);
+  fs.copyFileSync(hit.file, dest);
+  fs.rmSync(hit.file, { force: true });
+  return { removed: hit.label, kind: hit.kind, backup: dest };
 }
 
 // Replace any existing secretary jobs with the ones in Settings.md.

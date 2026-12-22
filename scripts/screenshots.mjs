@@ -104,8 +104,20 @@ for (const [title, planned, actual, ago, start] of history) {
   sec(['time', 'start', title, '--planned', String(planned), '--at', at(start, -ago)]);
   sec(['time', 'finish', title, '--at', at(addMin(start, actual), -ago)]);
 }
-sec(['time', 'start', 'Deep work: launch plan', '--at', at('08:34')]);
-sec(['time', 'finish', 'Deep work: launch plan', '--at', at('10:22')]);
+// This morning's block, 08:34–10:22, moved earlier when the demo runs before then (#125): `--at`
+// can't be in the future, so the block ends a few minutes ago at the latest. Before 02:00 there is
+// no room for it today and it is left out.
+{
+  const nowMin = Number(new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' }).format(new Date())) * 60
+    + Number(new Intl.DateTimeFormat('en-GB', { timeZone: TZ, minute: '2-digit' }).format(new Date()));
+  const end = Math.min(10 * 60 + 22, nowMin - 5);
+  const start = end - 108;
+  const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  if (start >= 0) {
+    sec(['time', 'start', 'Deep work: launch plan', '--at', at(hhmm(start))]);
+    sec(['time', 'finish', 'Deep work: launch plan', '--at', at(hhmm(end))]);
+  }
+}
 
 // ---- people ----
 const people = [

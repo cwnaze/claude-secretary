@@ -6,13 +6,17 @@
    (its rows stay at the top, on the panel tint). */
 .left > :last-child, .right > :last-child { flex: 1 1 auto; }
 
+/* Sized by its own content, never by the column beside it (#151): opening the briefing doesn't
+   resize it. The clock keeps its 784px; the agenda grows to show the whole day. */
 .dial { display: flex; flex-direction: column; gap: 12px; min-height: 784px; }
+.left > .dial { flex: none; }
 .dial > :global(.plabel) { flex: none; }
 .dial > div:nth-child(2) { flex: 1 1 auto; display: grid; place-items: center; }
 .viewSwitch { margin-left: auto; }
 .viewSwitch span { padding: 4px 12px; font: 500 13px/1.3 var(--sans); letter-spacing: 0; text-transform: none; }
-/* The agenda in the dial's place: the list fills the card and scrolls inside it when long. */
-.agendaView { align-self: stretch; place-items: stretch !important; display: block !important; overflow-y: auto; max-height: 560px; overscroll-behavior: contain; }
+/* The agenda in the dial's place (#151): the whole day, no inner scroll; the day title sits below it. */
+.agendaView { align-self: stretch; place-items: stretch !important; display: block !important; flex: 1 1 auto !important; }
+.dialFoot { margin-top: auto; padding-top: 8px; }
 .dialFoot { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .dayTitle { font: 900 clamp(38px, 3.8vw, 54px)/0.95 var(--sans); letter-spacing: -0.03em; color: var(--headline); }
 .dayTitle em { display: block; font: 400 italic 0.97em/1 var(--serif); letter-spacing: 0; color: var(--body); }
@@ -38,6 +42,8 @@
   .main { grid-template-columns: minmax(0, 500px) minmax(0, 1fr); }
   .left, .right { display: contents; }
   .dial { grid-column: 1; grid-row: 1 / span 2; min-height: 0; }
+  /* Here the dial shares rows with Now and the inbox: a long agenda scrolls instead of stretching them. */
+  .agendaView { flex: 1 1 0 !important; min-height: 0; max-height: 560px; overflow-y: auto; overscroll-behavior: contain; }
   .right > * { grid-column: 2; }
   .right > :nth-child(n + 3) { grid-column: 1 / -1; }
 }
