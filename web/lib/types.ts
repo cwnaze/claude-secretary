@@ -39,7 +39,7 @@ export interface Followup {
   path: string; title: string; kind: 'todo' | 'promise' | 'waiting_on' | string; status: string;
   due: string | null; counterpart?: string; overdue_days?: number;
 }
-export interface Category { category: string; spent: number; limit: number | null; remaining: number | null; moved?: number }
+export interface Category { category: string; spent: number; limit: number | null; remaining: number | null; moved?: number; regular_limit?: number }
 
 export interface HomeData {
   date: string;

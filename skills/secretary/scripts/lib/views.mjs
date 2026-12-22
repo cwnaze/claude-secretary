@@ -106,13 +106,14 @@ export function expenseSummary(cfg, month, { today } = {}) {
   const movePrefix = `move_${month.replace('-', '_')}_`;
   const moved = {};
   for (const [k, v] of Object.entries(budget)) if (k.startsWith(movePrefix) && Number.isFinite(Number(v))) moved[k.slice(movePrefix.length).toLowerCase()] = Number(v);
+  const regular = { ...limits };
   for (const [c, v] of Object.entries(moved)) if (limits[c] !== undefined) limits[c] = Math.max(0, limits[c] + v);
   const names = new Set([...Object.keys(cats), ...Object.keys(limits)]);
   const r2 = (x) => Math.round(x * 100) / 100;
   return {
     month, currency: cfg.settings.currency, count: exps.length,
     totals_by_currency: Object.fromEntries(Object.entries(byCurrency).map(([k, v]) => [k, r2(v)])),
-    categories: [...names].map((n) => ({ category: n, spent: r2(cats[n] || 0), limit: limits[n] || null, remaining: limits[n] ? r2(limits[n] - (cats[n] || 0)) : null, ...(moved[n] ? { moved: moved[n] } : {}) })).sort((a, b) => b.spent - a.spent),
+    categories: [...names].map((n) => ({ category: n, spent: r2(cats[n] || 0), limit: limits[n] ?? null, remaining: limits[n] !== undefined ? r2(limits[n] - (cats[n] || 0)) : null, ...(moved[n] ? { moved: moved[n], regular_limit: regular[n] } : {}) })).sort((a, b) => b.spent - a.spent),
     reimbursable_outstanding: r2(reimbursable),
     goals: goals.goals,
     goals_total_saved: goals.goals_total_saved,

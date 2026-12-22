@@ -64,7 +64,7 @@ export function inboxes(s) {
 export const safeInboxUrl = (u) => { try { const x = new URL(String(u)); return x.protocol === 'https:' && !x.username && !x.password ? x.href : null; } catch { return null; } };
 export function inboxLink(i) {
   if (i.url) return safeInboxUrl(i.url);
-  const gmail = i.provider === 'gmail' || (i.provider === 'connector' && /gmail/i.test(i.server || (i.legacy ? 'gmail' : '')));
+  const gmail = i.provider === 'gmail' || (i.provider === 'connector' && /gmail/i.test(i.server || ''));
   if (!gmail) return null;
   const who = i.addresses?.[0] ? encodeURIComponent(String(i.addresses[0]).replace(/^.*<|>.*$/g, '').trim()) : '0';
   return `https://mail.google.com/mail/u/${who}/#inbox`;

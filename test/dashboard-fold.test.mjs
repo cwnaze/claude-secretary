@@ -110,7 +110,7 @@ test('glance: over budget, overdue invoices, a close exam and a birthday stand o
     people: { birthdays: [{ path: 'p', name: 'Sam', date: '2026-12-20', in_days: 0 }], reconnect: [{ path: 'q', name: 'Ana', last_contact: null, due: '2026-12-21', overdue_days: 0 }] },
   }), { exams: [{ title: 'PHY2048 final', days: 1 }] }, { money: usd });
   assert.deepEqual(items.map((i) => [i.text, i.alert]), [
-    ['over budget, 1 invoice overdue', true],
+    ['over budget, mostly food, 1 invoice overdue', true],
     ['1 day to PHY2048 final', true],
     ['Sam’s birthday today, 1 more to reach this week', undefined],
   ]);

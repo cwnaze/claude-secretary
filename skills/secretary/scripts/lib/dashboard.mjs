@@ -445,7 +445,8 @@ export function moneyPicture(cfg, { today, summary, cur }) {
   const m = plaidMoney();
   if (!m) return { income: null, plan: null, debts: [], credits_to_review: 0 };
   const income = incomePicture(m.income, today);
-  const limits = Object.fromEntries(summary.categories.filter((c) => c.limit).map((c) => [c.category, c.limit]));
+  // The regular limits, without this month's moves (#148): a plan never makes a one-month move permanent.
+  const limits = Object.fromEntries(summary.categories.map((c) => [c.category, c.regular_limit ?? c.limit]).filter(([, v]) => v));
   // Average monthly spend per category over the three months before this one.
   const history = {};
   let ym = today.slice(0, 7);

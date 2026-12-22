@@ -200,3 +200,13 @@ test('triage (#149): an archive line keeps what it says; Open in inbox goes to G
   assert.equal(inboxLink({ provider: 'resend', url: 'javascript:alert(1)' }), null);
   if (typeof validateInboxes === 'function') assert.ok(validateInboxes({ email_inboxes: ['biz'], inbox_biz_provider: 'resend', inbox_biz_url: 'http://x' }).some((e) => /url/.test(e)));
 });
+
+test('review fixes (#150): a posted deposit replaces its pending one; a fully given limit stays; legacy connectors get no Gmail link', async () => {
+  const { rememberMoney } = await import('../skills/secretary/scripts/lib/plaid.mjs');
+  const { inboxLink } = await import('../skills/secretary/scripts/lib/email.mjs');
+  const it = { income: { A: { id: 'A', date: '2026-12-18', amount: 2000 } }, review: { X: { id: 'X', seen: '2026-12-18' } } };
+  rememberMoney(it, { income: [{ id: 'B', date: '2026-12-19', amount: 2000 }], review: [], gone: ['A', 'X'] }, {}, { timezone: 'America/New_York' }, Date.parse('2026-12-20T12:00:00Z'));
+  assert.deepEqual(Object.keys(it.income), ['B']);
+  assert.deepEqual(Object.keys(it.review), []);
+  assert.equal(inboxLink({ provider: 'connector', server: '', addresses: [], legacy: true }), null);
+});

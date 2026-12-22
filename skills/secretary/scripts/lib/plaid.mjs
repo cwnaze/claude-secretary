@@ -468,7 +468,7 @@ export function applyTransactions(cfg, item, { added = [], modified = [], remove
     if (n.plaid_pending_id && !byId.has(String(n.plaid_pending_id))) byId.set(String(n.plaid_pending_id), n);
   }
   const accounts = new Map([...(item.accounts || []), ...(item.balances || [])].map((a) => [a.account_id, a]));
-  const res = { created: [], updated: [], removed: [], unchanged: 0, skipped: {}, income: [], review: [], refunds: [] };
+  const res = { created: [], updated: [], removed: [], unchanged: 0, skipped: {}, income: [], review: [], refunds: [], gone: [] };
   const decided = item.credit_decisions || {};
   // Purchases a refund can be matched to: the notes so far plus the ones this run makes (#145).
   const purchases = () => [...new Set(byId.values())].filter((n) => String(n.refund) !== 'true' && String(n.status) !== 'removed' && Number(n.amount) > 0)
@@ -485,8 +485,14 @@ export function applyTransactions(cfg, item, { added = [], modified = [], remove
     const existing = byId.get(id) || (tx.pending_transaction_id && byId.get(clean(tx.pending_transaction_id)));
     const account = accounts.get(tx.account_id);
     let credit = null;
+    // A posted deposit replaces its pending one (#145): the pending row goes, its decision carries over.
+    if (Number(tx.amount) < 0 && tx.pending_transaction_id) res.gone.push(clean(tx.pending_transaction_id));
+    if (Number(tx.amount) < 0 && !existing && s.plaid_include_credits === true) {
+      // Every deposit is imported as a note; pay is still kept as income for the budget.
+      if (classifyCredit(tx, account, []).kind === 'income') res.income.push(incomeRow(tx, account, 'income'));
+    }
     if (Number(tx.amount) < 0 && !existing && s.plaid_include_credits !== true) {
-      const d = decided[id];
+      const d = decided[id] ?? (tx.pending_transaction_id ? decided[clean(tx.pending_transaction_id)] : undefined);
       credit = d === 'refund' ? { kind: 'refund', why: 'Claude decided it is a refund' } : d === 'income' ? { kind: 'income', why: 'decided: income' }
         : d === 'not' ? { kind: 'transfer', why: 'decided: not a refund' } : classifyCredit(tx, account, purchases());
       if (credit.kind === 'income') { res.income.push(incomeRow(tx, account, credit.why)); skip('income'); continue; }
@@ -530,6 +536,7 @@ export function applyTransactions(cfg, item, { added = [], modified = [], remove
   }
   for (const r of removed) {
     const id = clean(r?.transaction_id ?? r);
+    if (id) res.gone.push(id); // income and review rows for it go too
     if (!id || superseded.has(id)) continue; // a pending transaction that posted: the note was updated above
     const n = byId.get(id);
     if (!n || !same(n.plaid_id, id) || String(n.status) === 'removed') continue;
@@ -632,6 +639,10 @@ const INCOME_DAYS = 400;
 export function rememberMoney(it, r, ch, settings, now = Date.now()) {
   const today = todayIn(settings.timezone, now);
   const income = { ...(it.income || {}) };
+  for (const g of r.gone || []) {
+    delete income[g];
+    if (it.review) delete it.review[g];
+  }
   for (const row of r.income) if (row.id && row.date) income[row.id] = row;
   for (const [k, v] of Object.entries(income)) if (!v?.date || daysBetween(v.date, today) > INCOME_DAYS) delete income[k];
   it.income = income;
@@ -754,13 +765,16 @@ export async function syncAll(cfg, { client, ref = null, days = null, dryRun = f
       const r = applyTransactions(cfg, item, ch, { cutoff, dryRun });
       const counts = { created: r.created.length, updated: r.updated.length, removed: r.removed.length, unchanged: r.unchanged, skipped: r.skipped };
       if (!dryRun) {
-        // Re-read: a link or another sync may have written the store meanwhile.
+        // Statements first (a network call), then re-read: a link or another sync may have written
+        // the store meanwhile, and nothing between the read and the write waits.
+        const lia = { liabilities_at: item.liabilities_at, liabilities_error: item.liabilities_error, access_token: item.access_token };
+        if (cfg.settings.plaid_statements === true) await refreshLiabilities(client, lia, now);
         const fresh = readStore();
         const it = fresh.items.find((i) => i.item_id === item.item_id);
         if (it) {
           it.cursor = ch.cursor; it.import_rules = rules; it.last_sync = formatLocal(now, cfg.settings.timezone); it.last_result = counts;
           rememberMoney(it, r, ch, cfg.settings, now);
-          if (cfg.settings.plaid_statements === true) await refreshLiabilities(client, it, now);
+          for (const k of ['liabilities', 'liabilities_at', 'liabilities_error']) if (k in lia) { if (lia[k] === undefined) delete it[k]; else it[k] = lia[k]; }
           writeStore(fresh);
         }
         if (r.created.length || r.updated.length || r.removed.length) {
