@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.1 — unreleased
+## 1.2.1 — 2026-12-21
 - **Accept each budget move** (#153): every suggested move to cover an overage has its own *Accept*, besides *Move all of it*. Each move is for this month only.
 - **Scheduled runs** (#142, #143):
   - *Duplicate jobs:* `sec schedule` and `install` find hand-made LaunchAgents that run secretary jobs, by label or by the `/secretary:` skill they run. One that runs a job `sec schedule` also runs is flagged as a duplicate. `sec schedule remove-other <label> --confirmed` unloads it and keeps a backup.
