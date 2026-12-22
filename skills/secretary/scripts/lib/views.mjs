@@ -102,12 +102,17 @@ export function expenseSummary(cfg, month, { today } = {}) {
     if (e.reimbursable === true && e.reimbursed !== true) reimbursable += amt;
   }
   const limits = Object.fromEntries(Object.entries(budget).filter(([k]) => k.startsWith('limit_')).map(([k, v]) => [k.slice(6).toLowerCase(), Number(v)]));
+  // Reallocations for this month only (#148): move_<YYYY>_<MM>_<category>: +/- amount on top of the limit.
+  const movePrefix = `move_${month.replace('-', '_')}_`;
+  const moved = {};
+  for (const [k, v] of Object.entries(budget)) if (k.startsWith(movePrefix) && Number.isFinite(Number(v))) moved[k.slice(movePrefix.length).toLowerCase()] = Number(v);
+  for (const [c, v] of Object.entries(moved)) if (limits[c] !== undefined) limits[c] = Math.max(0, limits[c] + v);
   const names = new Set([...Object.keys(cats), ...Object.keys(limits)]);
   const r2 = (x) => Math.round(x * 100) / 100;
   return {
     month, currency: cfg.settings.currency, count: exps.length,
     totals_by_currency: Object.fromEntries(Object.entries(byCurrency).map(([k, v]) => [k, r2(v)])),
-    categories: [...names].map((n) => ({ category: n, spent: r2(cats[n] || 0), limit: limits[n] || null, remaining: limits[n] ? r2(limits[n] - (cats[n] || 0)) : null })).sort((a, b) => b.spent - a.spent),
+    categories: [...names].map((n) => ({ category: n, spent: r2(cats[n] || 0), limit: limits[n] || null, remaining: limits[n] ? r2(limits[n] - (cats[n] || 0)) : null, ...(moved[n] ? { moved: moved[n] } : {}) })).sort((a, b) => b.spent - a.spent),
     reimbursable_outstanding: r2(reimbursable),
     goals: goals.goals,
     goals_total_saved: goals.goals_total_saved,

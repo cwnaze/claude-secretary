@@ -134,3 +134,31 @@ p.sub { margin-top: 8px; }
 .seeMore { display: flex; align-items: baseline; gap: 10px; margin-top: 14px; padding: 10px 0; background: none; border: 0; border-top: 1px solid var(--seam); width: 100%; text-align: left; cursor: pointer; color: var(--accent); font: 600 14px/1.3 var(--sans); }
 .seeMore small { font-weight: 400; color: var(--muted); }
 .seeMore:hover { color: var(--headline); }
+
+/* The budget plan (#146): the advisor's arithmetic, one row per step, the total ruled off. */
+.planSteps { display: flex; flex-direction: column; margin-top: 12px; font-variant-numeric: tabular-nums; }
+.planSteps > div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 7px 0; }
+.planSteps dt { color: var(--body); display: flex; align-items: baseline; gap: 8px; }
+.planSteps dt small { font-size: 12.5px; color: var(--muted); }
+.planSteps dd { font-weight: 600; color: var(--body); }
+.planSteps > div[data-total] { border-top: 1px solid var(--seam); margin-top: 4px; padding-top: 10px; }
+.planSteps > div[data-total] dt, .planSteps > div[data-total] dd { color: var(--headline); font-weight: 700; font-size: 16px; }
+.planSign { display: inline-block; width: 1ch; color: var(--muted); }
+.planTable { width: 100%; margin-top: 14px; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.planTable th, .planTable td { padding: 6px 0; text-align: left; border-top: 1px solid var(--seam); }
+.planTable thead th { font: 400 11px/1.4 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); border-top: 0; }
+.planTable tbody th { font-weight: 500; color: var(--body); }
+.planTable td[data-up] { color: var(--ok); }
+.planTable td[data-down] { color: var(--alert); }
+.planAct { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 16px; }
+/* Debts (#147): name and balance, the card's use of its limit, the statement and when it is due. */
+.debt { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; row-gap: 6px; padding: 12px 0; align-items: center; }
+.debtTop { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px; }
+.debtBar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--seam); overflow: hidden; }
+.debtBar i { display: block; height: 100%; background: var(--headline); transform-origin: left; transition: transform 900ms var(--ease); }
+.debtBar[data-tone='due'] i { background: var(--accent); }
+.debtBar[data-tone='alert'] i { background: var(--alert); }
+
+/* Covering an overage (#148): the offer under the chart, in plain sentences. */
+.realloc { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--seam); font-size: 14px; color: var(--body); }
+.realloc b { color: var(--alert); font-weight: 600; }

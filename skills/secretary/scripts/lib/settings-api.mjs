@@ -75,7 +75,7 @@ export function settingsView(cfg) {
     calendar_feeds: toList(s[FEEDS]).map(redact),
     // Only the multi-inbox list; the legacy single email_backend stays in `values`.
     inboxes: usesInboxList(s) ? inboxes(s).map((i) => {
-      const view = { name: i.name, provider: i.provider, from: i.from, addresses: i.addresses, server: i.server };
+      const view = { name: i.name, provider: i.provider, from: i.from, addresses: i.addresses, server: i.server, url: i.url || '' };
       if (isApiInbox(i)) {
         const src = inboxKeyFor(cfg.pointer, i).source;
         view.key = src === 'none' ? 'missing' : /RESEND_API_KEY_|resend_api_key_/.test(src) ? 'own' : 'shared'; // never the key itself
@@ -151,6 +151,8 @@ function inboxesChange(current, v) {
     updates[inboxKey(name, 'addresses')] = addrs.length ? addrs : undefined;
     const server = checkString(inboxKey(name, 'server'), i.server ?? '');
     updates[inboxKey(name, 'server')] = server && provider === 'connector' ? server : undefined;
+    const url = checkString(inboxKey(name, 'url'), i.url ?? '');
+    updates[inboxKey(name, 'url')] = url || undefined;
   }
   updates[INBOXES] = names;
   for (const k of Object.keys(current)) if (isInboxKey(k) && !names.includes(parseInboxKey(k).name)) updates[k] = undefined;

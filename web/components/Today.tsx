@@ -282,6 +282,18 @@ export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: s
         dismiss: dismissKey(`draft:${d.path}`, title),
       };
     }),
+    // #147: a card or loan payment that is due soon or late.
+    ...(data.debts_due ?? []).map((x) => {
+      const title = `${x.name}${x.mask ? ` •••• ${x.mask}` : ''} payment`;
+      const amt = (n: number | null) => (n === null ? null : money(n, x.currency || 'USD'));
+      return {
+        key: `debt-${x.key}`, title, href: '/expenses',
+        state: x.overdue || (x.days ?? 0) < 0 ? 'overdue' : x.days === 0 ? 'due today' : `due in ${plural(x.days ?? 0, 'day')}`,
+        tone: x.overdue || (x.days ?? 1) <= 0 ? 'alert' : 'due',
+        sub: [x.statement_balance !== null ? `statement ${amt(x.statement_balance)}` : x.balance !== null ? `balance ${amt(x.balance)}` : null, x.minimum !== null ? `minimum ${amt(x.minimum)}` : null, x.due ? `due ${shortDate(x.due)}` : null].filter(Boolean).join(' · '),
+        acts: [], dismiss: dismissKey(`debt:${x.key}`, title),
+      };
+    }),
     ...data.followups.due.map((f) => ({
       key: f.path, title: f.title, href: obsidian(data.vault, f.path),
       state: f.overdue_days ? `${plural(f.overdue_days, 'day')} late` : 'due today', tone: f.overdue_days ? 'alert' : 'due', sub: followupLine(f),
@@ -463,7 +475,12 @@ export function InboxLine({ data, today }: { data: HomeData; today: string }) {
   const reply = by.Reply ?? 0;
   const rest = total - urgent - reply;
   const parts = [urgent && `${word(urgent)} urgent`, reply && `${word(reply)} to answer`, rest && `${word(rest)} to skim`].filter(Boolean);
-  const listed = tri.buckets.filter((b) => ['Urgent', 'Suspicious'].includes(b.name)).flatMap((b) => b.items.map((it) => ({ ...it, bucket: b.name }))).slice(0, 2);
+  // Name the threads, not just the counts (#149): urgent and suspicious first, then replies, then FYI.
+  const ORDER = ['Urgent', 'Suspicious', 'Reply', 'Waiting', 'FYI'];
+  const listed = ORDER.flatMap((n) => tri.buckets.filter((b) => b.name === n).flatMap((b) => b.items.map((it) => ({ ...it, bucket: b.name })))).slice(0, 4);
+  const more = ORDER.reduce((t, n) => t + (tri.buckets.find((b) => b.name === n)?.count ?? 0), 0) - listed.length;
+  const archived = tri.buckets.find((b) => b.name === 'Archive');
+  const links = data.inbox_links ?? [];
   return (
     <section className={`panel ${s.inbox}`} aria-labelledby="inbox-h">
       <h2 id="inbox-h" className="plabel">
@@ -476,10 +493,21 @@ export function InboxLine({ data, today }: { data: HomeData; today: string }) {
           {listed.map((it, i) => (
             <li key={i}>
               <span><b>{it.subject || it.summary || 'Untitled'}</b><span className="sub">{[it.from, it.subject && it.summary].filter(Boolean).join(' · ')}</span></span>
-              <span className="tag" data-tone="alert">{it.bucket.toLowerCase()}</span>
+              <span className="tag" data-tone={['Urgent', 'Suspicious'].includes(it.bucket) ? 'alert' : undefined}>{it.bucket === 'FYI' ? 'fyi' : it.bucket.toLowerCase()}</span>
             </li>
           ))}
         </ul>
+      )}
+      {more > 0 && <p className={`sub ${s.gapTop}`}><Link href="/inbox">{plural(more, 'more thread')} on the Inbox page</Link></p>}
+      {archived && archived.count > 0 && (
+        <p className={`sub ${s.gapTop}`}>Archived {archived.count}{archived.note ? `: ${archived.note}` : archived.items.length ? `: ${archived.items.map((x) => x.from || x.subject).filter(Boolean).slice(0, 5).join(', ')}` : ''}</p>
+      )}
+      {links.length > 0 && (
+        <p className={`${s.openInbox} ${s.gapTop}`}>
+          {links.map((l, i) => (
+            <span key={l.name}>{i > 0 && ' · '}<a href={l.url} target="_blank" rel="noopener noreferrer">Open {links.length > 1 ? l.name : 'your inbox'}</a></span>
+          ))}
+        </p>
       )}
     </section>
   );

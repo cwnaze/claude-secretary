@@ -26,10 +26,12 @@ import {
   storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS, plaidSummary,
 } from './plaid.mjs';
 import { createLinkServer } from './plaid-link.mjs';
-import { logAction } from './vault.mjs';
+import { logAction, findNotes, setFields, createNote } from './vault.mjs';
+import { decideCredit } from './plaid.mjs';
 import { followupDone, markDraft, dismissBlocked, HeldError, dismissItem } from './held.mjs';
 import { formatLocal } from './tz.mjs';
 import fs from 'node:fs';
+import path from 'node:path';
 
 export class ActionError extends Error {
   constructor(status, code, message, extra = {}) { super(message); this.status = status; this.code = code; this.extra = extra; }
@@ -411,6 +413,57 @@ async function dayApply(cfg, body, { now }) {
   return { ...rest, published: pub ? pub.status === 0 : false };
 }
 
+// ---------- the income-based budget (#146) ----------
+// Writes the plan the page showed into the budget note's limit_* fields (making the note if there is
+// none). The server works the plan out again: only if its key still matches is anything written.
+async function budgetApply(cfg, body, { now }) {
+  fields(body, ['key']);
+  const { expensesData } = await import('./dashboard.mjs'); // lazily: dashboard.mjs leads back here
+  const key = text(body, 'key', { required: true, re: /^[0-9a-f]{12}$/ });
+  const d = expensesData(cfg, { now: now ?? Date.now() });
+  const plan = d.plan;
+  if (!plan?.key) throw new ActionError(409, 'not_ready', 'There is not enough income history for a plan yet.');
+  if (plan.key !== key) throw new ActionError(409, 'changed', 'The plan changed since the page showed it. The page has the latest.');
+  if (!plan.categories.length) throw new ActionError(409, 'no_categories', 'There is no spending to split the budget across yet.');
+  const limits = Object.fromEntries(plan.categories.map((c) => [`limit_${c.category.replace(/[^a-z0-9_-]/gi, '_').toLowerCase()}`, c.suggested]));
+  const note = findNotes(cfg, { type: 'budget' })[0];
+  let rel;
+  if (note) { setFields(cfg, note.path, { ...limits, based_on: 'income', planned: formatLocal(now ?? Date.now(), cfg.settings.timezone).slice(0, 10) }); rel = note.path; }
+  else rel = path.relative(cfg.vault, createNote(cfg, { type: 'budget', title: 'Budget', fields: { ...limits, based_on: 'income' }, body: '# Budget\n\nMonthly limits per category, planned from income on the dashboard.\n' }));
+  logAction(cfg, { action: 'budget_planned', target: rel, summary: `spending ${plan.spending} a month from income ${plan.income.monthly}, savings ${plan.savings}, loans ${plan.debt_payments}`, status: 'done' });
+  return { ok: true, spending: plan.spending, categories: plan.categories.length };
+}
+
+// Covers this month's overages from other categories (#148): move_<YYYY>_<MM>_<category> fields on
+// the budget note, added to any moves already made this month. The regular limits stay.
+async function budgetReallocate(cfg, body, { now }) {
+  fields(body, ['key']);
+  const key = text(body, 'key', { required: true, re: /^[0-9a-f]{12}$/ });
+  const { expensesData } = await import('./dashboard.mjs');
+  const d = expensesData(cfg, { now: now ?? Date.now() });
+  const r = d.reallocation;
+  if (!r?.key) throw new ActionError(409, 'nothing', 'Nothing is over budget with room elsewhere to cover it.');
+  if (r.key !== key) throw new ActionError(409, 'changed', 'Spending changed since the page showed it. The page has the latest.');
+  const note = findNotes(cfg, { type: 'budget' })[0];
+  if (!note) throw new ActionError(409, 'no_budget', 'There is no budget note.');
+  const prefix = `move_${d.month.replace('-', '_')}_`;
+  const sum = {};
+  for (const m of r.moves) { sum[m.from] = (sum[m.from] || 0) - m.amount; sum[m.to] = (sum[m.to] || 0) + m.amount; }
+  const set = {};
+  for (const [c, v] of Object.entries(sum)) { const k = `${prefix}${c.replace(/[^a-z0-9_-]/gi, '_').toLowerCase()}`; set[k] = Math.round(((Number(note[k]) || 0) + v) * 100) / 100; }
+  setFields(cfg, note.path, set);
+  logAction(cfg, { action: 'budget_reallocated', target: note.path, summary: r.moves.map((m) => `${m.amount} ${m.from} → ${m.to}`).join('; ').slice(0, 300), status: 'done' });
+  return { ok: true, moves: r.moves, uncovered: r.uncovered };
+}
+
+// The user's own call on a deposit the bank sync wasn't sure about (#145); Claude makes the same call in the bank job.
+function creditDecide(cfg, body) {
+  fields(body, ['id', 'decision']);
+  const id = text(body, 'id', { required: true, max: 80, re: /^[A-Za-z0-9_-]+$/ });
+  const decision = text(body, 'decision', { required: true, re: /^(refund|income|not)$/ });
+  try { return decideCredit(cfg, id, decision, { reason: 'decided on the dashboard' }); } catch (e) { throw new ActionError(404, 'not_found', e.message); }
+}
+
 // ---------- Held for you (#107): close a follow-up or a draft, dismiss a blocked action ----------
 // These edit one note's frontmatter in place (or, for a dismissal, a file in the cache) and add a
 // Log.md row. Nothing is sent, so there is no permission gate: "sent" means the user sent the draft
@@ -448,7 +501,7 @@ function inputDismiss(cfg, body, { now }) {
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'voice/setup', 'schedule', 'time/reflow', 'day/apply', 'calendar/connector-sync',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'voice/setup', 'schedule', 'time/reflow', 'day/apply', 'budget/apply', 'budget/reallocate', 'credit/decide', 'calendar/connector-sync',
   'held/followup-done', 'held/draft', 'held/dismiss', 'input/dismiss',
 ];
 
@@ -473,6 +526,9 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude, 
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
       case 'day/apply': return await dayApply(cfg, body, { now });
+      case 'budget/apply': return await budgetApply(cfg, body, { now });
+      case 'budget/reallocate': return await budgetReallocate(cfg, body, { now });
+      case 'credit/decide': return creditDecide(cfg, body);
       case 'held/followup-done': return heldFollowupDone(cfg, body, { now });
       case 'held/draft': return heldDraft(cfg, body, { now });
       case 'held/dismiss': return heldDismiss(cfg, body, { now });

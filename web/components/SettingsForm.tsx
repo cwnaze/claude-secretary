@@ -144,6 +144,12 @@ const VAULT: Field[] = [
   { key: 'keep_in_touch_days', label: 'Keep in touch every', hint: 'Suggested cadence when adding a person.', kind: 'number', unit: 'days' },
 ];
 
+// #147: statements are a Plaid product Plaid bills for, so it is the user's switch.
+const BANK: Field[] = [
+  { key: 'budget_priority', label: 'Budget priorities', hint: 'Budget categories, most important first, separated by commas. When one goes over, Expenses offers to cover it from the least important ones with room. Empty: rent, utilities, health and groceries first; shopping and entertainment last.', kind: 'list' },
+  { key: 'plaid_statements', label: 'Read card statements', hint: 'Statement balance, minimum payment and due date for each card (and loans), for Debts on Expenses and reminders on Today. Plaid may charge for this (Liabilities). Balances show without it.', kind: 'bool' },
+];
+
 const LOOK: Field[] = [
   { key: 'ui_theme', label: 'Palette', hint: 'Also on the dots in the top bar.', kind: 'choice', options: THEMES.map((t) => ({ value: t.id, label: t.label.split(' and ')[0], swatch: t.swatch })) },
   { key: 'ui_mode', label: 'Light or dark', kind: 'choice', options: MODES.map((m) => ({ value: m.id, label: m.id === 'system' ? 'System' : m.label, hint: m.id === 'system' ? 'Follows your computer’s light or dark setting.' : undefined })) },
@@ -191,7 +197,7 @@ const SECTIONS: { id: string; keys: string[] }[] = [
   { id: 'dayplan', keys: DAY_PLAN.map((f) => f.key) },
   { id: 'time', keys: TIME.map((f) => f.key) },
   { id: 'connections', keys: [EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS].map((f) => f.key).concat('email_inboxes', 'email_default_inbox') },
-  { id: 'bank', keys: [] },
+  { id: 'bank', keys: BANK.map((f) => f.key) },
   { id: 'vault', keys: VAULT.map((f) => f.key) },
   { id: 'look', keys: LOOK.map((f) => f.key) },
 ];
@@ -201,15 +207,16 @@ LABEL.email_inboxes = 'Email inboxes';
 LABEL.email_default_inbox = 'Default inbox';
 
 // One inbox being edited; addresses stay as typed text until saved.
-type InboxDraft = { name: string; provider: string; from: string; addresses: string; server: string; key?: InboxSetting['key'] };
+type InboxDraft = { name: string; provider: string; from: string; addresses: string; server: string; url?: string; key?: InboxSetting['key'] };
 const PROVIDERS: Option[] = [
   { value: 'connector', label: 'Connected', hint: 'An email connector set up in Claude, such as Gmail or Outlook.' },
   { value: 'resend', label: 'Resend', hint: 'Send and receive through Resend with your own domain.' },
 ];
-const toDraft = (i: InboxSetting): InboxDraft => ({ ...i, addresses: i.addresses.join(', ') });
+const toDraft = (i: InboxSetting): InboxDraft => ({ ...i, url: i.url ?? '', addresses: i.addresses.join(', ') });
 const fromDraft = (i: InboxDraft) => ({
   name: i.name.trim().toLowerCase(), provider: i.provider, addresses: splitList(i.addresses),
   from: i.provider === 'connector' ? '' : i.from.trim(), server: i.provider === 'connector' ? i.server.trim() : '',
+  url: (i.url ?? '').trim(),
 });
 
 const splitList = (v: string) => v.split(',').map((x) => x.trim()).filter(Boolean);
@@ -541,6 +548,7 @@ export function SettingsForm() {
           {/* Bank setup lives here, folded (#103): Expenses links to it. */}
           <Section {...at('bank')} title="Bank sync" aside="Expenses straight from your bank or card, through Plaid">
             <div className={s.bankBody}><BankPanel compact bare /></div>
+            {rows(BANK)}
           </Section>
           <Section {...at('vault')} title="Vault and money">{rows(VAULT)}</Section>
           <Section {...at('look')} title="Dashboard look">{rows(LOOK)}</Section>
@@ -590,6 +598,8 @@ function InboxEditor({ ib, n, saved, onChange, onRemove }: { ib: InboxDraft; n: 
           </label>
         ))}
       </div>
+      <label className={s.sub} htmlFor={`${id}-url`}>Open in inbox link (optional): where your mail app shows this inbox. Gmail inboxes work without it.</label>
+      <input id={`${id}-url`} className={s.input} type="url" spellCheck={false} placeholder="https://mail.example.com/inbox" value={ib.url ?? ''} onChange={(e) => set('url', e.target.value)} />
       <label className={s.sub} htmlFor={`${id}-addr`}>Its addresses, separated by commas</label>
       <input id={`${id}-addr`} className={s.input} type="text" spellCheck={false} placeholder="you@example.com" value={ib.addresses} onChange={(e) => set('addresses', e.target.value)} />
       {ib.provider === 'connector' ? (

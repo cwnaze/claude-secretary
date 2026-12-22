@@ -5,14 +5,15 @@ import path from 'node:path';
 import { findNotes } from './vault.mjs';
 import { readNoteText } from './yaml.mjs';
 import { ACTIONS, permission } from './config.mjs';
-import { inboxes } from './email.mjs';
+import { inboxes, inboxLink } from './email.mjs';
 import { collectEvents } from './calendar.mjs';
 import { connectorStatus } from './connector-cal.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
 import { planDay, dayPlanningOn, isRoutineItem } from './dayplan.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
-import { plaidSummary } from './plaid.mjs';
+import { plaidSummary, plaidMoney } from './plaid.mjs';
+import { incomePicture, budgetPlan, reallocate, DEFAULT_PRIORITY } from './budgetplan.mjs';
 import { MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
 import { briefingSpeech, spokenTriage, withoutSpokenSection } from './speech-script.mjs';
 import { dismissedKeys, rowKey } from './held.mjs';
@@ -123,7 +124,10 @@ export function triageBuckets(body, limit = 5) {
       ? sec.rows.map((r) => ({ from: r[iFrom] || '', subject: r[iSubj] || '', summary: r[iSum] || '', ...(iAct >= 0 && r[iAct] ? { action: r[iAct] } : {}), ...(iBox >= 0 && r[iBox] ? { inbox: r[iBox] } : {}) }))
       : sec.items.map((x) => ({ from: '', subject: x, summary: '' }));
     const count = items.length || headingCount(sec.heading) || textCount(sec.text);
-    out.push({ name: b[0], count, items: items.slice(0, limit) });
+    // What the bucket says when it lists no threads (#149): "5 threads (personal): promos from three stores…".
+    const said = plain(sec.text).trim();
+    const note = !items.length && said && !/^(none|no|nothing)\b/i.test(said) ? said.replace(/^\d{1,4}\s+(threads?|emails?|messages?)\s*(\([^)]*\))?\s*:?\s*/i, '').slice(0, 300) : '';
+    out.push({ name: b[0], count, items: items.slice(0, limit), ...(note ? { note } : {}) });
   }
   return out.sort((a, b) => BUCKETS.findIndex(([n]) => n === a.name) - BUCKETS.findIndex(([n]) => n === b.name));
 }
@@ -279,6 +283,10 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
     drafts: drafts.filter((d) => !dismissed.has(`draft:${d.path}`)),
+    // Where Open in inbox goes, per inbox (#149); only inboxes with a link.
+    inbox_links: inboxes(st).map((i) => ({ name: i.name, url: inboxLink(i) })).filter((x) => x.url),
+    // #147: a card or loan payment due within 7 days, or overdue, until it is put away.
+    debts_due: debtsDue(todayIn(tz, now)).filter((x) => !dismissed.has(`debt:${x.key}`)),
     // A blocked send that was saved as a draft right after shows as that draft only (#122).
     blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))
       // The log is in the order things happened, so "after" holds within the same minute too.
@@ -412,7 +420,45 @@ export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
     goals_total_saved: summary.goals_total_saved,
     goal_warnings: summary.goal_warnings || [],
     bank_sync: bankSync(),
+    ...moneyPicture(cfg, { today, summary, cur }),
+    // #148: cover this month's over-budget categories from the least important ones with room.
+    reallocation: ym === today.slice(0, 7) ? reallocate(summary.categories, budgetPriority(st)) : null,
   };
+}
+
+export function budgetPriority(settings) {
+  const own = (Array.isArray(settings.budget_priority) ? settings.budget_priority : String(settings.budget_priority || '').split(','))
+    .map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  return own.length ? own : DEFAULT_PRIORITY;
+}
+
+function debtsDue(today) {
+  const m = plaidMoney();
+  if (!m) return [];
+  return m.debts.filter((x) => x.overdue || (x.due && daysBetween(today, x.due) <= 7))
+    .map((x) => ({ key: `${x.name}|${x.mask || ''}|${x.due || 'overdue'}`, name: maskNumbers(x.name), mask: x.mask, due: x.due, days: x.due ? daysBetween(today, x.due) : null, overdue: x.overdue, minimum: x.minimum, statement_balance: x.statement_balance, balance: x.balance, currency: x.currency }));
+}
+
+// Income, the plan built from it, debts, and deposits waiting for Claude (#145–#147). Only for the
+// current month's page; past months show what was.
+export function moneyPicture(cfg, { today, summary, cur }) {
+  const m = plaidMoney();
+  if (!m) return { income: null, plan: null, debts: [], credits_to_review: 0 };
+  const income = incomePicture(m.income, today);
+  const limits = Object.fromEntries(summary.categories.filter((c) => c.limit).map((c) => [c.category, c.limit]));
+  // Average monthly spend per category over the three months before this one.
+  const history = {};
+  let ym = today.slice(0, 7);
+  for (let i = 0; i < 3; i++) {
+    ym = prevMonth(ym);
+    for (const c of expenseSummary(cfg, ym).categories) if (c.spent > 0) history[c.category] = r2((history[c.category] || 0) + c.spent / 3);
+  }
+  const goalsMonthly = r2(summary.goals.reduce((t, g) => t + (g.state !== 'reached' && Number(g.monthly_needed) > 0 ? Number(g.monthly_needed) : 0), 0));
+  const loanPayments = r2(m.debts.filter((d) => d.kind === 'loan' && d.minimum).reduce((t, d) => t + d.minimum, 0));
+  const plan = budgetPlan({ income, goalsMonthly, loanPayments, limits, history });
+  const debts = m.debts.map((d) => ({ ...d, name: maskNumbers(d.name), days: d.due ? daysBetween(today, d.due) : null }))
+    .sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999')) || (b.balance || 0) - (a.balance || 0));
+  return { income: { ...income, sources: income.sources.map((x) => ({ ...x, source: maskNumbers(x.source) })) }, plan, debts, statements: m.statements, credits_to_review: m.review };
 }
 
 // Linked banks and when they last synced, from the machine-local Plaid store. Names and last-4
@@ -491,7 +537,7 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   return {
     today, vault: path.basename(cfg.vault), root: cfg.root, days,
     permissions: { send_email: permission(st, 'send_email'), contact_people: permission(st, 'contact_people') },
-    inboxes: inboxes(st).map((i) => ({ name: i.name, provider: i.provider, addresses: i.addresses })),
+    inboxes: inboxes(st).map((i) => ({ name: i.name, provider: i.provider, addresses: i.addresses, url: inboxLink(i) })),
     // Put away from Needs your input or here (#123): the same dismissals.
     triage, history, drafts: drafts.filter((d) => !dismissed.has(`draft:${d.path}`)),
     followups: { owe: owe.filter((f) => !dismissed.has(`followup:${f.path}`)), waiting: waiting.filter((f) => !dismissed.has(`followup:${f.path}`)) },

@@ -116,7 +116,7 @@ export function dismissedKeys(cfg) {
   return new Set(Array.isArray(list) ? list.filter((r) => r && typeof r === 'object').map((r) => (typeof r.key === 'string' ? r.key : rowKey(r))) : []);
 }
 
-export const ITEM_KEY = /^(conflict:[0-9a-f]{12}|draft:[^\u0000-\u001f]{1,400}|followup:[^\u0000-\u001f]{1,400})$/;
+export const ITEM_KEY = /^(conflict:[0-9a-f]{12}|draft:[^\u0000-\u001f]{1,400}|followup:[^\u0000-\u001f]{1,400}|debt:[^\u0000-\u001f]{1,160})$/;
 
 // Hides one item from Needs your input. The note or conflict itself is untouched: a draft stays a
 // draft, a follow-up stays open, a conflict stays on the calendar as it is.
