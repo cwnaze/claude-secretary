@@ -1,6 +1,13 @@
 # Changelog
 
 ## 1.2.1 — 2026-12-21
+- **Card refunds** (#131): a refund on a credit card (money back that isn't a card payment) is now imported as a negative expense in the purchase's category. New setting `plaid_include_refunds` (on by default). When the import rules change, the next sync reads the bank's history again, so refunds skipped before are picked up once. New `sec plaid resync` does that by hand.
+- **Scheduled runs after sleep** (#126, #128): jobs that need the internet wait a few minutes at most for the network before starting, since launchd runs a job missed during sleep as soon as the Mac wakes. Jobs that use claude.ai connectors give them longer to connect and retry the ones that didn't answer at the end of the run. `sec schedule show|install` warns when Claude Code is signed in with an API key (connectors need a claude.ai login). Several sources failing together are one Heads-up line. **After updating, run `sec schedule install` once.**
+- **Bank sync** (#127): Plaid timeouts, dropped connections and 5xx errors are retried with backoff inside a 90 s budget. One bank failing no longer stops the others, and each failure says whether it is temporary or needs you. Only one sync runs at a time (a lock beside the Plaid store).
+- **Apple Calendar in scheduled runs** (#129): runs from launchd use a saved copy of the next 14 days (refreshed when an interactive run can read the calendar), with its age, and say why when there is none. `sec schedule install` notes the macOS permission limit.
+- **News** (#130): topics are fetched in passes with a fair share of the time, and the broad ones (US, World) last, so one slow topic no longer empties the rest. A topic that fails uses its last saved copy, labelled with its age. The unavailable line names the reason (slow, rate-limited, busy, unreachable).
+- **Spoken brief** (#132): the walk through the day skips routines (getting up, showering, meals, winding down, travel buffers). A meal at a place or with someone, and a trip you booked, are still read.
+- **Read aloud across pages** (#133): a reading keeps going when you switch dashboard pages, with a Now reading control beside the chat button to pause, resume or stop it.
 - **Accept each budget move** (#153): every suggested move to cover an overage has its own *Accept*, besides *Move all of it*. Each move is for this month only.
 - **Scheduled runs** (#142, #143):
   - *Duplicate jobs:* `sec schedule` and `install` find hand-made LaunchAgents that run secretary jobs, by label or by the `/secretary:` skill they run. One that runs a job `sec schedule` also runs is flagged as a duplicate. `sec schedule remove-other <label> --confirmed` unloads it and keeps a backup.
