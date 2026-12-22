@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadConfig, permission, ACTIONS, pointerPath, writePointer, readPointer, checkGate, GateError, expandHome } from './lib/config.mjs';
 import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
-import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, resolveNotePath, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
+import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, resolveNotePath, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote, recentSameNote, SAME_NOTE_MIN, RUN_NOTE_TYPES } from './lib/vault.mjs';
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots, mergeableRuns, applyMerges, parseDateProp } from './lib/ics.mjs';
@@ -25,7 +25,7 @@ import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeIn
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD, validAddress, addrList } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
-import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs, connectorLoginWarnings } from './lib/schedule.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs, otherJobsWarning, removeOtherJob, connectorLoginWarnings } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
@@ -64,7 +64,8 @@ Setup
   can <action>                   Permission level: off | ask | auto  (exit 0 allowed, 3 off)
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
-  note new --type T --title X [--field k=v ...] [--tag t ...] [--body TEXT | --body-file F | --stdin] [--attach FILE]
+  note new --type T --title X [--field k=v ...] [--tag t ...] [--body TEXT | --body-file F | --stdin] [--attach FILE] [--again]
+                 a triage or briefing with the same title made in the last 10 min returns that note instead (--again makes a second)
   note set <path> k=v [k=v ...]
   note append <path> (--text TEXT | --stdin)
   find [--type T] [--where k=v ...]        types: ${TYPES.join(', ')}
@@ -117,6 +118,8 @@ Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
                                  --at: the time the dry run showed; refuses (nothing written) once the minute moved
 Scheduled jobs, run unattended (briefing_*, triage_every_hours, work hours, study_scan_time in Settings)
   schedule [show]                 What Settings asks for and what is installed
+  schedule remove-other <label> --confirmed
+                                 Unload a hand-made secretary job (other_jobs) and keep its file as a backup
   schedule install [--claude PATH] [--sec PATH | --no-sec] [--dry-run]
                                  (Re)install the jobs (launchd on macOS, crontab on Linux): morning and evening
                                  briefs, inbox triage every triage_every_hours in work hours (with an inbox), bank
@@ -664,6 +667,11 @@ async function main() {
         let body = flags.body && flags.body !== true ? String(flags.body) : '';
         if (flags['body-file']) body = fs.readFileSync(String(flags['body-file']), 'utf8');
         if (flags.stdin) body = readStdin();
+        const same = !flags.again && RUN_NOTE_TYPES.includes(String(flags.type)) ? recentSameNote(cfg, String(flags.type), String(flags.title), typedKv(multi.field)) : null;
+        if (same) {
+          out({ created: null, existing: path.relative(cfg.vault, same), absolute: same, note: `A ${flags.type} note with this title was made in the last ${SAME_NOTE_MIN} minutes (another run, most likely); nothing new was made. Add to it with \`sec note append\`, or pass --again to make a second one.` });
+          return;
+        }
         const f = createNote(cfg, { type: String(flags.type), title: String(flags.title), fields: typedKv(multi.field), tags: multi.tag || [], body, attach: flags.attach || null });
         out({ created: path.relative(cfg.vault, f), absolute: f }); return;
       }
@@ -776,12 +784,12 @@ async function main() {
 
     case 'schedule': {
       if (!sub || sub === 'show') {
-        const other = otherJobs();
         const wanted = scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 });
-        const warnings = connectorLoginWarnings(wanted, s);
+        const other = otherJobs({ wanted });
+        const warnings = [...connectorLoginWarnings(wanted, s), otherJobsWarning(other)].filter(Boolean);
         out({
           scheduler: scheduler(), wanted, installed: installedJobs(), ...(warnings.length ? { warnings } : {}),
-          ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. Once `sec schedule install` covers them, remove each with `launchctl bootout gui/$(id -u) <file>` and delete the file.' } : {}),
+          ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. One marked duplicate runs a job sec schedule also runs: with the user\'s yes, `sec schedule remove-other <label> --confirmed` unloads it and keeps a backup.' } : {}),
           note: 'Run `sec schedule install` after changing briefing_*, triage_every_hours, work hours or study_scan_time, or linking a bank.',
         });
         return;
@@ -795,10 +803,18 @@ async function main() {
         }
         const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'], plaidLinked: plaidSummary()?.linked || 0 });
         if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.times.map((t) => t.time).join('/')}`).join(', ') || 'none' });
-        const warnings = connectorLoginWarnings(r.jobs, s);
-        out(warnings.length ? { ...r, warnings } : r); return;
+        const other = otherJobs({ wanted: r.jobs });
+        const warnings = [...connectorLoginWarnings(r.jobs, s), otherJobsWarning(other)].filter(Boolean);
+        out({ ...r, ...(other.length ? { other_jobs: other } : {}), ...(warnings.length ? { warnings } : {}) }); return;
       }
-      throw new Error('Usage: schedule show|install|remove');
+      if (sub === 'remove-other') {
+        if (!rest[0]) throw new Error('Usage: schedule remove-other <label> --confirmed');
+        if (!flags.confirmed) throw new Exit(4, `This unloads the hand-made job ${rest[0]} and moves its file to ~/.cache/claude-secretary/launchagents-backup. Get the user's yes, then re-run with --confirmed. Never in scheduled runs.`);
+        const r = removeOtherJob(String(rest[0]));
+        logAction(cfg, { action: 'schedule_remove_other', target: r.removed, summary: `backup: ${r.backup}` });
+        out(r); return;
+      }
+      throw new Error('Usage: schedule show|install|remove|remove-other');
     }
 
     case 'ics': return icsCommand(cfg, sub, rest, flags);

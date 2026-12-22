@@ -1,6 +1,12 @@
 # Changelog
 
 ## 1.2.1 — unreleased
+- **Scheduled runs** (#142, #143):
+  - *Duplicate jobs:* `sec schedule` and `install` find hand-made LaunchAgents that run secretary jobs, by label or by the `/secretary:` skill they run. One that runs a job `sec schedule` also runs is flagged as a duplicate. `sec schedule remove-other <label> --confirmed` unloads it and keeps a backup.
+  - *No second copies:* a triage or briefing note with the same title made in the last 10 minutes is returned instead of made again (`--again` makes a second one).
+  - *Quoting:* scheduled runs no longer use `'\''`. An apostrophe in JSON is written `\u0027`, and the skills say to run one `sec` command per call, never chained.
+- **Today's agenda** (#151): the agenda view shows the whole day, with the day title below it instead of an inner scroll. Opening the briefing no longer resizes the clock / agenda card.
+- **README screenshots** (#125): the demo seeds this morning's time block relative to now, so it works before 08:34.
 - **Money** (#145–#149):
   - *Refunds from any account*: every deposit is sorted. Pay and other income are kept for the budget. Transfers, card payments and money from people (Venmo, Zelle, Cash App, PayPal) stay out. A deposit from a company that charged you in the last 35 days is a refund in that charge's category, on a card or checking. Claude decides the rest in the bank job (`sec plaid credits`, `sec plaid credit <id> refund|income|not`).
   - *A budget from income*: Expenses shows the plan an advisor would make. Income, minus savings goals, loan payments and a 10% cushion, gives what's left to spend, split like your limits. *Use this budget* writes it to the budget note. While income is still being learned, your own budget stands.

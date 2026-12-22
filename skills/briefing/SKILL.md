@@ -46,7 +46,9 @@ below; the older `duet` means the same).
      already hold a cached copy of them: match by title and start). Then save what
      you read for the dashboard with
      `sec ics connector store --from <first day read> --to <last day read> --json '{"events":[{"uid":…,"summary":…,"start":…,"end":…,"all_day":false,"location":…,"calendar":…,"status":…,"busy":true}]}'`
-     (days as YYYY-MM-DD; times as given by the tool; a single quote inside a title as `'\''`).
+     (days as YYYY-MM-DD; times as given by the tool). Write an apostrophe inside any
+     JSON text as `\u0027` ("Floyd\u0027s 99 Barbershop"), never `'\''` or other shell
+     quoting: scheduled runs can't approve those and the command is denied.
      Only those days are replaced in the cache, so give exactly the days you read. If the
      calendar tool says it needs to be connected or signed in again, run
      `sec ics connector store --json '{"error":"reauth"}'` and put "Run /mcp to

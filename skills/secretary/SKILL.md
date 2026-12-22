@@ -90,6 +90,11 @@ crontab on Linux) run secretary jobs on their own: the morning and evening
 briefs, inbox triage, bank sync and the study scan, each as `claude -p` with
 one slash command ending in `scheduled`, e.g.
 `/secretary:briefing morning scheduled` or `/secretary:inbox triage scheduled`.
+If `sec schedule` or `install` lists `other_jobs` marked `duplicate`, a
+hand-made job runs the same job a second time, and every note is made twice. Tell
+the user, and with their yes run `sec schedule remove-other <label> --confirmed`
+(the file is kept as a backup).
+
 When a skill's arguments include `scheduled` (or the older `duet`, treated the
 same way), nobody is watching the session:
 - **Never ask questions** (no AskUserQuestion, no "want me to…?"). Make the
@@ -101,6 +106,12 @@ same way), nobody is watching the session:
   (`briefing_allowed_tools`, or by default the configured connectors' read and
   draft tools). If a step needs any other tool, skip it and say under
   Heads-up what wasn't checked.
+- **One `sec` command per Bash call, plain quoting.** Don't chain commands
+  with `&&`, `;` or `|`: one part that can't be approved denies the whole
+  line, and every step in it is lost. Don't use shell quote tricks like
+  `'\''` either. Pass text in double quotes (`--title "Floyd's haircut"`), or
+  long text as a heredoc. Inside single-quoted JSON, write an apostrophe as
+  `\u0027`.
 - **Draft only.** Keep the permission model (`sec can`, the guard), but in
   unattended mode every outbound action is left as a draft whatever its level:
   `ask` means "leave a draft", and so does `auto`. Never pass `--confirmed`,
