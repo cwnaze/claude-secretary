@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.2.1 — unreleased
+- **Accept each budget move** (#153): every suggested move to cover an overage has its own *Accept*, besides *Move all of it*. Each move is for this month only.
 - **Scheduled runs** (#142, #143):
   - *Duplicate jobs:* `sec schedule` and `install` find hand-made LaunchAgents that run secretary jobs, by label or by the `/secretary:` skill they run. One that runs a job `sec schedule` also runs is flagged as a duplicate. `sec schedule remove-other <label> --confirmed` unloads it and keeps a backup.
   - *No second copies:* a triage note with the same title made in the last 10 minutes is returned instead of made again (`--again` makes a second one).

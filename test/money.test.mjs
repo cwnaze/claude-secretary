@@ -210,3 +210,25 @@ test('review fixes (#150): a posted deposit replaces its pending one; a fully gi
   assert.deepEqual(Object.keys(it.review), []);
   assert.equal(inboxLink({ provider: 'connector', server: '', addresses: [], legacy: true }), null);
 });
+
+test('reallocate (#153): Accept moves one suggestion and leaves the others', async (t) => {
+  sandbox(t);
+  const cfg = loadConfig();
+  const sp = (...a) => spawnSync(process.execPath, [SEC, ...a], { env: { ...process.env }, encoding: 'utf8' });
+  assert.equal(sp('note', 'new', '--type', 'budget', '--title', 'Budget', '--field', 'limit_food=200', '--field', 'limit_entertainment=10', '--field', 'limit_shopping=50').status, 0);
+  const today = expensesData(cfg).today;
+  assert.equal(sp('note', 'new', '--type', 'expense', '--title', 'Groceries', '--field', 'vendor=Giant', '--field', 'amount=230', '--field', 'category=food', '--field', `date=${today}`).status, 0);
+  const d = expensesData(cfg);
+  assert.deepEqual(d.reallocation.moves, [{ from: 'entertainment', to: 'food', amount: 10 }, { from: 'shopping', to: 'food', amount: 20 }]);
+  assert.equal(d.reallocation.move_keys.length, 2);
+  await import('../skills/secretary/scripts/lib/server.mjs');
+  const { runAction } = await import('../skills/secretary/scripts/lib/dashboard-actions.mjs');
+  const r = await runAction(cfg, 'budget/reallocate', { move_key: d.reallocation.move_keys[0] });
+  assert.deepEqual(r.moves, [{ from: 'entertainment', to: 'food', amount: 10 }]);
+  const after = expensesData(cfg);
+  assert.equal(after.categories.find((c) => c.category === 'food').limit, 210);
+  assert.equal(after.categories.find((c) => c.category === 'entertainment').limit, 0);
+  assert.deepEqual(after.reallocation.moves, [{ from: 'shopping', to: 'food', amount: 20 }], 'the other move is still offered');
+  await assert.rejects(runAction(cfg, 'budget/reallocate', { move_key: d.reallocation.move_keys[0] }), /changed/);
+  await assert.rejects(runAction(cfg, 'budget/reallocate', {}), /key/);
+});

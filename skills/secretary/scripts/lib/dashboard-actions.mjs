@@ -436,14 +436,23 @@ async function budgetApply(cfg, body, { now }) {
 
 // Covers this month's overages from other categories (#148): move_<YYYY>_<MM>_<category> fields on
 // the budget note, added to any moves already made this month. The regular limits stay.
+// { key } moves all of them; { move_key } just that one (#153).
 async function budgetReallocate(cfg, body, { now }) {
-  fields(body, ['key']);
-  const key = text(body, 'key', { required: true, re: /^[0-9a-f]{12}$/ });
+  fields(body, ['key', 'move_key']);
+  const key = text(body, 'key', { re: /^[0-9a-f]{12}$/ });
+  const moveKey = text(body, 'move_key', { re: /^[0-9a-f]{12}$/ });
+  if (!key === !moveKey) throw new ActionError(400, 'bad_request', 'Give key (every move) or move_key (one move).');
   const { expensesData } = await import('./dashboard.mjs');
   const d = expensesData(cfg, { now: now ?? Date.now() });
-  const r = d.reallocation;
-  if (!r?.key) throw new ActionError(409, 'nothing', 'Nothing is over budget with room elsewhere to cover it.');
-  if (r.key !== key) throw new ActionError(409, 'changed', 'Spending changed since the page showed it. The page has the latest.');
+  const all = d.reallocation;
+  if (!all?.key) throw new ActionError(409, 'nothing', 'Nothing is over budget with room elsewhere to cover it.');
+  let r = all;
+  if (key && all.key !== key) throw new ActionError(409, 'changed', 'Spending changed since the page showed it. The page has the latest.');
+  if (moveKey) {
+    const i = (all.move_keys || []).indexOf(moveKey);
+    if (i < 0) throw new ActionError(409, 'changed', 'That move changed since the page showed it. The page has the latest.');
+    r = { moves: [all.moves[i]], uncovered: all.uncovered };
+  }
   const note = findNotes(cfg, { type: 'budget' })[0];
   if (!note) throw new ActionError(409, 'no_budget', 'There is no budget note.');
   const prefix = `move_${d.month.replace('-', '_')}_`;
