@@ -4,6 +4,7 @@
 // arithmetic an advisor would show: income, what goes to savings goals and loans, a cushion, and
 // what is left to spend, split across categories. "Use this budget" writes it to the budget note.
 
+import { useState } from 'react';
 import { useAction, Outcome, RunButton } from './Action';
 import { money, shortDate } from '@/lib/time';
 import type { BudgetPlan, Debt, ExpensesData } from '@/lib/types';
@@ -129,10 +130,13 @@ export function DebtsPanel({ debts, statements, cur }: { debts: Debt[]; statemen
 // #148: "Food is $30 over. Cover it from Entertainment ($20) and Shopping ($10)." This month only.
 export function ReallocateOffer({ r, categories, cur, onDone }: { r: NonNullable<ExpensesData['reallocation']>; categories: ExpensesData['categories']; cur: string; onDone: () => void }) {
   const act = useAction('budget/reallocate', onDone);
+  const one = useAction('budget/reallocate', onDone);
+  const [accepting, setAccepting] = useState<string | null>(null);
   const moved = categories.filter((c) => c.moved);
   if (!r.key && !moved.length) return null;
-  const byTo = new Map<string, { from: string; amount: number }[]>();
-  for (const m of r.moves) byTo.set(m.to, [...(byTo.get(m.to) ?? []), { from: m.from, amount: m.amount }]);
+  const byTo = new Map<string, { from: string; amount: number; key: string }[]>();
+  r.moves.forEach((m, i) => byTo.set(m.to, [...(byTo.get(m.to) ?? []), { from: m.from, amount: m.amount, key: r.move_keys?.[i] ?? '' }]));
+  const busy = act.busy || one.busy;
   const over = (c: string) => categories.find((x) => x.category === c);
   return (
     <div className={s.realloc}>
@@ -142,17 +146,31 @@ export function ReallocateOffer({ r, categories, cur, onDone }: { r: NonNullable
             const o = over(to);
             const need = o && o.limit ? o.spent - o.limit : from.reduce((t, x) => t + x.amount, 0);
             return (
-              <p key={to}>
-                <b>{cap(to)}</b> is {money(need, cur)} over. Cover it from {from.map((x, i) => <span key={x.from}>{i > 0 && (i === from.length - 1 ? ' and ' : ', ')}{cap(x.from)} ({money(x.amount, cur)})</span>)}.
-              </p>
+              <div key={to} className={s.reallocGroup}>
+                <p>
+                  <b>{cap(to)}</b> is {money(need, cur)} over. Cover it with:
+                </p>
+                {/* Each move on its own (#153): accept one, leave the rest. */}
+                <ul className={s.moves}>
+                  {from.map((x) => (
+                    <li key={x.from}>
+                      <span><span className={s.moveAmt}>{money(x.amount, cur)}</span> from {cap(x.from)} to {cap(to)}</span>
+                      <button type="button" className="btn" data-small disabled={busy || !x.key} aria-busy={(one.busy && accepting === x.key) || undefined}
+                        onClick={() => { setAccepting(x.key); void one.run({ move_key: x.key }); }}>
+                        Accept
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             );
           })}
           {r.uncovered > 0 && <p className={s.sub}>{money(r.uncovered, cur)} can&rsquo;t be covered: no other category has room left (rent, utilities, insurance, health and groceries are never used).</p>}
           <div className={s.planAct}>
-            <RunButton small busy={act.busy} onClick={() => void act.run({ key: r.key })}>Move the money</RunButton>
+            <RunButton small busy={act.busy} onClick={() => void act.run({ key: r.key })}>{r.moves.length > 1 ? 'Move all of it' : 'Move the money'}</RunButton>
             <span className={s.note}>For this month only; your regular limits stay.</span>
           </div>
-          {act.result && !act.result.ok && <Outcome tone="alert">{act.result.message}</Outcome>}
+          {[act.result, one.result].map((res, i) => res && !res.ok && <Outcome key={i} tone="alert">{res.message}</Outcome>)}
         </>
       )}
       {!r.key && moved.length > 0 && (

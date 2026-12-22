@@ -88,6 +88,8 @@ export function reallocate(categories, priority = DEFAULT_PRIORITY) {
     }
     uncovered = r2(uncovered + Math.max(0, need));
   }
-  const key = moves.length ? crypto.createHash('sha256').update(JSON.stringify(moves)).digest('hex').slice(0, 12) : null;
-  return { moves, uncovered, key };
+  const hash = (v) => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 12);
+  const key = moves.length ? hash(moves) : null;
+  // One key per move (#153), so each can be accepted on its own.
+  return { moves, uncovered, key, move_keys: moves.map((m) => hash(['move', m.from, m.to, m.amount])) };
 }

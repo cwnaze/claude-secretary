@@ -162,7 +162,7 @@ export interface ExpensesData {
   // #145: deposits Claude is still to place.
   credits_to_review?: number;
   // #148: this month's overages covered from the least important categories with room.
-  reallocation?: { moves: { from: string; to: string; amount: number }[]; uncovered: number; key: string | null } | null;
+  reallocation?: { moves: { from: string; to: string; amount: number }[]; uncovered: number; key: string | null; move_keys?: string[] } | null;
 }
 
 // Shape of GET /api/inbox (inboxData in dashboard.mjs).

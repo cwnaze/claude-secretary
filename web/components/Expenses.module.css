@@ -162,3 +162,10 @@ p.sub { margin-top: 8px; }
 /* Covering an overage (#148): the offer under the chart, in plain sentences. */
 .realloc { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--seam); font-size: 14px; color: var(--body); }
 .realloc b { color: var(--alert); font-weight: 600; }
+
+/* One row per move (#153): the amount, where it comes from, and its own Accept. */
+.reallocGroup { display: flex; flex-direction: column; gap: 6px; }
+.moves { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.moves li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0 6px 14px; border-top: 1px solid var(--seam); color: var(--body); font-size: 13.5px; }
+.moves li:first-child { border-top: 0; }
+.moveAmt { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--headline); }
