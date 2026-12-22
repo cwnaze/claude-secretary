@@ -301,10 +301,11 @@ export function otherJobs({ dir = launchAgentsDir(), wanted = [] } = {}) {
     const file = path.join(dir, f);
     let text = '';
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    const ours = /^com\.cwnaze\.claude-secretary\./.test(f) || /\/secretary:|claude-secretary|\bsec\.mjs\b/.test(text);
-    if (!ours) continue;
-    const label = (text.match(/<key>Label<\/key>\s*<string>([^<]+)<\/string>/) || [])[1] || f.replace(/\.plist$/, '');
+    // By label, or by running one of the jobs; a dashboard service (`sec.mjs ui`) or a path that
+    // merely mentions claude-secretary is not a job.
     const kind = jobKindOf(text);
+    if (!/^com\.cwnaze\.claude-secretary\./.test(f) && !kind) continue;
+    const label = (text.match(/<key>Label<\/key>\s*<string>([^<]+)<\/string>/) || [])[1] || f.replace(/\.plist$/, '');
     out.push({ file, label, kind, duplicate: !!(kind && kinds.has(kind)) || undefined });
   }
   return out;

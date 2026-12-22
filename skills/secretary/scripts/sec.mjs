@@ -65,7 +65,7 @@ Setup
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
   note new --type T --title X [--field k=v ...] [--tag t ...] [--body TEXT | --body-file F | --stdin] [--attach FILE] [--again]
-                 a triage or briefing with the same title made in the last 10 min returns that note instead (--again makes a second)
+                 a triage note with the same title made in the last 10 min returns that note instead (--again makes a second)
   note set <path> k=v [k=v ...]
   note append <path> (--text TEXT | --stdin)
   find [--type T] [--where k=v ...]        types: ${TYPES.join(', ')}

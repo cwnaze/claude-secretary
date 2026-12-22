@@ -18,6 +18,7 @@ test('#142: a hand-made job that runs a scheduled job is flagged as a duplicate 
   fs.writeFileSync(path.join(dir, 'com.cwnaze.claude-secretary.triage.plist'), plist('com.cwnaze.claude-secretary.triage', '/secretary:inbox triage duet'));
   fs.writeFileSync(path.join(dir, 'com.example.mine.plist'), plist('com.example.mine', '/secretary:briefing morning scheduled'));
   fs.writeFileSync(path.join(dir, 'com.other.app.plist'), plist('com.other.app', 'something else'));
+  fs.writeFileSync(path.join(dir, 'com.me.secretary-ui.plist'), plist('com.me.secretary-ui', 'node /x/claude-secretary/sec.mjs ui --port 4000'));
   fs.writeFileSync(path.join(dir, 'com.cwnaze.claude-secretary.briefing.triage.plist'), plist('com.cwnaze.claude-secretary.briefing.triage', '/secretary:inbox triage scheduled'));
   const other = otherJobs({ dir, wanted: [{ kind: 'triage' }] });
   assert.deepEqual(other.map((o) => [o.label, o.kind, !!o.duplicate]).sort(), [['com.cwnaze.claude-secretary.triage', 'triage', true], ['com.example.mine', 'morning', false]]);
@@ -25,6 +26,7 @@ test('#142: a hand-made job that runs a scheduled job is flagged as a duplicate 
   const r = removeOtherJob('com.cwnaze.claude-secretary.triage', { dir, backup, unload: false });
   assert.ok(fs.existsSync(r.backup));
   assert.ok(!fs.existsSync(path.join(dir, 'com.cwnaze.claude-secretary.triage.plist')));
+  assert.throws(() => removeOtherJob('com.me.secretary-ui', { dir, backup, unload: false }), /No hand-made secretary job/);
   assert.throws(() => removeOtherJob('com.other.app', { dir, backup, unload: false }), /No hand-made secretary job/);
   assert.equal(jobKindOf('/secretary:expenses sync scheduled'), 'bank');
 });

@@ -3,7 +3,7 @@
 ## 1.2.1 — unreleased
 - **Scheduled runs** (#142, #143):
   - *Duplicate jobs:* `sec schedule` and `install` find hand-made LaunchAgents that run secretary jobs, by label or by the `/secretary:` skill they run. One that runs a job `sec schedule` also runs is flagged as a duplicate. `sec schedule remove-other <label> --confirmed` unloads it and keeps a backup.
-  - *No second copies:* a triage or briefing note with the same title made in the last 10 minutes is returned instead of made again (`--again` makes a second one).
+  - *No second copies:* a triage note with the same title made in the last 10 minutes is returned instead of made again (`--again` makes a second one).
   - *Quoting:* scheduled runs no longer use `'\''`. An apostrophe in JSON is written `\u0027`, and the skills say to run one `sec` command per call, never chained.
 - **Today's agenda** (#151): the agenda view shows the whole day, with the day title below it instead of an inner scroll. Opening the briefing no longer resizes the clock / agenda card.
 - **README screenshots** (#125): the demo seeds this morning's time block relative to now, so it works before 08:34.

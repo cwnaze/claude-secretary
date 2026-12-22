@@ -42,6 +42,8 @@
   .main { grid-template-columns: minmax(0, 500px) minmax(0, 1fr); }
   .left, .right { display: contents; }
   .dial { grid-column: 1; grid-row: 1 / span 2; min-height: 0; }
+  /* Here the dial shares rows with Now and the inbox: a long agenda scrolls instead of stretching them. */
+  .agendaView { flex: 1 1 0 !important; min-height: 0; max-height: 560px; overflow-y: auto; overscroll-behavior: contain; }
   .right > * { grid-column: 2; }
   .right > :nth-child(n + 3) { grid-column: 1 / -1; }
 }

@@ -87,8 +87,9 @@ export function tagFor(cfg, type) { return `${cfg.settings.tag_prefix || 'secret
 // A note of the same type and exact title made within this many minutes is the same note (#142):
 // two overlapping scheduled runs then can't leave "Triage … 2".
 export const SAME_NOTE_MIN = 10;
-// Only what a scheduled run writes once per run; two expenses or to-dos may share a title.
-export const RUN_NOTE_TYPES = ['triage', 'briefing'];
+// Only triage, which runs on a timer with a time in its title; a brief may be redone on purpose
+// ("redo my brief") and two expenses or to-dos may share a title.
+export const RUN_NOTE_TYPES = ['triage'];
 export function recentSameNote(cfg, type, title, fields = {}, now = Date.now()) {
   const file = path.join(folderFor(cfg, type, fields), `${sanitizeTitle(title)}.md`);
   try {
