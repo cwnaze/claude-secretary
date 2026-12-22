@@ -32,7 +32,10 @@ below; the older `duet` means the same).
    - **Bank sync**: if `sec plaid status` lists linked `items` and
      `plaid_sync_on_briefing` is true (`sec config`), run `sec plaid sync` before
      `briefing-data` so budget alerts include today's card charges (scheduled runs
-     too). Mention new bank expenses in one line. A bank row with `error` didn't
+     too). Mention new bank expenses in one line, refunds included. A row with `to_review`
+     has deposits to place: decide each as the expenses skill says (*Decide the money in*:
+     `sec plaid credits`, then `sec plaid credit <id> refund|income|not --reason "…"`).
+     A bank row with `error` didn't
      sync: when `transient` is true, Plaid was slow or unreachable (it already
      retried), so say "Bank sync didn't finish (Plaid was slow); totals are from
      <last sync>" and nothing about fixing it; otherwise give its `fix`, or say

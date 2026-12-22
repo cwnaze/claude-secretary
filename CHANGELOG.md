@@ -1,6 +1,13 @@
 # Changelog
 
 ## 1.2.1 — unreleased
+- **Money** (#145–#149):
+  - *Refunds from any account*: every deposit is sorted. Pay and other income are kept for the budget. Transfers, card payments and money from people (Venmo, Zelle, Cash App, PayPal) stay out. A deposit from a company that charged you in the last 35 days is a refund in that charge's category, on a card or checking. Claude decides the rest in the bank job (`sec plaid credits`, `sec plaid credit <id> refund|income|not`).
+  - *A budget from income*: Expenses shows the plan an advisor would make. Income, minus savings goals, loan payments and a 10% cushion, gives what's left to spend, split like your limits. *Use this budget* writes it to the budget note. While income is still being learned, your own budget stands.
+  - *Debts*: card balances against their limits; with `plaid_statements` (off by default, since Plaid bills for Liabilities), also statement balance, minimum and due date. A payment due within 7 days shows in Needs your input.
+  - *Cover an overage*: when a category goes over, *Move the money* covers it for this month from the least important categories with room (`budget_priority`). Rent, utilities, insurance, health and groceries never give.
+  - *The budget card names the categories* ("shopping and services over budget").
+  - *Triage details*: Today's inbox card names the threads and what was archived. The Inbox page shows FYI and Archive in full when they're short. *Open in inbox* goes to Gmail, or to a link set per inbox in Settings.
 - **Today, Inbox and Expenses** (#123):
   - *Today*: the agenda is a view of the clock card (Clock / Agenda switch, remembered), not a panel of its own. Hovering an event on the clock names it with its time and place, and its stars glow in their own color joined by a line of light (no more gold ring). The budget is a card.
   - *Inbox*: earlier triages open in place, in full. Every Waiting on you row has Done (or Sent for a draft) and ×, and dismissals made here or in Needs your input apply on both pages.

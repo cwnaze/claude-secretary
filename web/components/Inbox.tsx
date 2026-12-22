@@ -142,8 +142,10 @@ export function Inbox() {
   const changed = () => setRefresh((n) => n + 1);
   const counts = { '/inbox': { n: data.blocked.length + data.drafts.length, label: `${plural(data.drafts.length, 'draft')} held, ${data.blocked.length} blocked` } };
   const buckets = (triage?.buckets ?? []).filter((b) => b.count > 0);
-  const open = buckets.filter((b) => OPEN_BUCKETS.includes(b.name));
-  const folded = buckets.filter((b) => !OPEN_BUCKETS.includes(b.name));
+  // The threads themselves, not just counts (#149): FYI and Archive fold only when there are many.
+  const few = buckets.filter((b) => !OPEN_BUCKETS.includes(b.name)).reduce((t, b) => t + Math.max(b.items.length, b.note ? 1 : 0), 0) <= 8;
+  const open = buckets.filter((b) => few || OPEN_BUCKETS.includes(b.name));
+  const folded = buckets.filter((b) => !few && !OPEN_BUCKETS.includes(b.name));
   // Empty parts share one quiet line instead of a panel each (#103).
   const none = [
     needsYou === 0 && 'nothing is waiting on you',
@@ -250,6 +252,14 @@ export function Inbox() {
             <div className={s.part}>
               <h2 className={s.h2}>{triage.date === today ? 'Today’s triage' : `Triage, ${shortDate(triage.date)}`} <a className={s.total} href={obsidian(vault, triage.path)}>Open in Obsidian</a></h2>
               {triage.summary && <p className={s.lead}>{triage.summary}</p>}
+              {data.inboxes.some((i) => i.url) && (
+                <p className={s.openIn}>
+                  {data.inboxes.filter((i) => i.url).map((i, k, all) => (
+                    <span key={i.name}>{k > 0 && ' · '}<a href={i.url!} target="_blank" rel="noopener noreferrer">Open {all.length > 1 || data.inboxes.length > 1 ? i.name : 'your inbox'}</a></span>
+                  ))}
+                  {data.inboxes.some((i) => !i.url) && <span className={s.openHint}> · {data.inboxes.filter((i) => !i.url).map((i) => i.name).join(', ')}: add its link in <a href="/settings#connections">Settings</a></span>}
+                </p>
+              )}
               {triage.spoken && <ReadAloud text={triage.spoken} label="Read the triage aloud" what="the inbox triage" />}
               {buckets.length > 0 ? (
                 <ul className={s.counts} aria-label="Mail by bucket">
@@ -306,7 +316,7 @@ function Bucket({ b }: { b: TriageBucket }) {
     <div className={s.bucket} data-tone={alert ? 'alert' : undefined}>
       <h3 className={s.h3}>{BUCKET_LABEL[b.name] ?? b.name} <small>{b.count}</small></h3>
       {b.items.length === 0 ? (
-        <p className={s.sub}>{plural(b.count, 'thread')}, counted only.</p>
+        <p className={s.sub}>{b.note ? `${plural(b.count, 'thread')}: ${b.note}` : `${plural(b.count, 'thread')}; the note names no threads.`}</p>
       ) : (
         <ul data-rows>
           {b.items.map((it, i) => (

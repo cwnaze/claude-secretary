@@ -62,6 +62,11 @@ export function defaultSettings() {
     plaid_skip_categories: ['TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'],
     plaid_include_refunds: true,
     plaid_include_credits: false,
+    // #147: statement balances and due dates from Plaid Liabilities. Off by default: asking for it can add
+    // the product to a linked bank, and Plaid bills for it.
+    plaid_statements: false,
+    // #148: budget categories, most important first, for covering an overage; empty = the built-in order.
+    budget_priority: [],
     plaid_sync_days: 30,
     plaid_country_codes: ['US'],
     plaid_sync_on_briefing: true,
@@ -341,6 +346,8 @@ ones the bank drops \`status: removed\`. Your Plaid keys and bank tokens stay on
 - **plaid_skip_categories** — Plaid categories never imported (transfers and card payments by default).
 - **plaid_include_refunds** — import refunds to a credit card as negative expenses (default true).
 - **plaid_include_credits** — also import other money coming in, like pay and deposits (default false).
+- **budget_priority** — budget categories, most important first; an over-budget category is covered from the least important ones with room (default: essentials like rent, utilities, health and groceries first, extras like shopping and entertainment last).
+- **plaid_statements** — read card statements (balance, minimum, due date) and loans from Plaid Liabilities (default false; Plaid may bill for the product).
 - **plaid_sync_days** — how far back the first sync of a bank goes.
 - **plaid_sync_on_briefing** — sync before each briefing when a bank is linked.
 

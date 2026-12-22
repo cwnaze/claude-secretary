@@ -14,6 +14,13 @@ type Home = Pick<HomeData, 'spend' | 'people' | 'invoices'>;
 type Study = Extract<StudyData, { enabled: true }> | null;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+// "food", "food and travel", "food, travel and fun", "food, travel and 2 more".
+const names = (cs: { category: string }[]) => {
+  const n = cs.map((c) => c.category);
+  if (n.length <= 1) return n.join('');
+  if (n.length <= 3) return `${n.slice(0, -1).join(', ')} and ${n.at(-1)}`;
+  return `${n.slice(0, 2).join(', ')} and ${n.length - 2} more`;
+};
 
 export function glance(data: Home, study: Study, fmt: GlanceFormat): GlanceItem[] {
   const out: GlanceItem[] = [];
@@ -30,11 +37,13 @@ export function glance(data: Home, study: Study, fmt: GlanceFormat): GlanceItem[
   const overdue = data.invoices.filter((i) => i.overdue).length;
   const total = data.spend.totals_by_currency[cur] ?? 0;
   // With the total over, ", over" already says it; the category clauses add to a total under.
+  const worst = [...over].sort((a, b) => (b.spent - (b.limit ?? 0)) - (a.spent - (a.limit ?? 0)));
   const ledger = [
     // With a budget the meter says it (#122); the words are only for what needs saying.
-    limit > 0 ? (totalOver ? 'over budget' : '') : data.spend.count > 0 ? `${whole(total)} spent this month` : '',
-    over.length && !totalOver ? (over.length === 1 ? `${over[0].category} over its limit` : `${over.length} categories over`) : '',
-    near.length && !totalOver ? (near.length === 1 ? `${near[0].category} near its limit` : `${near.length} categories near their limit`) : '',
+    // Named, not counted (#148): "shopping and travel over budget", the most over first.
+    limit > 0 ? (totalOver ? (over.length ? `over budget, mostly ${names(worst)}` : 'over budget') : '') : data.spend.count > 0 ? `${whole(total)} spent this month` : '',
+    over.length && !totalOver ? `${names(worst)} over budget` : '',
+    near.length && !totalOver ? `${names(near)} near the limit` : '',
     overdue ? `${plural(overdue, 'invoice')} overdue` : '',
   ].filter(Boolean);
   if (ledger.length || limit > 0) {

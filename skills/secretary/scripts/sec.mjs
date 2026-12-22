@@ -33,7 +33,7 @@ import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goal
 import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents, isRoutineItem } from './lib/dayplan.mjs';
 import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
 import { scrubSecrets } from './lib/secrets.mjs';
-import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
+import { listCredits, decideCredit, storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
 import { localKokoro, stopChildrenOnSignals } from './lib/kokoro-local.mjs';
 import { synthesize, ttsStatus, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
@@ -196,7 +196,10 @@ Bank sync through Plaid (keys and bank tokens stay on this computer, never in th
   plaid key set [--env sandbox|production]   Store "<client_id> <secret>" read from stdin; plaid key clear
   plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
   plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
-  plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
+  plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed;
+                                 money in is sorted: refunds (a charge from them in 35 days) → notes, pay → income
+  plaid credits                   Money in that could be a refund, with their recent charges, for a decision
+  plaid credit <id> refund|income|not [--category C] [--reason "why"]   Decide one (refund makes the note)
   plaid resync [<institution>] [--dry-run]   Read the bank's whole history again (picks up what earlier rules skipped; nothing is made twice)
   plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
                                  (--forget: drop it locally even if Plaid can't revoke it)
@@ -1207,6 +1210,13 @@ async function plaidCommand(cfg, sub, rest, flags) {
         // Some banks synced: exit 0, the failed ones are rows with `error`. None did: exit 1.
         if (res.failed && res.failed === res.items.length) throw new Exit(1, `Bank sync failed: ${res.items.map((i) => `${i.institution}: ${i.error}`).join('; ')}`);
         return;
+      }
+      // #145: money in that could be a refund, for Claude (or the user) to decide.
+      case 'credits': out(listCredits(cfg)); return;
+      case 'credit': {
+        const [id, decision] = rest;
+        if (!id || !decision) throw new Error('Usage: plaid credit <id> refund|income|not [--category C] [--reason "why"]');
+        out(decideCredit(cfg, id, decision, { category: flags.category && flags.category !== true ? String(flags.category) : null, reason: flags.reason && flags.reason !== true ? String(flags.reason) : '' })); return;
       }
       case 'unlink': {
         const ref = rest.join(' ');

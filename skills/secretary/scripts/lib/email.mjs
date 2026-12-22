@@ -21,7 +21,7 @@ import { createResend, resendKey, redactKey, validKey, KEY_FIELD } from './resen
 import { updatePointer } from './pointer.mjs';
 
 export const PROVIDERS = ['connector', 'resend'];
-export const INBOX_FIELDS = ['provider', 'from', 'addresses', 'server'];
+export const INBOX_FIELDS = ['provider', 'from', 'addresses', 'server', 'url'];
 export const INBOX_NAME = /^[a-z][a-z0-9_]{0,31}$/;
 export const LEGACY_INBOX = 'default';
 // inbox_<name>_<field>; the name may contain "_", the field is matched from the end.
@@ -51,11 +51,23 @@ export function inboxes(s) {
       from: str(s[inboxKey(name, 'from')]),
       addresses: listOf(s[inboxKey(name, 'addresses')]),
       server: str(s[inboxKey(name, 'server')]),
+      url: str(s[inboxKey(name, 'url')]),
     }));
   }
   const b = str(s.email_backend) || 'connector';
   if (b === 'none') return [];
   return [{ name: LEGACY_INBOX, provider: b, from: b === 'resend' ? str(s.resend_from) : '', addresses: [], server: '', legacy: true }];
+}
+
+// Where "Open in inbox" goes (#149): the inbox's own url (https only), else Gmail for a Gmail
+// connector inbox (signed in as its first address when it has one), else nothing.
+export const safeInboxUrl = (u) => { try { const x = new URL(String(u)); return x.protocol === 'https:' && !x.username && !x.password ? x.href : null; } catch { return null; } };
+export function inboxLink(i) {
+  if (i.url) return safeInboxUrl(i.url);
+  const gmail = i.provider === 'gmail' || (i.provider === 'connector' && /gmail/i.test(i.server || ''));
+  if (!gmail) return null;
+  const who = i.addresses?.[0] ? encodeURIComponent(String(i.addresses[0]).replace(/^.*<|>.*$/g, '').trim()) : '0';
+  return `https://mail.google.com/mail/u/${who}/#inbox`;
 }
 
 export function defaultInbox(s) {
@@ -93,6 +105,7 @@ export function validateInboxes(s) {
     if (i.provider === 'resend' && !i.from) errs.push(`inbox ${i.name} uses resend and needs ${inboxKey(i.name, 'from')} (the address to send from, on a domain verified in Resend)`);
     for (const a of i.addresses) if (!validAddr(a)) errs.push(`${inboxKey(i.name, 'addresses')}: "${a}" is not an email address`);
     if (i.server && !/^[A-Za-z0-9_.-]{1,64}$/.test(i.server)) errs.push(`${inboxKey(i.name, 'server')} must be an MCP server name (letters, digits, _ . -)`);
+    if (i.url && !safeInboxUrl(i.url)) errs.push(`${inboxKey(i.name, 'url')} must be an https:// link to your mail app`);
   }
   const d = str(s.email_default_inbox);
   if (d && !names.includes(d)) errs.push(`email_default_inbox "${d}" is not one of email_inboxes (${names.join(', ')})`);

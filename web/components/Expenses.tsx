@@ -5,6 +5,7 @@ import { TopBar } from './TopBar';
 import { Headline, Loading, Message } from './Message';
 import { Ticker } from './Ticker';
 import { SpendDonut } from './SpendChart';
+import { BudgetPlanPanel, DebtsPanel, IncomeLine, ReallocateOffer } from './MoneyPlan';
 import { Outcome, RunButton, useAction } from './Action';
 import { andList } from './Fold';
 import { useApi } from '@/lib/useApi';
@@ -169,6 +170,10 @@ export function Expenses() {
                     ? <>Your budget note has no limits yet. <a href={obsidian(d.vault, d.budget.path)}>Open it in Obsidian</a>.</>
                     : <>No budget yet: tell Claude &ldquo;my food budget is {example} a month&rdquo;.</>}
               </li>
+              {isCurrent && <IncomeLine d={d} cur={cur} />}
+              {isCurrent && (d.credits_to_review ?? 0) > 0 && (
+                <li>{d.credits_to_review} incoming {d.credits_to_review === 1 ? 'payment' : 'payments'} could be a refund; Claude sorts {d.credits_to_review === 1 ? 'it' : 'them'} at the next bank sync.</li>
+              )}
               <li>
                 {(d.reimbursements.totals_by_currency[cur] ?? 0) > 0 || owedOther
                   ? <>{money(d.reimbursements.totals_by_currency[cur] ?? 0, cur)}{owedOther ? ` plus ${owedOther}` : ''} waiting to be paid back, from {d.reimbursements.items.length} {d.reimbursements.items.length === 1 ? 'expense' : 'expenses'} in any month.</>
@@ -178,15 +183,20 @@ export function Expenses() {
             </ul>
           </section>
 
+          {isCurrent && d.plan && <BudgetPlanPanel plan={d.plan} cur={cur} onApplied={reload} />}
+
           {(d.categories.some((c) => c.spent > 0) || budgeted.length > 0) && (
             <div className={s.part} data-stale={stale || undefined}>
               <h2 className={s.h2}>Where it went</h2>
               {/* One chart (#123): the split by category and, on the outer ring, each budget. */}
               <SpendDonut categories={d.categories} cur={cur} budgets={budgeted} label={`Spending in ${monthLabel(d.month)}`} />
+              {isCurrent && d.reallocation && <ReallocateOffer r={d.reallocation} categories={d.categories} cur={cur} onDone={reload} />}
               {d.budget && <p className={s.open}><a href={obsidian(d.vault, d.budget.path)}>Open the budget in Obsidian</a></p>}
               {others && <p className={s.note}>Category totals only count {cur}; spending in other currencies is listed in the ledger.</p>}
             </div>
           )}
+
+          {isCurrent && <DebtsPanel debts={d.debts ?? []} statements={d.statements !== false} cur={cur} />}
 
           {(goals.length > 0 || (d.goal_warnings ?? []).length > 0) && <SavingsGoals d={d} cur={cur} />}
 

@@ -105,3 +105,9 @@ p.sub { margin-top: 8px; }
 .pastOne > summary::before { flex: none; margin-right: 12px; }
 .pastOne > summary:hover b { color: var(--accent); }
 .pastBody { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 18px 20px; }
+
+/* Open in inbox (#149). */
+.openIn { font-size: 14px; }
+.openIn a { color: var(--accent); }
+.openHint { font-size: 13px; color: var(--muted); }
+.openHint a { color: var(--muted); text-decoration: underline; }

@@ -127,3 +127,7 @@ ul.notice li + li { margin-top: 4px; }
 
 /* The agenda inside the dial card (#123): no panel of its own. */
 .agendaIn { display: flex; flex-direction: column; gap: 10px; }
+
+/* Open in inbox (#149): quiet links to the mail app, one per inbox. */
+.openInbox { font-size: 13.5px; }
+.openInbox a { color: var(--accent); }
