@@ -40,6 +40,7 @@ import { newsRecap } from './news.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
 import { synthesize, ttsStatus, listVoices, warmVoice, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
 import { localKokoro } from './kokoro-local.mjs';
+import { createMailbox, draftFromDashboard, MailError } from './mailbox.mjs';
 import { DEFAULT_PORT, createVersionCheck } from './running.mjs';
 import { LOCAL_ONLY, isAllowedHost, isAllowedOrigin, createAccessVerifier, accessToken, createPasswordAuth, parseCookies, SESSION_COOKIE, LOGIN_HTML } from './hosting.mjs';
 
@@ -52,6 +53,9 @@ const TYPES = {
   '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webp': 'image/webp',
 };
 
+// The Inbox page shows mail in a sandboxed frame that inherits this page's policy: it may load
+// remote images, which the frame's own stricter policy blocks until the user asks for them.
+const INBOX_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; font-src 'self' data:; connect-src 'self'; frame-src 'self' about:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
@@ -116,9 +120,11 @@ export function resolveStatic(uiDir, urlPath) {
 
 const ACTION_ROUTES = new Map(ACTION_NAMES.map((n) => [`/api/${n}`, n]));
 const CHAT_ROUTES = ['/api/chat/message', '/api/chat/reset'];
+// The mail client (lib/mailbox.mjs): state changes are local, send is gated, draft writes a note.
+const MAIL_POSTS = { '/api/mail/state': 32 * 1024, '/api/mail/send': 15 * 1024 * 1024, '/api/mail/draft': 256 * 1024 };
 const INPUT_ROUTE = '/api/input/resolve';
-const WRITES = ['/api/settings', '/api/timelog', '/api/tts', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
-const POST_ONLY = ['/api/timelog', '/api/tts/warm', INPUT_ROUTE, ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const WRITES = ['/api/settings', '/api/timelog', '/api/tts', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES, ...Object.keys(MAIL_POSTS)];
+const POST_ONLY = ['/api/timelog', '/api/tts/warm', INPUT_ROUTE, ...ACTION_ROUTES.keys(), ...CHAT_ROUTES, ...Object.keys(MAIL_POSTS)];
 
 // Read aloud: at most this much text per request (the page sends a briefing a few sentences at a
 // time) and this many requests at once, so a stuck page can't run up an ElevenLabs bill.
@@ -297,6 +303,7 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
   if (autoApply) autoPlan.start();
   const tts = { busy: 0, skip: new Map(), logged: new Map(), clock, local: kokoro || localKokoro() };
   const auth = createAuth(hosting, { fetchImpl, clock });
+  const mailbox = createMailbox({ clock });
   const server = http.createServer(async (req, res) => {
     try {
       if (req.url === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) return send(res, 200, req.method === 'HEAD' ? '' : 'ok');
@@ -320,6 +327,21 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         } catch (e) {
           if (e.status === 413) res.setHeader('Connection', 'close');
           if (e instanceof TimeError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
+          throw e;
+        }
+      }
+      if (req.method === 'POST' && MAIL_POSTS[url.pathname]) {
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Mail can only be changed from the dashboard page.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        try {
+          const body = await readJson(req, MAIL_POSTS[url.pathname]);
+          if (url.pathname === '/api/mail/state') return json(res, 200, mailbox.setState(cfg, body));
+          if (url.pathname === '/api/mail/draft') return json(res, 200, draftFromDashboard(cfg, body));
+          return json(res, 200, await mailbox.send(cfg, body));
+        } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          if (e instanceof MailError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
           throw e;
         }
       }
@@ -481,6 +503,21 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           return json(res, 200, inboxData(cfg));
         }
+        if (url.pathname === '/api/mail' || url.pathname === '/api/mail/message' || url.pathname === '/api/mail/attachment') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          const q = (k) => url.searchParams.get(k) || '';
+          try {
+            if (url.pathname === '/api/mail') return json(res, 200, await mailbox.list(cfg, { inbox: q('inbox'), refresh: q('refresh') === '1', more: q('more') === '1' }));
+            if (url.pathname === '/api/mail/message') return json(res, 200, await mailbox.message(cfg, { inbox: q('inbox'), kind: q('kind') || 'received', id: q('id') }));
+            const a = await mailbox.attachment(cfg, { inbox: q('inbox'), id: q('id'), att: q('att') });
+            res.writeHead(302, { Location: a.url, 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
+            return res.end();
+          } catch (e) {
+            if (e instanceof MailError) return json(res, e.status, { error: e.code, message: e.message });
+            throw e;
+          }
+        }
         if (url.pathname === '/api/news') {
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
@@ -530,7 +567,8 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
       const status = file.endsWith(`${path.sep}404.html`) && url.pathname !== '/404' ? 404 : 200;
       const type = TYPES[path.extname(file)] || 'application/octet-stream';
       const immutable = url.pathname.startsWith('/_next/static/');
-      res.writeHead(status, { 'Content-Type': type, 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache', ...SECURITY_HEADERS });
+      const inboxPage = /^\/inbox(\.html|\/|\/index\.html)?$/.test(url.pathname);
+      res.writeHead(status, { 'Content-Type': type, 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache', ...SECURITY_HEADERS, ...(inboxPage ? { 'Content-Security-Policy': INBOX_CSP } : {}) });
       if (req.method === 'HEAD') return res.end();
       fs.createReadStream(file).pipe(res);
     } catch (e) {

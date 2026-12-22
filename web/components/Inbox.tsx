@@ -9,7 +9,8 @@ import type { InboxData, Level, LogRow, MailFollowup, TriageBucket } from '@/lib
 import { ReadAloud } from './ReadAloud';
 import { useAction } from './Action';
 import { Fold, Quiet, andList } from './Fold';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { MailClient } from './Mail';
 import { act } from '@/lib/act';
 import s from './Inbox.module.css';
 
@@ -98,12 +99,48 @@ function dueLine(f: MailFollowup, today: string): { text: string; tone: Tone } |
   return { text: `Due ${relativeDay(f.due, today)}`, tone: 'due' };
 }
 
+// The Inbox page: Mail (the mail client for Resend inboxes) and Triage (what Claude sorted, the
+// drafts it holds and the follow-ups from mail). ?view=triage opens Triage; a held draft link
+// (?draft=) opens Triage too, where its review lives.
+type View = 'mail' | 'triage';
+function readView(): View {
+  if (typeof window === 'undefined') return 'mail';
+  const p = new URLSearchParams(window.location.search);
+  return p.get('view') === 'triage' || p.get('draft') ? 'triage' : 'mail';
+}
+
 export function Inbox() {
+  const [view, setView] = useState<View | null>(null);
+  const [mailable, setMailable] = useState(true);
+  useEffect(() => { setView(readView()); }, []);
+  const choose = useCallback((v: View) => {
+    setView(v);
+    const u = new URL(window.location.href);
+    if (v === 'triage') u.searchParams.set('view', 'triage'); else { u.searchParams.delete('view'); u.searchParams.delete('draft'); }
+    window.history.replaceState(null, '', u.pathname + u.search);
+  }, []);
+  const noMail = useCallback(() => { setMailable(false); setView('triage'); }, []);
+  if (!view) return <><TopBar current="/inbox" /><Loading label="Loading your inbox" columns="5fr 7fr" /></>;
+  const tabs = mailable ? <ViewTabs view={view} onChange={choose} /> : null;
+  return view === 'mail' ? <MailClient tabs={tabs} onNoMail={noMail} /> : <TriageInbox tabs={tabs} />;
+}
+
+function ViewTabs({ view, onChange }: { view: View; onChange: (v: View) => void }) {
+  return (
+    <div className="segment" role="radiogroup" aria-label="Inbox view">
+      {(['mail', 'triage'] as const).map((v) => (
+        <label key={v}><input type="radio" name="inbox-view" checked={view === v} onChange={() => onChange(v)} /><span>{v === 'mail' ? 'Mail' : 'Triage'}</span></label>
+      ))}
+    </div>
+  );
+}
+
+function TriageInbox({ tabs }: { tabs: ReactNode }) {
   const [refresh, setRefresh] = useState(0);
   const state = useApi<InboxData>('/api/inbox', refresh);
   const [review, setReview] = useState<string | null>(null);
   useEffect(() => { setReview(readDraftParam()); }, []);
-  const closeReview = () => { setReview(null); window.history.replaceState(null, '', '/inbox'); };
+  const closeReview = () => { setReview(null); window.history.replaceState(null, '', '/inbox?view=triage'); };
 
   if (state.status === 'not_set_up') {
     return (
@@ -172,6 +209,7 @@ export function Inbox() {
       <main className={`frame ${s.main}`}>
         <header className={`page-head ${s.pagehead}`}>
           <h1 className="page-title">Your <em>inbox</em></h1>
+          {tabs}
           <span className="meta">{needsYou ? `${needsYou} for you` : 'Nothing held for you'}</span>
         </header>
         <section className={s.left} aria-label="Waiting on you">

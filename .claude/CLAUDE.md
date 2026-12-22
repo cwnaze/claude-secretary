@@ -53,6 +53,9 @@ skills/secretary/scripts/lib/
   email.mjs     inboxes(): email_inboxes + inbox_<name>_<field> keys (or legacy email_backend → one "default" inbox),
                 pickInbox/defaultInbox/ownAddresses, per-inbox key lookup, API_BACKENDS registry (resend today)
   resend.mjs    Resend client (global fetch): send / listReceived / getReceived / listSent / getSent, key lookup (env > pointer), redactKey/scrub
+  mailbox.mjs   the Inbox page's mail client for API inboxes: conversations from received + sent mail (in memory only),
+                mailbox state (read/star/archive/trash/snooze) in ~/.cache/claude-secretary/mailbox-state.json (600, never the vault),
+                cleanHtml() for the page's sandboxed frame, sendEmail() / draftEmail() shared with `sec email send|draft`
   replied.mjs   which inbound threads the user already answered (#75): threadStates (sent mail by headers or recipient+subject,
                 Log.md sends, copies from their own address), inboxThreads/sentMail for `sec email threads|sent` and briefing-data
   google-cal.mjs  Google Calendar through the API (#78): loopback+PKCE login, refresh in memory, full/incremental sync (syncToken, 410 → full, backoff), cache ~/.cache/claude-secretary/google-events.json, googleEvents() merged in collectEvents; config in the pointer (google_calendar, google_client_id, google_calendar_ids)
@@ -325,7 +328,14 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      Email drafts: on request the session saves one with a connector create-draft tool or `sec email
      draft`; `draftCall()`/`draftSaved()` turn the tool result into an `action` event ("Draft saved,
      not sent"). `draftPrompt()` adds the lock when `email_mode` is `draft_only`.
-  5. Reading aloud (`POST /api/tts`, `lib/tts.mjs` via server.mjs, 16 KB body, `{text}` only, 4000 characters,
+  5. Mail (`lib/mailbox.mjs`; read views `GET /api/mail`, `/api/mail/message`, `/api/mail/attachment` (302 to Resend's
+     signed link)): `POST /api/mail/state` (32 KB, `{ids, action, until?}`) only changes the local mailbox state;
+     `POST /api/mail/draft` (256 KB) writes or updates a held `draft` note through `draftEmail()`; `POST /api/mail/send`
+     (15 MB, attachments ≤ 10 MB) runs `sendEmail()`, the code `sec email send` runs: draft-only → 403, `checkGate()`
+     (off → 403, ask → 428 until the page's own confirm step sends `confirmed: true`), a Log.md row per send. The page
+     shows email HTML in a sandboxed iframe (no allow-scripts) with its own CSP blocking remote images until asked; the
+     /inbox page alone is served with `img-src https:` so that toggle can work. Tests: `test/mailbox.test.mjs`.
+  6. Reading aloud (`POST /api/tts`, `lib/tts.mjs` via server.mjs, 16 KB body, `{text}` only, 4000 characters,
      3 at once): returns an MP3 from Kokoro or ElevenLabs, 409 `browser` when only the page's own voice is left
      (the page then speaks it), and writes nothing but a `tts_fallback` Log.md row. `voice/key` (dashboard-actions)
      stores the ElevenLabs key like `email/key`. Read views `GET /api/tts` (key state, Kokoro source, built-in set-up
@@ -337,7 +347,7 @@ contact_people. That is the product's core promise. Update README, safety.md, se
      the chat's `Speaker` (`web/lib/voice.ts`) speaks replies through it, and `ReadAloud` buttons sit on the brief and triage. Tests: `test/tts.test.mjs`
      (Kokoro and ElevenLabs mocked on 127.0.0.1; never a real key).
   Never add an endpoint that sends email, sends invites or messages anyone, or edits the calendar
-  without `checkGate()`. Secrets (Plaid keys, Resend keys) go in through `bank/keys` / `email/key`
+  without `checkGate()`. `POST /api/mail/send` is the one email send, behind it. Secrets (Plaid keys, Resend keys) go in through `bank/keys` / `email/key`
   to the pointer file and never come back out: responses say `set` or show the last four characters
   at most, and they never reach Settings.md, `Log.md` or an error message (scrub them). Settings
   keys a shell or an unattended run uses (`calendar_publish_command`, `briefing_allowed_tools`) stay
