@@ -31,7 +31,7 @@ the user's Obsidian vault. The Web UI (issue #1) adds a browser view over that s
 - schedule manager
 - finance manager
 - contacts directory
-- inbox summary
+- inbox: a mail client for Resend inboxes, plus the triage summary
 - settings
 - feature setup and actions: study, bank sync, inbox keys, scheduled briefings, time stats
 
@@ -65,7 +65,10 @@ Obsidian without the plugin.
   courses, scan for exams, preview and book study plans (calendar permission), mark sessions, record
   grades and check what-ifs; store Plaid and Resend keys on this computer (never shown again), link,
   sync and unlink banks; test an inbox's key with a read; install or remove scheduled briefings.
-  It never sends email, sends invites or messages anyone.
+  The Inbox page is a mail client for Resend inboxes (read, search, star, archive, snooze, reply,
+  forward); sending from it is the user's own Send press, behind `permission_send_email` (off refuses,
+  ask shows a confirm step) and `email_mode: draft_only`. It never sends invites or messages anyone,
+  and nothing sends without the user pressing Send.
 - **Chat with Claude from the dashboard, typed or by voice** (#52). A small circular launcher in the
   bottom-right corner (chatbot-style, holding a small particle orb) opens a panel for talking to
   Claude acting as the secretary. It has a **new session** button; it does not list, switch

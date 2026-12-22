@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+- **The Inbox is a mail client** for Resend inboxes (Mail and Triage views; connector-only setups keep Triage alone):
+  - *Conversations*: received and sent mail grouped by subject and people, with unread dots, previews, attachments and delivery state. Folders Inbox, Starred, Snoozed, Sent, Drafts (your draft notes), All mail and Trash; a filter per inbox when there are several; Load older mail.
+  - *Mailbox state*: read, star, archive, delete and snooze (later today, tomorrow, weekend, next week, a month), one at a time or selected, each with Undo. Kept on this computer (`~/.cache/claude-secretary/mailbox-state.json`), never in the vault or at Resend. Mail from before the first visit counts as read.
+  - *Search*: words, phrases, `-word`, `from:`, `to:`, `subject:`, `is:unread|read|starred|snoozed`, `has:attachment`, `in:`, `inbox:`, `before:`, `after:`.
+  - *Reading*: plain text with links and folded quotes; HTML in a sandboxed frame with no scripts and remote images off until *Show images*; full headers; a warning when SPF, DKIM or DMARC fail; attachment downloads.
+  - *Writing*: compose, reply, reply all (threaded by Message-ID) and forward (original attachments optional), address chips with suggestions from mail and contacts, Cc/Bcc, attachments up to 10 MB, a signature per inbox (this browser), drafts kept in the browser and saved to the vault (⌘S), 5 seconds to undo a send. Sending uses `sec email send`'s code and gate: off refuses, ask confirms first, draft-only never sends; each send is a Log.md row.
+  - *Keyboard*: `c`, `/`, `j`/`k`, `o`, `u`, `e`, `#`, `s`, `x`, `Shift+I`/`Shift+U`, `r`, `a`, `f`, `g` + folder, `Shift+R`, `?`. The tab title shows the unread count.
+  - New endpoints `GET /api/mail`, `/api/mail/message`, `/api/mail/attachment`, `POST /api/mail/state|draft|send`. `sec email send` and `sec email draft` now run the same lib functions (`lib/mailbox.mjs`).
+
 ## 1.2.1 — unreleased
 - **Accept each budget move** (#153): every suggested move to cover an overage has its own *Accept*, besides *Move all of it*. Each move is for this month only.
 - **Scheduled runs** (#142, #143):

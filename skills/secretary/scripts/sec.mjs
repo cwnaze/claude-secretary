@@ -23,6 +23,7 @@ import { hostingConfig, checkServe, validateHostingValues, hashPassword, createA
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
 import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList, ownAddresses, bareAddress, inboxKeyFor, emailDraftOnly, DraftOnlyError } from './lib/email.mjs';
 import { parseArgs } from './lib/args.mjs';
+import { sendEmail, draftEmail } from './lib/mailbox.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD, validAddress, addrList } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
 import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs, otherJobsWarning, removeOtherJob, connectorLoginWarnings } from './lib/schedule.mjs';
@@ -986,63 +987,34 @@ async function emailCommand(cfg, sub, rest, flags) {
       case 'draft': {
         // A draft note in the vault, for any inbox (connector inboxes whose tool can't draft,
         // Resend, which has no drafts). Never sends, so it works in draft-only mode and from chat.
+        // The same code saves drafts from the dashboard inbox (lib/mailbox.mjs draftEmail).
         const one = (k) => (flags[k] === undefined || flags[k] === true ? '' : String(flags[k]).trim());
-        const to = addrList(flags.to); const cc = addrList(flags.cc);
-        if (!to.length) throw new Error('--to is required (one address, or several separated by commas)');
-        for (const a of [...to, ...cc]) if (!validAddress(a)) throw new Error(`"${a}" is not an email address`);
-        if (to.length + cc.length > 50) throw new Error('A draft can have at most 50 recipients');
-        const subject = one('subject');
-        if (!subject) throw new Error('--subject is required');
-        const inReplyTo = one('in-reply-to');
-        for (const [k, v] of [['subject', subject], ['in-reply-to', inReplyTo]]) {
-          if (v.length > 300 || /[\u0000-\u001f\u007f]/.test(v)) throw new Error(`--${k} must be one line of up to 300 characters`);
-        }
         let text = one('text');
         if (flags['body-file']) text = fs.readFileSync(String(flags['body-file']), 'utf8');
         if (flags.stdin) text = readStdin();
-        if (!String(text).trim()) throw new Error('The draft needs a body: --text, --body-file or --stdin');
-        const all = inboxes(s);
-        const inbox = flags.inbox !== undefined ? pickInbox(s, flags.inbox, { api: false }) : (all.length ? defaultInbox(s) : null);
-        const fields = { to: to.join(', '), ...(cc.length ? { cc: cc.join(', ') } : {}), subject, channel: 'email', status: 'draft' };
-        if (inReplyTo) fields.in_reply_to = inReplyTo;
-        if (inbox && !inbox.legacy) fields.inbox = inbox.name;
-        // The same draft made in the email tool too (#120), e.g. gmail:<draft id>: the note is what
-        // Needs your input shows; the dashboard links to it there.
-        const external = one('external');
-        if (external) {
-          if (!/^[a-z][a-z0-9_-]{0,30}:[A-Za-z0-9_.:-]{1,200}$/.test(external)) throw new Error('--external must look like gmail:<draft id>');
-          fields.external = external;
-        }
-        const f = createNote(cfg, { type: 'draft', title: subject, fields, body: String(text) });
-        const rel = path.relative(cfg.vault, f);
-        logAction(cfg, { action: 'draft_email', target: to.join(', '), summary: `${subject} (${rel})`, status: 'drafted' });
-        out({ drafted: true, sent: false, note: rel, to, cc: cc.length ? cc : undefined, subject, inbox: inbox?.name || undefined, in_reply_to: inReplyTo || undefined, email_mode: emailDraftOnly(s) ? 'draft_only' : 'normal' });
+        const r = draftEmail(cfg, { inbox: flags.inbox === undefined ? '' : flags.inbox, to: flags.to, cc: flags.cc, subject: one('subject'), text, inReplyTo: one('in-reply-to'), external: one('external') });
+        delete r.updated;
+        out(r);
         return;
       }
       case 'send': {
         // Checked first, before any other validation: in draft-only mode nothing about a send runs.
+        // The same code sends from the dashboard inbox (lib/mailbox.mjs sendEmail).
         if (emailDraftOnly(s)) throw gateExit(new GateError(3, 'draft_only', 'send_email', 'off', new DraftOnlyError().message));
-        const inbox = pickInbox(s, flags.inbox);
-        const backend = API_BACKENDS[inbox.provider];
         let text = flags.text && flags.text !== true ? String(flags.text) : '';
         if (flags['body-file']) text = fs.readFileSync(String(flags['body-file']), 'utf8');
         if (flags.stdin) text = readStdin();
-        const payload = buildSendPayload({
-          from: backend.from(inbox), to: flags.to, cc: flags.cc, bcc: flags.bcc, replyTo: flags['reply-to'],
-          subject: flags.subject === true ? '' : flags.subject, text, html: flags.html && flags.html !== true ? String(flags.html) : '',
-        });
-        if (flags['dry-run']) { out({ dry_run: true, inbox: inbox.name, backend: inbox.provider, permission_send_email: permission(s, 'send_email'), email: payload }); return; }
-        gate(cfg, 'send_email', flags);
-        const client = backend.client(cfg, inbox);
-        const target = payload.to.join(', ');
-        const via = inbox.legacy ? inbox.provider : `${inbox.provider}, inbox ${inbox.name}`;
         let r;
-        try { r = await client.send(payload); } catch (e) {
-          logAction(cfg, { action: 'send_email', target, summary: inbox.legacy ? payload.subject : `${payload.subject} (inbox ${inbox.name})`, status: `failed (${e.status ?? 'error'})` });
-          throw e;
-        }
-        logAction(cfg, { action: 'send_email', target, summary: `${payload.subject} (${via} ${r?.id || '?'})` });
-        out({ sent: true, id: r?.id, inbox: inbox.name, from: payload.from, to: payload.to, cc: payload.cc, bcc: payload.bcc, subject: payload.subject }); return;
+        try {
+          r = await sendEmail(cfg, {
+            inbox: flags.inbox, to: flags.to, cc: flags.cc, bcc: flags.bcc, replyTo: flags['reply-to'],
+            subject: flags.subject === true ? '' : flags.subject, text, html: flags.html && flags.html !== true ? String(flags.html) : '',
+            confirmed: !!flags.confirmed, dryRun: !!flags['dry-run'],
+          });
+        } catch (e) { throw gateExit(e); }
+        if (r.dry_run) { out({ dry_run: true, inbox: r.inbox.name, backend: r.inbox.provider, permission_send_email: permission(s, 'send_email'), email: r.payload }); return; }
+        const payload = r.payload;
+        out({ sent: true, id: r.id, inbox: r.inbox.name, from: payload.from, to: payload.to, cc: payload.cc, bcc: payload.bcc, subject: payload.subject }); return;
       }
       case 'list': {
         const limit = flags.limit === undefined ? 20 : Number(flags.limit);

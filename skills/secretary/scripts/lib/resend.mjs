@@ -49,7 +49,14 @@ export const addrList = (v) => (Array.isArray(v) ? v : v === undefined || v === 
   .map((x) => String(x).trim()).filter(Boolean);
 
 // Builds the POST /emails body. Throws on anything Resend would reject, before any network call.
-export function buildSendPayload({ from, to, cc, bcc, replyTo, subject, text, html }) {
+// Reply threading headers (In-Reply-To / References): message ids only, one line each.
+const MSG_IDS = /^(<[^\s<>]{1,300}>)( <[^\s<>]{1,300}>){0,49}$/;
+export const SEND_HEADERS = ['In-Reply-To', 'References'];
+// Attachments sent inline as base64 (or, for a forward, a Resend download link to fetch from).
+export const ATTACHMENT_LIMITS = { count: 10, bytes: 10 * 1024 * 1024 };
+const FILENAME = /^[^/\\\u0000-\u001f\u007f]{1,200}$/;
+
+export function buildSendPayload({ from, to, cc, bcc, replyTo, subject, text, html, headers, attachments }) {
   const p = { from: String(from || '').trim(), to: addrList(to), subject: String(subject ?? '').trim() };
   if (!p.from) throw new Error('No sender: set resend_from (e.g. "Your Name <you@your-domain.com>") with `sec init --set resend_from=...`');
   if (!validAddress(p.from)) throw new Error(`resend_from "${p.from}" is not an email address`);
@@ -65,6 +72,37 @@ export function buildSendPayload({ from, to, cc, bcc, replyTo, subject, text, ht
   for (const [k, v] of Object.entries(lists)) if (v.length) p[k] = v;
   if (text) p.text = String(text);
   if (html) p.html = String(html);
+  if (headers && Object.keys(headers).length) {
+    for (const [k, v] of Object.entries(headers)) {
+      if (!SEND_HEADERS.includes(k)) throw new Error(`header ${k} is not allowed`);
+      if (!MSG_IDS.test(String(v))) throw new Error(`header ${k} must be message ids like <id@host>`);
+    }
+    p.headers = { ...headers };
+  }
+  if (attachments?.length) {
+    if (attachments.length > ATTACHMENT_LIMITS.count) throw new Error(`At most ${ATTACHMENT_LIMITS.count} attachments`);
+    let bytes = 0;
+    p.attachments = attachments.map((a) => {
+      if (!FILENAME.test(String(a?.filename || ''))) throw new Error('Each attachment needs a plain file name');
+      const out = { filename: String(a.filename) };
+      if (a.path) {
+        const u = new URL(String(a.path));
+        if (u.protocol !== 'https:' || u.username || u.password) throw new Error('An attachment link must be https');
+        out.path = u.href;
+      } else {
+        const c = String(a.content || '');
+        if (!c || !/^[A-Za-z0-9+/]+={0,2}$/.test(c)) throw new Error(`${a.filename}: content must be base64`);
+        bytes += Math.floor((c.length * 3) / 4);
+        out.content = c;
+      }
+      if (a.content_type) {
+        if (!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(String(a.content_type))) throw new Error(`${a.filename}: bad content type`);
+        out.content_type = String(a.content_type);
+      }
+      return out;
+    });
+    if (bytes > ATTACHMENT_LIMITS.bytes) throw new Error(`Attachments can total at most ${ATTACHMENT_LIMITS.bytes / 1024 / 1024} MB`);
+  }
   return p;
 }
 
@@ -133,6 +171,11 @@ export function createResend({ key, fetch: fetchImpl = globalThis.fetch, base = 
     getSent: (id) => {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(id || ''))) throw new Error('Not a Resend email id');
       return call('GET', `/emails/${encodeURIComponent(id)}`);
+    },
+    // Attachments of a received email, each with a signed download_url that expires (#mail).
+    listReceivedAttachments: (id) => {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(id || ''))) throw new Error('Not a Resend email id');
+      return call('GET', `/emails/receiving/${encodeURIComponent(id)}/attachments`, { query: { limit: 100 } });
     },
     getReceived: (id) => {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(id || ''))) throw new Error('Usage: email read <id> (an id from `sec email list`)');

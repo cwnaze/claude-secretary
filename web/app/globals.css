@@ -137,6 +137,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 ul, ol { list-style: none; }
 code { font: 400 0.86em/1.4 var(--mono); padding: 1px 6px; border-radius: 6px; background: var(--ground); border: 1px solid var(--seam); color: var(--headline); overflow-wrap: anywhere; }
 em { font-style: italic; }
+/* Keys named on the page (the Inbox shortcuts). */
+kbd {
+  display: inline-block; min-width: 1.6em; padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px;
+  background: var(--ground); color: var(--headline); font: 400 11px/1.4 var(--mono); letter-spacing: 0; text-align: center; text-transform: none;
+}
 
 html { scrollbar-color: var(--seam) transparent; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
