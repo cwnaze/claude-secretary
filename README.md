@@ -48,7 +48,7 @@ get lost, a calendar that gets planned rather than just read, and a dashboard to
 | **Meetings** | Prep briefs and agendas, minutes, decisions, and action items that become follow-ups. |
 | **Follow-ups** | To-dos, promises you made, and things you're waiting on, with nudges and a weekly review. |
 | **Contacts** | A person note for everyone you email with, birthdays, last contact and keep-in-touch reminders. |
-| **Expenses** | Receipts, reimbursements, invoices and a monthly budget, with a spending donut, budget rings, savings goals and optional bank sync through Plaid. |
+| **Expenses** | Receipts, reimbursements, invoices and a monthly budget, with a spending donut, budget bars, savings goals and optional bank sync through Plaid. |
 | **Study** | For students: exams found on your calendar, study blocks booked before each one, missed sessions moved, grades and a what-if calculator. |
 | **Time** | Start and Finish on each block. Secretary learns how long each kind of task really takes, sizes new blocks from it, and offers to pull the next task in when you finish early. An optional day plan accounts for every minute from wake to bed. |
 | **Dashboard** | A local web dashboard with a chat you can type or talk to, read-aloud briefings, and every feature set up from one Settings page. |
@@ -118,7 +118,8 @@ and asks. After your yes it:
    `~/.claude-secretary.json`, and folders for new note types are created.
 
 Your notes, settings values and keys are kept, and running it again changes nothing. Then run
-`/reload-plugins` in any open Claude Code session.
+`/reload-plugins` in any open Claude Code session. A running dashboard is restarted through its
+launchd agent or systemd unit; one you started by hand needs `sec ui restart` ([details](docs/hosting.md#after-an-update)).
 
 | Command | What it does |
 |---|---|
@@ -203,8 +204,8 @@ follow your permission: on *Ask* you get **Confirm** and **Cancel**, and nothing
 confirm.
 
 **Read aloud.** Briefings, the triage and each chat reply can be read to you with your browser's
-voices (free, the default), a local [Kokoro](https://github.com/remsky/Kokoro-FastAPI) server
-(free) or ElevenLabs (your own key), falling back in that order if one fails.
+voices (free, the default), Kokoro on your own computer (free: engram's voices, a Kokoro server, or a
+built-in Kokoro after a one-time download) or ElevenLabs (your own key), falling back in that order if one fails.
 
 The dashboard only listens on 127.0.0.1, and every write is one narrow action that runs the same
 code and permission check as the matching `sec` command. To use it from your phone, host it behind

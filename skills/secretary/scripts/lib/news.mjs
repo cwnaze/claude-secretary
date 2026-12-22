@@ -117,9 +117,25 @@ export function gdeltUrl(base, query, { hours = 24, max = 250 } = {}) {
   return u.href;
 }
 
+// reason: slow (timed out), rate (asked to slow down), busy (5xx), unreachable (no connection), error.
 class NewsFetchError extends Error {
-  constructor(message, { retry = false, waitMs = 0 } = {}) { super(message); this.retry = retry; this.waitMs = waitMs; }
+  constructor(message, { retry = false, waitMs = 0, reason = 'error' } = {}) { super(message); this.retry = retry; this.waitMs = waitMs; this.reason = reason; }
 }
+
+// Topics with no keywords, only a country filter: the heaviest queries for GDELT, fetched last (#130).
+export const BROAD = new Set(['us', 'world']);
+
+// Why a topic is unavailable, in the words of the brief's line.
+const WHY = {
+  slow: 'GDELT was too slow to answer',
+  rate: 'GDELT asked for fewer requests',
+  busy: 'GDELT was busy',
+  unreachable: "GDELT couldn't be reached",
+  time: 'the time for news ran out before these',
+  error: "GDELT didn't return news",
+};
+const joinAnd = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+const agoText = (ms) => { const h = Math.round(ms / 3600000); return h < 1 ? 'under an hour old' : h < 48 ? `${h} h old` : `${Math.round(h / 24)} days old`; };
 
 const clip = (t, n = 160) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
@@ -135,7 +151,7 @@ export function parseArticles(text) {
   let body;
   try { body = JSON.parse(text); } catch {
     const msg = clip(text, 200);
-    if (/limit requests|too many|rate/i.test(msg)) throw new NewsFetchError('GDELT asked to slow down', { retry: true, waitMs: 5000 });
+    if (/limit requests|too many|rate/i.test(msg)) throw new NewsFetchError('GDELT asked to slow down', { retry: true, waitMs: 5000, reason: 'rate' });
     throw new NewsFetchError(`GDELT didn't return news: ${msg || 'empty answer'}`);
   }
   const arts = Array.isArray(body?.articles) ? body.articles : [];
@@ -162,15 +178,17 @@ async function fetchOnce(url, { timeoutMs, fetchImpl }) {
   try {
     res = await fetchImpl(url, { signal: ac.signal, headers: { accept: 'application/json', 'user-agent': 'claude-secretary (news recap)' } });
   } catch (e) {
-    throw new NewsFetchError(ac.signal.aborted ? `GDELT didn't answer within ${Math.round(timeoutMs / 1000)} s` : `couldn't reach GDELT (${clip(e?.cause?.code || e?.message, 60)})`, { retry: true, waitMs: 5000 });
+    throw ac.signal.aborted
+      ? new NewsFetchError(`GDELT didn't answer within ${Math.round(timeoutMs / 1000)} s`, { retry: true, waitMs: 5000, reason: 'slow' })
+      : new NewsFetchError(`couldn't reach GDELT (${clip(e?.cause?.code || e?.message, 60)})`, { retry: true, waitMs: 5000, reason: 'unreachable' });
   } finally { clearTimeout(t); }
   let text = '';
-  try { text = await res.text(); } catch { throw new NewsFetchError('GDELT stopped mid-answer', { retry: true, waitMs: 5000 }); }
+  try { text = await res.text(); } catch { throw new NewsFetchError('GDELT stopped mid-answer', { retry: true, waitMs: 5000, reason: 'unreachable' }); }
   if (res.status === 429) {
     const ra = Number(res.headers.get('retry-after'));
-    throw new NewsFetchError('GDELT is rate-limiting requests', { retry: true, waitMs: Number.isFinite(ra) && ra > 0 ? Math.min(ra, 30) * 1000 : 5000 });
+    throw new NewsFetchError('GDELT is rate-limiting requests', { retry: true, waitMs: Number.isFinite(ra) && ra > 0 ? Math.min(ra, 30) * 1000 : 5000, reason: 'rate' });
   }
-  if (res.status >= 500) throw new NewsFetchError(`GDELT answered ${res.status}`, { retry: true, waitMs: 5000 });
+  if (res.status >= 500) throw new NewsFetchError(`GDELT answered ${res.status}`, { retry: true, waitMs: 5000, reason: 'busy' });
   if (!res.ok) throw new NewsFetchError(`GDELT answered ${res.status}: ${clip(text, 120)}`);
   return parseArticles(text);
 }
@@ -274,7 +292,7 @@ export function pickStories(stories, n) {
 
 // ---------- the recap ----------
 
-// opts: { refresh, hours, deadlineMs, now, fetchImpl, sleep, env, spacingMs, timeoutMs, retries }
+// opts: { refresh, cacheOnly, hours, deadlineMs, now, fetchImpl, sleep, env, spacingMs, timeoutMs, retries }
 export async function newsRecap(settings, opts = {}) {
   const env = opts.env ?? process.env;
   const now = opts.now ?? Date.now;
@@ -303,55 +321,97 @@ export async function newsRecap(settings, opts = {}) {
   };
   if (!newsOn(settings)) return { ...out, enabled: false, topics: [] };
 
-  for (const topic of newsTopics(settings)) {
+  // Every topic's cache first; then the ones that need GDELT are fetched in passes (#130): each is
+  // tried once before any is tried again, broad topics (no keywords: slowest for GDELT) last, and each
+  // request's timeout is its fair share of the time left, so one slow topic can't use up every
+  // other topic's time.
+  const topics = newsTopics(settings);
+  const rows = topics.map((topic) => {
     const f = cacheFile(topic.query, hours);
     const cached = readCache(f);
-    const age = cached ? now() - Date.parse(cached.fetched_at) : Infinity;
-    let articles = null; let status = 'ok'; let error; let fetchedAt;
-
-    if (cached && !opts.refresh && age < freshMs) { articles = cached.articles; fetchedAt = cached.fetched_at; status = 'cached'; }
-    else {
-      for (let attempt = 0; attempt <= retries; attempt++) {
-        const wait = Math.max(0, lastRequest() + spacingMs - now());
-        if (now() + wait + 1000 > deadline) { error = error ?? 'ran out of time for news'; break; }
-        if (wait) await sleep(wait);
-        const t = now(); markRequest(t);
-        try {
-          articles = await fetchOnce(gdeltUrl(base, topic.query, { hours }), { timeoutMs: Math.max(1000, Math.min(timeoutMs, deadline - t)), fetchImpl });
-          fetchedAt = new Date(now()).toISOString();
-          writeCache(f, topic.query, articles, now());
-          error = undefined;
-          break;
-        } catch (e) {
-          error = e.message;
-          if (!e.retry || attempt === retries) break;
-          const back = Math.max(e.waitMs || 0, 5000 * (attempt + 1));
-          if (now() + back + 1000 > deadline) break;
-          await sleep(back);
-        }
-      }
-      if (!articles && cached && age < staleMs) { articles = cached.articles; fetchedAt = cached.fetched_at; status = 'stale'; }
-      else if (!articles) status = 'unavailable';
+    return { topic, f, cached, age: cached ? now() - Date.parse(cached.fetched_at) : Infinity, articles: null, status: 'ok', error: undefined, fetchedAt: undefined, retry: true, waitMs: 0 };
+  });
+  const todo = [];
+  for (const r of rows) {
+    if (r.cached && !opts.refresh && r.age < freshMs) { r.articles = r.cached.articles; r.fetchedAt = r.cached.fetched_at; r.status = 'cached'; }
+    else if (opts.cacheOnly) {
+      // The dashboard's News tab (#105): only what an earlier brief or `sec news` already fetched,
+      // up to the same 36 hours. Never a GDELT request.
+      if (r.cached && r.age < staleMs) { r.articles = r.cached.articles; r.fetchedAt = r.cached.fetched_at; r.status = 'cached'; }
+      else r.status = 'not_cached';
+    } else todo.push(r);
+  }
+  todo.sort((a, b) => Number(BROAD.has(a.topic.key)) - Number(BROAD.has(b.topic.key)));
+  for (let pass = 0; pass <= retries; pass++) {
+    const due = todo.filter((r) => !r.articles && r.retry);
+    if (!due.length) break;
+    if (pass > 0) {
+      const back = Math.max(...due.map((r) => r.waitMs || 0), 5000 * pass);
+      if (now() + back + 1000 > deadline) break; // they keep their last error
+      await sleep(back);
     }
+    for (let i = 0; i < due.length; i++) {
+      const r = due[i];
+      const wait = Math.max(0, lastRequest() + spacingMs - now());
+      const left = deadline - now() - wait;
+      if (left < 1000) { for (const x of due.slice(i)) if (!x.articles && !(pass > 0 && x.error)) { x.error = 'ran out of time for news'; x.reason = 'time'; } break; }
+      if (wait) await sleep(wait);
+      const t = now(); markRequest(t);
+      // This topic's share of what's left, after the spacing the others still need.
+      const others = due.length - i - 1;
+      const share = (deadline - t - others * spacingMs) / (others + 1);
+      try {
+        r.articles = await fetchOnce(gdeltUrl(base, r.topic.query, { hours }), { timeoutMs: Math.max(1000, Math.min(timeoutMs, share, deadline - t)), fetchImpl });
+        r.fetchedAt = new Date(now()).toISOString();
+        writeCache(r.f, r.topic.query, r.articles, now());
+        r.error = undefined;
+      } catch (e) {
+        r.error = e.message; r.retry = !!e.retry; r.waitMs = e.waitMs || 0; r.reason = e.reason || 'error';
+      }
+    }
+  }
+  for (const r of todo) {
+    if (r.articles) continue;
+    // GDELT didn't answer: the last good result, whatever its age, labelled with when it's from.
+    if (r.cached) { r.articles = r.cached.articles; r.fetchedAt = r.cached.fetched_at; r.status = 'stale'; }
+    else r.status = 'unavailable';
+  }
 
+  for (const { topic, articles, status, error, fetchedAt, reason } of rows) {
     const entry = { key: topic.key, label: topic.label, custom: topic.custom, status };
+    if (error && status !== 'ok' && status !== 'cached') entry.reason = reason || 'error';
     if (fetchedAt) entry.fetched_at = fetchedAt;
     if (error) entry.error = error;
     if (articles) {
+      // Stories from the hours before the copy was fetched (an old copy keeps its own window).
       const cutoff = Date.parse(fetchedAt) - hours * 3600000;
       const recent = articles.filter((a) => !a.seen || Date.parse(a.seen) >= cutoff);
       const stories = groupStories(recent, table.ratings);
       const mix = { left: 0, center: 0, right: 0, unrated: 0 };
-      for (const a of recent) { const r = ratingFor(a.domain, table.ratings); mix[r ? BUCKET[r] : 'unrated']++; }
+      for (const a of recent) { const rt = ratingFor(a.domain, table.ratings); mix[rt ? BUCKET[rt] : 'unrated']++; }
       Object.assign(entry, { articles: recent.length, lean_mix: mix, stories: pickStories(stories, perTopic) });
     } else entry.stories = [];
     out.topics.push(entry);
   }
 
-  const down = out.topics.filter((t) => t.status === 'unavailable').map((t) => t.label);
-  const stale = out.topics.filter((t) => t.status === 'stale').map((t) => t.label);
+  const down = out.topics.filter((t) => t.status === 'unavailable');
+  const stale = out.topics.filter((t) => t.status === 'stale');
   out.enabled = true;
-  if (down.length) out.unavailable_line = `News unavailable right now for ${down.join(', ')}: GDELT didn't answer. It's often busy; the next brief tries again.`;
-  if (stale.length) out.stale_line = `Older news for ${stale.join(', ')}: GDELT didn't answer, so this is from the last good check.`;
+  if (opts.cacheOnly) {
+    out.cache_only = true;
+    const none = out.topics.filter((t) => t.status === 'not_cached').map((t) => t.label);
+    if (none.length) out.not_cached_line = `Nothing saved yet for ${none.join(', ')}: the next morning brief (or \`sec news\`) fetches it.`;
+  }
+  if (down.length) {
+    // One clause per reason, in the order they first appear: "US news and AI (GDELT was too slow to answer)".
+    const groups = new Map();
+    for (const d of down) { const w = WHY[d.reason] || WHY.error; groups.set(w, [...(groups.get(w) || []), d.label]); }
+    const parts = [...groups].map(([w, labels]) => `${joinAnd(labels)} (${w})`);
+    out.unavailable_line = `News unavailable right now for ${parts.join('; ')}. The next brief tries again.`;
+  }
+  if (stale.length) {
+    const at = now();
+    out.stale_line = `Older news for ${joinAnd(stale.map((x) => `${x.label} (${agoText(at - Date.parse(x.fetched_at))})`))}: GDELT didn't answer this time, so ${stale.length === 1 ? 'this is' : 'these are'} from the last good check.`;
+  }
   return out;
 }

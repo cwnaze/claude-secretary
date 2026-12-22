@@ -26,7 +26,7 @@ a.total { color: var(--accent); }
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 14px;
   padding: 12px 0; border-top: 1px solid var(--seam);
 }
-.h2 + ul > .line:first-child, .h2 + .line { border-top: 0; }
+.h2 + ul > .line:first-child, .h2 + .line, summary + ul > .line:first-child { border-top: 0; }
 .who { min-width: 0; }
 .who b { display: block; font-weight: 600; color: var(--body); overflow-wrap: anywhere; }
 .who a { text-decoration: none; }
@@ -75,3 +75,39 @@ p.sub { margin-top: 8px; }
   .thread { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .action { text-align: left; }
 }
+
+/* Review draft (#120): the draft in full, headers as a readout, the body as written. */
+.review { border-color: color-mix(in srgb, var(--accent) 45%, var(--seam)); }
+.review .h2 button { margin-left: auto; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.headers { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 10px 0 14px; }
+.headers dt { font: 400 11px/1.9 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.headers dd { margin: 0; color: var(--body); overflow-wrap: anywhere; }
+.body { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 68ch; padding: 14px 16px; border-radius: 12px; background: var(--ground); color: var(--body); line-height: 1.55; max-height: 28rem; overflow: auto; }
+.reviewActs { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 14px; }
+.sub[data-tone='ok'] { color: var(--ok); }
+.sub[data-tone='alert'] { color: var(--alert); }
+.review .h2:focus { outline: none; }
+
+/* Row actions (#123): Done/Sent as quiet text, × to put it away. */
+.acts { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.rowDone { font-size: 13px; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; background: none; border: 0; padding: 4px 2px; cursor: pointer; }
+.rowDone:hover { color: var(--headline); }
+.rowX { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 0; background: none; color: var(--muted); cursor: pointer; transition: background-color 160ms var(--ease), color 160ms var(--ease); }
+.rowX:hover { background: var(--seam); color: var(--headline); }
+.rowDone[data-error], .rowX[data-error] { color: var(--alert); }
+.rowDone[aria-disabled='true'], .rowX[aria-disabled='true'] { opacity: 0.5; cursor: progress; }
+.rowErr { flex-basis: 100%; font-size: 12.5px; color: var(--alert); text-align: right; }
+.acts { flex-wrap: wrap; justify-content: flex-end; }
+/* Earlier triages open in place (#123). */
+.past { display: flex; flex-direction: column; }
+.pastOne { border-top: 1px solid var(--seam); }
+.pastOne > summary { cursor: pointer; padding: 12px 0; display: flex; align-items: center; color: var(--accent); }
+.pastOne > summary::before { flex: none; margin-right: 12px; }
+.pastOne > summary:hover b { color: var(--accent); }
+.pastBody { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 18px 20px; }
+
+/* Open in inbox (#149). */
+.openIn { font-size: 14px; }
+.openIn a { color: var(--accent); }
+.openHint { font-size: 13px; color: var(--muted); }
+.openHint a { color: var(--muted); text-decoration: underline; }

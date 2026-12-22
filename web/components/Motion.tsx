@@ -107,6 +107,10 @@ function sweep() { for (const [el, f] of fields) if (!el.isConnected || !f.canva
 // Page roots already made by stars: a refetch that flips aria-busy on the same page doesn't redo it.
 const arrived = new WeakSet<Element>();
 function arrive(page: Element) { if (arrived.has(page)) return; arrived.add(page); materializePage(page); }
+// Folds that were inserted already open (Settings' first section, or the one in the URL hash).
+// The browser fires their toggle event too, but the page's materialize already forms their
+// content, so a second reveal on top of it would be a double entrance (#65).
+const born = new WeakSet<Element>();
 
 const OK = '.outcome[data-tone="ok"], [role="status"] > [data-tone="ok"]';
 
@@ -142,6 +146,8 @@ export function Motion() {
           el.querySelectorAll?.<HTMLElement>('[data-rows]').forEach(adopt);
           if (!ok) ok = el.matches(OK) ? el : el.querySelector(OK);
           if (el.tagName !== 'CANVAS') { if (el.matches('main .empty')) drift(el); el.querySelectorAll?.<HTMLElement>('main .empty').forEach(drift); }
+          if (el.matches('details[open]')) born.add(el);
+          el.querySelectorAll?.('details[open]').forEach((d) => born.add(d));
         });
       }
       sweep();
@@ -183,7 +189,9 @@ export function Motion() {
     };
     const onToggle = (e: Event) => {
       const d = e.target;
-      if (!(d instanceof HTMLDetailsElement) || !d.open || still()) return;
+      if (!(d instanceof HTMLDetailsElement)) return;
+      // The mutation observer runs before this queued event, so a fold that mounted open is known.
+      if (born.delete(d) || !d.open || still()) return;
       parts(d).forEach((p, i) => p.animate(
         [{ opacity: 0, transform: 'translateY(-6px)', clipPath: 'inset(0 0 100% 0)' }, { opacity: 1, transform: 'none', clipPath: 'inset(0 0 0 0)' }],
         { duration: 320, delay: i * 30, easing: EASE, fill: 'backwards' },

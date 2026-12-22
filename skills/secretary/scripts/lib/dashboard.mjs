@@ -5,15 +5,18 @@ import path from 'node:path';
 import { findNotes } from './vault.mjs';
 import { readNoteText } from './yaml.mjs';
 import { ACTIONS, permission } from './config.mjs';
-import { inboxes } from './email.mjs';
+import { inboxes, inboxLink } from './email.mjs';
 import { collectEvents } from './calendar.mjs';
 import { connectorStatus } from './connector-cal.mjs';
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './tz.mjs';
 import { timeStats, kindOf, dashboardTimelog } from './timelog.mjs';
-import { planDay, dayPlanningOn } from './dayplan.mjs';
+import { planDay, dayPlanningOn, isRoutineItem } from './dayplan.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, logRows, nextBirthday, isRemovedExpense } from './views.mjs';
-import { plaidSummary } from './plaid.mjs';
-import { speakable, MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
+import { plaidSummary, plaidMoney } from './plaid.mjs';
+import { incomePicture, budgetPlan, reallocate, DEFAULT_PRIORITY } from './budgetplan.mjs';
+import { MAX_TEXT as MAX_SPOKEN } from './tts.mjs';
+import { briefingSpeech, spokenTriage, withoutSpokenSection } from './speech-script.mjs';
+import { dismissedKeys, rowKey } from './held.mjs';
 
 // First prose paragraph of a note body: skips headings, callouts, lists and embeds.
 export function leadParagraph(body) {
@@ -54,15 +57,21 @@ function datedNotes(cfg, type, prefix, date) {
 }
 const latestDated = (cfg, type, prefix, date) => datedNotes(cfg, type, prefix, date)[0] || null;
 
-// The latest briefing on or before `date`. `spoken` is the whole brief as plain words, for Read aloud
-// (lib/tts.mjs speakable()); with full: true, `text` is the note's whole body (for `sec speak`).
+// The latest briefing on or before `date`. `spoken` is what Read aloud says (#109): the brief's own
+// "Read aloud" callout when it has one, else a script made from its sections (lib/speech-script.mjs).
+// The callout is left out of `body`, so the page doesn't show it twice. With full: true, `text` is the
+// note's whole body.
 export function latestBriefing(cfg, date, { full = false } = {}) {
   const hit = latestDated(cfg, 'briefing', 'Briefing', date);
   if (!hit) return null;
   const body = noteBody(cfg, hit.n);
-  const spoken = body ? speakable(body).slice(0, MAX_SPOKEN) : null;
-  return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: body ? leadParagraph(body) : null, body: body ? briefingRest(body) : null, spoken: spoken || null, ...(full ? { text: body || '' } : {}) };
+  const spoken = body ? briefingSpeech(body, { settings: cfg.settings, data: { kind: hit.n.kind, date: hit.n.date ?? hit.d }, title: hit.n.title, isRoutine: (t, n) => isRoutineItem({ title: t, location: n }, cfg.settings) }).slice(0, MAX_SPOKEN) : null;
+  const shown = body ? withoutSpokenSection(body) : null;
+  return { title: hit.n.title, date: hit.d, created: hit.n.created ? String(hit.n.created) : null, path: hit.n.path, summary: shown ? leadParagraph(shown) : null, body: shown ? briefingRest(shown) : null, spoken: spoken || null, ...(full ? { text: body || '' } : {}) };
 }
+
+// What Read aloud says for a triage note: its buckets as sentences, times and symbols in words.
+export const triageSpeech = (body, today) => spokenTriage(triageBuckets(body, Infinity), { lead: leadParagraph(body) || '', today });
 
 // ---------- inbox triage ----------
 
@@ -115,7 +124,10 @@ export function triageBuckets(body, limit = 5) {
       ? sec.rows.map((r) => ({ from: r[iFrom] || '', subject: r[iSubj] || '', summary: r[iSum] || '', ...(iAct >= 0 && r[iAct] ? { action: r[iAct] } : {}), ...(iBox >= 0 && r[iBox] ? { inbox: r[iBox] } : {}) }))
       : sec.items.map((x) => ({ from: '', subject: x, summary: '' }));
     const count = items.length || headingCount(sec.heading) || textCount(sec.text);
-    out.push({ name: b[0], count, items: items.slice(0, limit) });
+    // What the bucket says when it lists no threads (#149): "5 threads (personal): promos from three stores…".
+    const said = plain(sec.text).trim();
+    const note = !items.length && said && !/^(none|no|nothing)\b/i.test(said) ? said.replace(/^\d{1,4}\s+(threads?|emails?|messages?)\s*(\([^)]*\))?\s*:?\s*/i, '').slice(0, 300) : '';
+    out.push({ name: b[0], count, items: items.slice(0, limit), ...(note ? { note } : {}) });
   }
   return out.sort((a, b) => BUCKETS.findIndex(([n]) => n === a.name) - BUCKETS.findIndex(([n]) => n === b.name));
 }
@@ -223,6 +235,18 @@ function typicalLengths(cfg) {
 // (#77); `refresh` downloads them now (the Refresh button, after a connector edit, #74).
 export const HOME_FEED_TTL_MS = 60000;
 
+// Minutes for a local "YYYY-MM-DDTHH:MM" time, for gaps between two of them (both read the same way).
+const localMin = (t) => { const ms = Date.parse(`${String(t || '').slice(0, 16)}:00Z`); return Number.isNaN(ms) ? NaN : ms / 60000; };
+
+// A blocked send that names its recipients ("blocked by guard (to a@x.com)") and is followed, within
+// 30 minutes, by a draft to one of them: the draft stands for it (#122). No recipients, no match.
+function draftedInstead(r, later) {
+  const to = /\(to ([^)]+)\)$/.exec(r.summary || '')?.[1]?.toLowerCase().split(/,\s*/).filter(Boolean) || [];
+  if (!to.length) return false;
+  return later.some((x) => x.action === 'draft_email' && localMin(x.when) - localMin(r.when) <= 30
+    && String(x.target || '').toLowerCase().split(/,\s*/).some((a) => to.includes(a)));
+}
+
 export async function homeData(cfg, { date = null, now = Date.now(), refresh = false } = {}) {
   const st = cfg.settings; const tz = st.timezone;
   const day = date || todayIn(tz, now);
@@ -235,6 +259,8 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
   const log = logRows(cfg, day);
   const spend = expenseSummary(cfg, day.slice(0, 7));
+  // Blocked actions the user dismissed from Held for you (#107); Log.md still has them.
+  const dismissed = dismissedKeys(cfg);
 
   return {
     date: day,
@@ -256,16 +282,24 @@ export async function homeData(cfg, { date = null, now = Date.now(), refresh = f
     connector: connectorStatus(st, now), // calendar_backend: connector (#64): cache age, error, stale
     briefing: latestBriefing(cfg, day),
     triage: latestTriage(cfg, day),
-    drafts,
-    blocked: log.filter((r) => r.status === 'blocked'),
+    drafts: drafts.filter((d) => !dismissed.has(`draft:${d.path}`)),
+    // Where Open in inbox goes, per inbox (#149); only inboxes with a link.
+    inbox_links: inboxes(st).map((i) => ({ name: i.name, url: inboxLink(i) })).filter((x) => x.url),
+    // #147: a card or loan payment due within 7 days, or overdue, until it is put away.
+    debts_due: debtsDue(todayIn(tz, now)).filter((x) => !dismissed.has(`debt:${x.key}`)),
+    // A blocked send that was saved as a draft right after shows as that draft only (#122).
+    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))
+      // The log is in the order things happened, so "after" holds within the same minute too.
+      && !(r.action === 'send_email' && draftedInstead(r, log.slice(log.indexOf(r) + 1)))),
     sent_today: log.filter((r) => r.status === 'done').length,
-    followups: followupsDue(cfg, 0, day),
+    followups: (() => { const f = followupsDue(cfg, 0, day); return { ...f, due: f.due.filter((n) => !dismissed.has(`followup:${n.path}`)) }; })(),
     people: peopleDue(cfg, 7, day),
     invoices: invoicesDue(cfg, 7, day),
     spend,
     permissions: Object.fromEntries(ACTIONS.map((a) => [a, permission(st, a)])),
     // Minute-by-minute day plan (#70), only with day_planning: on.
-    ...(dayPlanningOn(st) ? { day_plan: await planDay(cfg, day, { events: cal.events }).catch((e) => ({ enabled: true, items: [], conflicts: [], error: e.message })) } : {}),
+    // Its conflicts go to Needs your input (#120); the plan itself is the calendar.
+    ...(dayPlanningOn(st) ? { day_plan: await planDay(cfg, day, { events: cal.events }).then((p) => ({ ...p, conflicts: (p.conflicts || []).filter((c) => !dismissed.has(`conflict:${c.id}`)), ...(p.change_id && dismissed.has(`conflict:${p.change_id}`) ? { changes_dismissed: true } : {}) })).catch((e) => ({ enabled: true, items: [], conflicts: [], error: e.message })) } : {}),
   };
 }
 
@@ -386,7 +420,46 @@ export function expensesData(cfg, { month = null, now = Date.now() } = {}) {
     goals_total_saved: summary.goals_total_saved,
     goal_warnings: summary.goal_warnings || [],
     bank_sync: bankSync(),
+    ...moneyPicture(cfg, { today, summary, cur }),
+    // #148: cover this month's over-budget categories from the least important ones with room.
+    reallocation: ym === today.slice(0, 7) ? reallocate(summary.categories, budgetPriority(st)) : null,
   };
+}
+
+export function budgetPriority(settings) {
+  const own = (Array.isArray(settings.budget_priority) ? settings.budget_priority : String(settings.budget_priority || '').split(','))
+    .map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  return own.length ? own : DEFAULT_PRIORITY;
+}
+
+function debtsDue(today) {
+  const m = plaidMoney();
+  if (!m) return [];
+  return m.debts.filter((x) => x.overdue || (x.due && daysBetween(today, x.due) <= 7))
+    .map((x) => ({ key: `${x.name}|${x.mask || ''}|${x.due || 'overdue'}`, name: maskNumbers(x.name), mask: x.mask, due: x.due, days: x.due ? daysBetween(today, x.due) : null, overdue: x.overdue, minimum: x.minimum, statement_balance: x.statement_balance, balance: x.balance, currency: x.currency }));
+}
+
+// Income, the plan built from it, debts, and deposits waiting for Claude (#145–#147). Only for the
+// current month's page; past months show what was.
+export function moneyPicture(cfg, { today, summary, cur }) {
+  const m = plaidMoney();
+  if (!m) return { income: null, plan: null, debts: [], credits_to_review: 0 };
+  const income = incomePicture(m.income, today);
+  // The regular limits, without this month's moves (#148): a plan never makes a one-month move permanent.
+  const limits = Object.fromEntries(summary.categories.map((c) => [c.category, c.regular_limit ?? c.limit]).filter(([, v]) => v));
+  // Average monthly spend per category over the three months before this one.
+  const history = {};
+  let ym = today.slice(0, 7);
+  for (let i = 0; i < 3; i++) {
+    ym = prevMonth(ym);
+    for (const c of expenseSummary(cfg, ym).categories) if (c.spent > 0) history[c.category] = r2((history[c.category] || 0) + c.spent / 3);
+  }
+  const goalsMonthly = r2(summary.goals.reduce((t, g) => t + (g.state !== 'reached' && Number(g.monthly_needed) > 0 ? Number(g.monthly_needed) : 0), 0));
+  const loanPayments = r2(m.debts.filter((d) => d.kind === 'loan' && d.minimum).reduce((t, d) => t + d.minimum, 0));
+  const plan = budgetPlan({ income, goalsMonthly, loanPayments, limits, history });
+  const debts = m.debts.map((d) => ({ ...d, name: maskNumbers(d.name), days: d.due ? daysBetween(today, d.due) : null }))
+    .sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999')) || (b.balance || 0) - (a.balance || 0));
+  return { income: { ...income, sources: income.sources.map((x) => ({ ...x, source: maskNumbers(x.source) })) }, plan, debts, statements: m.statements, credits_to_review: m.review };
 }
 
 // Linked banks and when they last synced, from the machine-local Plaid store. Names and last-4
@@ -427,11 +500,13 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   let triage = null;
   if (head) {
     const body = noteBody(cfg, head.n);
-    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [], spoken: body ? speakable(body).slice(0, MAX_SPOKEN) || null : null };
+    triage = { title: head.n.title, date: head.d, created: s(head.n.created) ?? null, path: head.n.path, summary: body ? leadParagraph(body) : null, buckets: body ? triageBuckets(body, Infinity) : [], spoken: body ? triageSpeech(body, head.d).slice(0, MAX_SPOKEN) || null : null };
   }
   const history = older.slice(0, 10).map(({ n, d }) => {
     const body = noteBody(cfg, n);
-    return { title: n.title, date: d, created: s(n.created) ?? null, path: n.path, counts: (body ? triageBuckets(body, 0) : []).map((b) => ({ name: b.name, count: b.count })) };
+    // The whole triage, so an earlier one reads on the page without Obsidian (#123).
+    const buckets = body ? triageBuckets(body, Infinity) : [];
+    return { title: n.title, date: d, created: s(n.created) ?? null, path: n.path, summary: body ? leadParagraph(body) : null, buckets, counts: buckets.map((b) => ({ name: b.name, count: b.count })) };
   });
 
   const drafts = findNotes(cfg, { type: 'draft', where: { status: 'draft|' } })
@@ -458,14 +533,16 @@ export function inboxData(cfg, { now = Date.now(), days = 14 } = {}) {
   owe.sort(byDue); waiting.sort(byDue);
 
   const log = outboundLog(cfg, since);
+  const dismissed = dismissedKeys(cfg);
 
   return {
     today, vault: path.basename(cfg.vault), root: cfg.root, days,
     permissions: { send_email: permission(st, 'send_email'), contact_people: permission(st, 'contact_people') },
-    inboxes: inboxes(st).map((i) => ({ name: i.name, provider: i.provider, addresses: i.addresses })),
-    triage, history, drafts,
-    followups: { owe, waiting },
-    blocked: log.filter((r) => r.status === 'blocked'),
+    inboxes: inboxes(st).map((i) => ({ name: i.name, provider: i.provider, addresses: i.addresses, url: inboxLink(i) })),
+    // Put away from Needs your input or here (#123): the same dismissals.
+    triage, history, drafts: drafts.filter((d) => !dismissed.has(`draft:${d.path}`)),
+    followups: { owe: owe.filter((f) => !dismissed.has(`followup:${f.path}`)), waiting: waiting.filter((f) => !dismissed.has(`followup:${f.path}`)) },
+    blocked: log.filter((r) => r.status === 'blocked' && !dismissed.has(rowKey(r))),
     sent: log.filter((r) => r.status === 'done'),
   };
 }

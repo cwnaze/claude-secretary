@@ -3,13 +3,16 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Headline, Loading, Message } from './Message';
-import { BankPanel } from './Bank';
 import { Ticker } from './Ticker';
-import { BudgetRings, SpendDonut } from './SpendChart';
+import { SpendDonut } from './SpendChart';
+import { BudgetPlanPanel, DebtsPanel, IncomeLine, ReallocateOffer } from './MoneyPlan';
+import { Outcome, RunButton, useAction } from './Action';
+import { andList } from './Fold';
 import { useApi } from '@/lib/useApi';
 import { obsidian } from '@/lib/obsidian';
-import { dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
-import type { BankSync, Category, Expense, ExpensesData, Goal, Invoice } from '@/lib/types';
+import { budgetUse } from '@/lib/spend';
+import { dayAndDate, dayTitle, money, monthName, relativeDay, shortDate } from '@/lib/time';
+import type { BankSync, Expense, ExpensesData, Goal, Invoice } from '@/lib/types';
 import { burst } from '@/lib/sky';
 import s from './Expenses.module.css';
 
@@ -23,6 +26,10 @@ const sumLine = (totals: Record<string, number>, skip?: string) =>
   Object.entries(totals).filter(([c]) => c !== skip).map(([c, v]) => money(v, c)).join(' + ');
 
 // The month lives in ?month= so a reload or a bookmark keeps it.
+// YYYY-MM-DD plus n days, and a month's last day (UTC dates: no zone involved).
+const addDaysIso = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const lastOfMonth = (m: string) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
+
 function readMonth(): string | null {
   const m = new URLSearchParams(window.location.search).get('month');
   return m && /^\d{4}-(0[1-9]|1[0-2])$/.test(m) ? m : null;
@@ -55,6 +62,13 @@ export function Expenses() {
     for (const e of data?.expenses ?? []) { const k = e.date ?? ''; m.set(k, [...(m.get(k) ?? []), e]); }
     return [...m.entries()];
   }, [data]);
+  // The ledger shows the last 7 days of spending (#123); See the whole month opens the rest.
+  const [allDays, setAllDays] = useState(false);
+  useEffect(() => { setAllDays(false); }, [data?.month]);
+  const cutoff = data ? addDaysIso(data.month === data.current_month ? data.today : lastOfMonth(data.month), -6) : '';
+  const recentOnly = days.some(([date]) => !date || date < cutoff);
+  const shownDays = allDays || !recentOnly ? days : days.filter(([date]) => date && date >= cutoff);
+  const hiddenCount = allDays || !recentOnly ? 0 : days.filter(([date]) => !date || date < cutoff).reduce((t, [, l]) => t + l.length, 0);
 
   if (state.status === 'not_set_up') {
     return (
@@ -101,9 +115,8 @@ export function Expenses() {
         <main className={`frame ${s.main}`}>
           <section className={`${s.part} ${s.emptyPanel}`} aria-labelledby="empty-h">
             <Headline text="No expenses yet" className="display" />
-            <p className={s.emptyLead}>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is {example} a month&rdquo;) and they&rsquo;ll show up here. Or link your bank and they arrive by themselves.</p>
+            <p className={s.emptyLead}>Expenses, invoices and your budget are notes in your vault. Share a receipt with Claude (&ldquo;log this receipt&rdquo;), record an invoice, or set a budget (&ldquo;my food budget is {example} a month&rdquo;) and they&rsquo;ll show up here. Or <a href="/settings#bank">link your bank in Settings</a> and they arrive by themselves.</p>
           </section>
-          <BankPanel onSynced={reload} />
         </main>
       </>
     );
@@ -116,8 +129,12 @@ export function Expenses() {
   const others = sumLine(d.totals_by_currency, cur);
   const owedOther = sumLine(d.reimbursements.totals_by_currency, cur);
   const diff = d.total - d.previous.total;
-  const budgeted = d.categories.filter((c) => c.limit);
-  const unbudgeted = d.categories.filter((c) => !c.limit && c.spent > 0);
+  // Budgets are drawn once (#103): a bar per category with a limit. Categories without one are in
+  // the donut's legend above (by name, or in its "Other includes …" line), so they aren't listed again here.
+  const budgeted = budgetUse(d.categories);
+  const goals = d.goals ?? [];
+  // Empty parts say so in one line of the month's summary instead of taking a panel each.
+  const none = [d.invoices.length === 0 && 'no unpaid invoices', goals.length === 0 && 'no savings goals yet'].filter(Boolean) as string[];
   const receivable = d.invoices.filter((i) => i.direction === 'receivable');
   const payable = d.invoices.filter((i) => i.direction === 'payable');
 
@@ -139,7 +156,6 @@ export function Expenses() {
           </nav>
         </header>
         <section className={`${s.left} stagger`} aria-label="Budget">
-          <BankPanel onSynced={reload} />
           <section className={`${s.part} ${s.summary}`} data-stale={stale || undefined} aria-label={`${monthName(d.month)} so far`}>
             <p className={s.fig}><Ticker value={d.total} format={(n) => money(n, cur)} /> <em>{isCurrent ? 'spent so far' : `spent in ${monthName(d.month)}`}</em></p>
             <ul className={s.prose}>
@@ -150,66 +166,51 @@ export function Expenses() {
               <li data-tone={limit && budgetSpent > limit ? 'alert' : undefined}>
                 {limit
                   ? <>Budget {money(limit, cur)} a month: {budgetSpent > limit ? `${money(budgetSpent - limit, cur)} over.` : `${money(limit - budgetSpent, cur)} left.`}</>
-                  : 'No budget limits set yet.'}
+                  : d.budget
+                    ? <>Your budget note has no limits yet. <a href={obsidian(d.vault, d.budget.path)}>Open it in Obsidian</a>.</>
+                    : <>No budget yet: tell Claude &ldquo;my food budget is {example} a month&rdquo;.</>}
               </li>
+              {isCurrent && <IncomeLine d={d} cur={cur} />}
+              {isCurrent && (d.credits_to_review ?? 0) > 0 && (
+                <li>{d.credits_to_review} incoming {d.credits_to_review === 1 ? 'payment' : 'payments'} could be a refund; Claude sorts {d.credits_to_review === 1 ? 'it' : 'them'} at the next bank sync.</li>
+              )}
               <li>
                 {(d.reimbursements.totals_by_currency[cur] ?? 0) > 0 || owedOther
                   ? <>{money(d.reimbursements.totals_by_currency[cur] ?? 0, cur)}{owedOther ? ` plus ${owedOther}` : ''} waiting to be paid back, from {d.reimbursements.items.length} {d.reimbursements.items.length === 1 ? 'expense' : 'expenses'} in any month.</>
                   : 'Nothing waiting to be paid back.'}
               </li>
+              {none.length > 0 && <li>{cap(andList(none))}.</li>}
             </ul>
           </section>
 
-          {d.categories.some((c) => c.spent > 0) && (
+          {isCurrent && d.plan && <BudgetPlanPanel plan={d.plan} cur={cur} onApplied={reload} />}
+
+          {(d.categories.some((c) => c.spent > 0) || budgeted.length > 0) && (
             <div className={s.part} data-stale={stale || undefined}>
               <h2 className={s.h2}>Where it went</h2>
-              <SpendDonut categories={d.categories} cur={cur} label={`Spending in ${monthLabel(d.month)}`} />
+              {/* One chart (#123): the split by category and, on the outer ring, each budget. */}
+              <SpendDonut categories={d.categories} cur={cur} budgets={budgeted} label={`Spending in ${monthLabel(d.month)}`} />
+              {isCurrent && d.reallocation && <ReallocateOffer r={d.reallocation} categories={d.categories} cur={cur} onDone={reload} />}
+              {d.budget && <p className={s.open}><a href={obsidian(d.vault, d.budget.path)}>Open the budget in Obsidian</a></p>}
+              {others && <p className={s.note}>Category totals only count {cur}; spending in other currencies is listed in the ledger.</p>}
             </div>
           )}
 
-          <div className={s.part}>
-            <h2 className={s.h2}>Budget by category</h2>
-            <BudgetRings categories={budgeted} cur={cur} />
-            {budgeted.length === 0 ? (
-              <p className={s.empty}>
-                {d.budget ? 'Your budget note has no limits yet. ' : 'No budget yet. '}
-                Tell Claude something like &ldquo;my food budget is {example} a month&rdquo; and each category&rsquo;s limit shows here.
-              </p>
-            ) : (
-              <ul data-rows>{budgeted.map((c) => <Meter key={c.category} c={c} cur={cur} />)}</ul>
-            )}
-            {unbudgeted.length > 0 && (
-              <>
-                <h3 className={s.h3}>No limit set</h3>
-                <ul data-rows>
-                  {unbudgeted.map((c) => (
-                    <li key={c.category} className={s.line}>
-                      <span className={s.who}><b>{cap(c.category)}</b></span>
-                      <span className={s.amt}>{money(c.spent, cur)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {others && <p className={s.note}>Category totals only count {cur}; spending in other currencies is listed in the ledger.</p>}
-            {d.budget && <p className={s.open}><a href={obsidian(d.vault, d.budget.path)}>Open the budget in Obsidian</a></p>}
-          </div>
+          {isCurrent && <DebtsPanel debts={d.debts ?? []} statements={d.statements !== false} cur={cur} />}
 
-          <SavingsGoals d={d} cur={cur} />
+          {(goals.length > 0 || (d.goal_warnings ?? []).length > 0) && <SavingsGoals d={d} cur={cur} />}
 
-          <div className={s.part}>
-            <h2 className={s.h2}>Unpaid invoices</h2>
-            {d.invoices.length === 0 ? <p className={s.empty}>No unpaid invoices. Bills you owe and invoices you&rsquo;ve sent show here until they&rsquo;re marked paid.</p> : (
-              <>
-                {receivable.length > 0 && <InvoiceList title="Owed to you" items={receivable} today={d.today} vault={d.vault} />}
-                {payable.length > 0 && <InvoiceList title="You owe" items={payable} today={d.today} vault={d.vault} />}
-              </>
-            )}
-          </div>
+          {d.invoices.length > 0 && (
+            <div className={s.part}>
+              <h2 className={s.h2}>Unpaid invoices</h2>
+              {receivable.length > 0 && <InvoiceList title="Owed to you" items={receivable} today={d.today} vault={d.vault} />}
+              {payable.length > 0 && <InvoiceList title="You owe" items={payable} today={d.today} vault={d.vault} />}
+            </div>
+          )}
 
-          <div className={s.part}>
-            <h2 className={s.h2}>Reimbursements pending</h2>
-            {d.reimbursements.items.length === 0 ? <p className={s.empty}>Nothing waiting to be paid back.</p> : (
+          {d.reimbursements.items.length > 0 && (
+            <div className={s.part}>
+              <h2 className={s.h2}>Reimbursements pending</h2>
               <ul data-rows>
                 {d.reimbursements.items.map((e) => (
                   <li key={e.path} className={s.line}>
@@ -221,15 +222,18 @@ export function Expenses() {
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
+            </div>
+          )}
         </section>
 
         <section className={`${s.right} ${s.part}`} aria-label={`Ledger for ${monthLabel(d.month)}`} data-stale={stale || undefined}>
           <h2 className={s.h2}>{monthLabel(d.month)} <small>{d.expenses.length} {d.expenses.length === 1 ? 'expense' : 'expenses'}</small></h2>
-          {d.bank_sync && <BankLine b={d.bank_sync} today={d.today} />}
+          {d.bank_sync ? <BankLine b={d.bank_sync} today={d.today} onSynced={reload} /> : <p className={s.note}>Bank sync isn&rsquo;t linked. <a href="/settings#bank">Set it up in Settings</a> and expenses arrive by themselves.</p>}
           {d.unreadable.length > 0 && (
             <p className={s.alert}>{d.unreadable.length === 1 ? 'One expense has' : `${d.unreadable.length} expenses have`} an amount that isn&rsquo;t a number, so {d.unreadable.length === 1 ? 'it isn’t' : 'they aren’t'} counted. Fix the <code>amount</code> in Obsidian.</p>
+          )}
+          {d.expenses.length > 0 && shownDays.length === 0 && (
+            <p className={s.empty}>Nothing spent in the last 7 days.</p>
           )}
           {d.expenses.length === 0 ? (
             <p className={s.empty}>
@@ -237,11 +241,11 @@ export function Expenses() {
             </p>
           ) : (
             <div className={s.tableWrap}>
-              <table className={s.table}>
+              {shownDays.length > 0 && <table className={s.table}>
                 <thead>
                   <tr><th scope="col">Vendor</th><th scope="col" className={s.opt}>Category</th><th scope="col" className={s.opt}>Paid with</th><th scope="col"><span className="visually-hidden">Status</span></th><th scope="col" className={s.num}>Amount</th></tr>
                 </thead>
-                {days.map(([date, list]) => (
+                {shownDays.map(([date, list]) => (
                   <tbody key={date || 'undated'} data-rows>
                     <tr className={s.dayRow}>
                       <th scope="rowgroup" colSpan={4}>{date ? (isCurrent && relativeDay(date, d.today).match(/^(today|yesterday)$/) ? cap(relativeDay(date, d.today)) : dayTitle(date)) : 'No date'}</th>
@@ -264,7 +268,12 @@ export function Expenses() {
                     ))}
                   </tbody>
                 ))}
-              </table>
+              </table>}
+              {recentOnly && (
+                <button type="button" className={s.seeMore} aria-expanded={allDays} onClick={() => setAllDays((v) => !v)}>
+                  {allDays ? 'Show only the last 7 days' : <>See the whole month <small>{hiddenCount} more {hiddenCount === 1 ? 'expense' : 'expenses'}</small></>}
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -273,17 +282,27 @@ export function Expenses() {
   );
 }
 
-// "Bank sync: Chase •••• 4417, Amex •••• 1002 · last synced today 08:05". Synced by `sec plaid sync`
-// (and before briefings); the page itself never syncs.
-function BankLine({ b, today }: { b: BankSync; today: string }) {
+// "Bank sync: Chase •••• 4417, Amex •••• 1002 · last synced today 08:05", with Sync now (the same
+// POST /api/bank/sync as on Settings). Keys, linking and unlinking are set up on Settings (#103).
+function BankLine({ b, today, onSynced }: { b: BankSync; today: string; onSynced: () => void }) {
+  const sync = useAction<{ items: { institution: string; created: number; updated: number; removed: number; note?: string }[] }>('bank/sync', onSynced);
   const names = b.institutions.map((i) => {
     const masks = i.accounts.map((a) => a.mask).filter(Boolean);
     return masks.length ? `${i.name} •••• ${masks.join(', ')}` : i.name;
   }).join('; ');
   const when = b.last_sync
     ? `last synced ${b.last_sync.slice(0, 10) === today ? 'today' : shortDate(b.last_sync.slice(0, 10))} ${b.last_sync.slice(11, 16)}`.trim()
-    : 'not synced yet: press Sync now in Bank sync';
-  return <p className={s.note}>Bank sync: {names} · {when}</p>;
+    : 'not synced yet';
+  const r = sync.result;
+  return (
+    <div className={s.bankLine}>
+      <p className={s.note}>Bank sync: {names} · {when} · <a href="/settings#bank">Bank settings</a></p>
+      <RunButton small busy={sync.busy} onClick={() => sync.run()}>{sync.busy ? 'Syncing' : 'Sync now'}</RunButton>
+      {r && (r.ok
+        ? <Outcome tone="ok">{r.data.items.map((x) => `${x.institution}: ${x.created} new, ${x.updated} updated${x.removed ? `, ${x.removed} removed` : ''}${x.note ? ` (${x.note})` : ''}`).join('. ')}.</Outcome>
+        : <Outcome tone="alert">{r.message}</Outcome>)}
+    </div>
+  );
 }
 
 // One labelled bar: value of max, a status line under it. The tone is passed in, because spending
@@ -312,13 +331,6 @@ export function ProgressMeter({ label, value, max, cur, tone, status, extra, chi
   );
 }
 
-function Meter({ c, cur }: { c: Category; cur: string }) {
-  const limit = c.limit!;
-  const pct = limit > 0 ? c.spent / limit : 0;
-  const tone = pct > 1 ? 'alert' : pct >= 0.8 ? 'due' : undefined;
-  const status = pct > 1 ? `${money(c.spent - limit, cur)} over` : pct >= 0.8 ? `${Math.round(pct * 100)}% used` : `${money(limit - c.spent, cur)} left`;
-  return <ProgressMeter label={cap(c.category)} value={c.spent} max={limit} cur={cur} tone={tone} status={status} />;
-}
 
 /* ---------- Savings goals (#71) ---------- */
 
@@ -346,8 +358,9 @@ function GoalCard({ g, rank, cur, today, vault, budgetPath }: { g: Goal; rank: n
       extra={<span className={s.pill}>#{rank}{g.status !== 'active' ? ` · ${g.status}` : ''}</span>}
     >
       <div ref={ref}>
-        {p && <p className={s.note}>Next: {p.label} {p.amount !== null ? `${money(p.amount, cur)} ` : ''}due {relativeDay(p.due!, today)} ({shortDate(p.due!)})</p>}
-        {g.state !== 'no_target' && !p && g.due && g.state !== 'reached' && <p className={s.note}>Due {relativeDay(g.due, today)} ({shortDate(g.due)})</p>}
+        {p && <p className={s.note}>Next: {p.label} {p.amount !== null ? `${money(p.amount, cur)} ` : ''}due {dayAndDate(p.due!, today)}</p>}
+        {/* On track, the status line already gives the date ("until Jul 8"); say it once (#103). */}
+        {(g.state === 'behind' || g.state === 'past_due') && !p && g.due && <p className={s.note}>{g.state === 'past_due' ? 'Was due' : 'Due'} {dayAndDate(g.due, today)}</p>}
         {g.note && <p className={s.note}>{g.note}</p>}
         {g.state === 'no_target' && budgetPath && <p className={s.open}><a href={obsidian(vault, budgetPath)}>Open in Obsidian</a> to set an amount</p>}
       </div>
@@ -360,9 +373,7 @@ function SavingsGoals({ d, cur }: { d: ExpensesData; cur: string }) {
   return (
     <div className={s.part}>
       <h2 className={s.h2}>Savings goals</h2>
-      {goals.length === 0 ? (
-        <p className={s.empty}>No savings goals yet. Ask Claude something like &ldquo;save {money(1000, cur).replace(/[.,]00(?=\D*$)/, '')} for an emergency fund by June&rdquo; and it shows here with what each month needs.</p>
-      ) : (
+      {goals.length > 0 && (
         <>
           <p className={s.note}><Ticker value={d.goals_total_saved} format={(n) => money(n, cur)} /> saved across {goals.length} {goals.length === 1 ? 'goal' : 'goals'}.</p>
           <ul data-rows>{goals.map((g, i) => <GoalCard key={g.name} g={g} rank={i + 1} cur={cur} today={d.today} vault={d.vault} budgetPath={d.budget?.path ?? null} />)}</ul>

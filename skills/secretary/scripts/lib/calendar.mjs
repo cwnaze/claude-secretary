@@ -8,8 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { parseCalendar, occurrences, emptyCalendar } from './ics.mjs';
 import { expandHome, readPointer } from './config.mjs';
 import { googleConfig, googleEvents, feedIsGoogleApiCalendar, googleCalendarIds } from './google-cal.mjs';
-import { cachedEvents } from './connector-cal.mjs';
-import { readAppleEvents } from './apple.mjs';
+import { cachedEvents, mergeConnector } from './connector-cal.mjs';
+import { appleEventsWithCache } from './apple.mjs';
 
 export function cacheDir() {
   const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
@@ -115,7 +115,7 @@ export async function refreshFeeds(settings) {
 // same calendar is also a feed (Google's iCal export uses other UIDs than its API).
 export async function collectEvents(settings, fromMs, toMs, { feeds = true, main = true, apple = true, google = true, connector = true, feedTtlMs } = {}) {
   const tz = settings.timezone;
-  const all = []; const warnings = []; let feedsAsOf = null;
+  const all = []; const warnings = []; let feedsAsOf = null; const feedAt = new Map();
   // Google Calendar through the API (#78), synced incrementally before every read. Its events win
   // over the same events from an iCal feed (by UID), and a feed of the same calendar is skipped.
   let gcal = null; let gOn = false; let gIds = [];
@@ -143,6 +143,7 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
         const { text, stale, error, fetched_at: at } = await fetchFeed(url, feedTtlMs === undefined ? {} : { ttlMs: feedTtlMs });
         if (stale) warnings.push(`Using cached copy of ${redact(url)} (${error})`);
         if (at && (feedsAsOf === null || at < feedsAsOf)) feedsAsOf = at;
+        feedAt.set(redact(url), at ?? null);
         const r = occurrences(parseCalendar(text), fromMs, toMs, tz, { source: redact(url) });
         all.push(...r.events.filter((e) => !googleUids.has(e.uid))); warnings.push(...r.warnings);
       } catch (e) { warnings.push(e.message); }
@@ -153,7 +154,10 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
       // Calendar.app often subscribes to the same files (our published .ics, a
       // Canvas feed), so drop occurrences we already have from another source.
       const seen = new Set(all.map((e) => `${e.uid}|${e.start}`));
-      for (const e of readAppleEvents(fromMs, toMs, { calendars: settings.calendar_apple_names || [] })) {
+      // A run without Calendar access (a scheduled brief, #129) uses the copy the last read saved.
+      const got = appleEventsWithCache(fromMs, toMs, { calendars: settings.calendar_apple_names || [] });
+      if (got.warning) warnings.push(got.warning);
+      for (const e of got.events) {
         if (!seen.has(`${e.uid}|${e.start}`)) all.push(e);
       }
     } catch (e) { warnings.push(`Apple Calendar: ${e.message}`); }
@@ -166,13 +170,12 @@ export async function collectEvents(settings, fromMs, toMs, { feeds = true, main
   if (connector && settings.calendar_backend === 'connector') {
     const { events, cache } = cachedEvents(settings, fromMs, toMs);
     connectorAsOf = cache?.fetched_at ?? null;
-    const key = (e) => `${String(e.summary || '').trim().toLowerCase()}|${e.start}`;
-    const byUid = new Set(all.filter((e) => e.uid).map((e) => `${e.uid}|${e.start}`));
-    const byTitle = new Set(all.map(key));
-    for (const e of events) {
-      if ((e.uid && byUid.has(`${e.uid}|${e.start}`)) || byTitle.has(key(e))) continue;
-      all.push(e);
-    }
+    // An edited event: the fresher copy wins, by event id, or by title on the same day when the
+    // cache is older than a feed of the same calendar (#102). Feeds as of their fetch, the Google
+    // API as of its sync, the main file and Apple Calendar are read now.
+    const readAt = Date.now();
+    const sourceAt = (src) => (feedAt.has(src) ? feedAt.get(src) : String(src).startsWith('google:') ? gcal?.synced_at ?? null : readAt);
+    all.splice(0, all.length, ...mergeConnector(all, events, { tz, sourceAt }));
   }
   all.sort((a, b) => a.start - b.start);
   return { events: all, warnings, feeds_as_of: feedsAsOf, connector_as_of: connectorAsOf, ...(gcal ? { google: { synced_at: gcal.synced_at, reauth: gcal.reauth } } : {}) };

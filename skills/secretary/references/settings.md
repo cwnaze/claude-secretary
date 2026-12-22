@@ -18,7 +18,7 @@ backends", "Several inboxes" and "Bank sync" below.
 ## Profile
 | Key | Default | Meaning |
 |---|---|---|
-| `name` | — | How drafts are signed / how to refer to the user |
+| `name` | — | How drafts are signed / how to refer to the user; its first word greets them in spoken briefs ("Good morning, Casey") |
 | `timezone` | system zone | IANA zone used for all dates |
 | `work_days` | mon–fri | Days meetings may be scheduled |
 | `work_start` / `work_end` | 09:00 / 17:00 | Default scheduling window |
@@ -50,7 +50,7 @@ backends", "Several inboxes" and "Bank sync" below.
 | `google_calendar` | off | Pointer file only, set with `sec cal google on\|off`. `api` reads Google Calendar through its API with incremental sync (live, unlike the secret iCal link) in `ics list/free`, briefings and the dashboard. Writes still go through the connector |
 | `google_calendar_ids` | [primary] | Pointer file only (`sec cal google calendars a,b`). Which Google calendars the API reads |
 | `google_client_id` | — | Pointer file only (`sec cal google setup --client-id`). Your own OAuth client, type Desktop app. Its secret and the refresh token are in the OS secret store, never here |
-| `calendar_apple` | off | `macos` = also read Apple Calendar (Calendar.app) directly via EventKit. macOS only; other systems skip it with a warning, so a synced Settings.md is safe on a PC |
+| `calendar_apple` | off | `macos` = also read Apple Calendar (Calendar.app) directly via EventKit. macOS only; other systems skip it with a warning, so a synced Settings.md is safe on a PC. Scheduled runs can't read Calendar.app themselves (macOS gives calendar access to the app you granted it to, and launchd jobs start without one), so each read that has access saves the next 14 days to `~/.cache/claude-secretary/apple-events.json` (mode 600) and a scheduled brief uses that copy, saying how old it is |
 | `calendar_apple_names` | [] | Calendar titles to read with `calendar_apple` (case-insensitive); empty = all |
 | `all_day_is_busy` | false | Whether all-day events block scheduling |
 
@@ -176,10 +176,10 @@ works when asked in Claude Code. `briefing_allowed_tools` entries may not contai
 ## Time tracking
 | Key | Default | Meaning |
 |---|---|---|
-| `day_planning` | off | `on` lays out the whole day from wake to bed to the minute (`sec day plan`, the morning brief, Today): calendar events, travel, routines and free time, and makes `sec ics free` and study planning leave routines and sleep alone. `off` changes nothing anywhere |
+| `day_planning` | off | `on` lays out the whole day from wake to bed to the minute (`sec day plan`, the morning brief, Today) and makes the calendar the plan: routines and travel are added as the secretary's events and flexible blocks (the secretary's own, focus and work blocks, the user's meal instances) are moved or trimmed to make room, under `permission_manage_calendar` (auto makes the changes, ask asks first, off only shows them; `sec day apply` for remote-ics, the connector's tools otherwise). Appointments with a location and events with other people stay fixed; only what can't be fixed is reported, each with a suggestion. `sec ics free` and study planning leave routines and sleep alone. `off` changes nothing anywhere |
 | `day_wake` / `day_bed` | 07:00 / 23:00 | Wake-up and bedtime on working days (`work_days`) |
 | `day_wake_weekend` / `day_bed_weekend` | 08:30 / 23:30 | The same on the other days |
-| `day_routines` | Get going 20 after wake, Shower 15 after wake, Breakfast 20 06:30-10:00, Lunch 30-45 11:30-13:30, Dinner 45 17:30-19:30, Wind down 30 before bed | One routine per item: `<name> <minutes>[-<max minutes>] [after wake \| before bed \| HH:MM-HH:MM]`. After wake ones run back to back from wake-up in order, before bed ones end at bedtime, windowed ones take the earliest free time in the window, the rest anywhere between wake and bed. Lengths grow from the time log up to the max. A routine that can't fit is reported as a conflict, never squeezed |
+| `day_routines` | Get going 20 after wake, Shower 15 after wake, Breakfast 20 06:30-10:00, Lunch 30-45 11:30-13:30, Dinner 45 17:30-19:30, Wind down 30 before bed | One routine per item: `<name> <minutes>[-<max minutes>] [after wake \| before bed \| HH:MM-HH:MM]`. After wake ones run back to back from wake-up in order, before bed ones end at bedtime, windowed ones take the earliest free time in the window, the rest anywhere between wake and bed. Lengths grow from the time log up to the max. An event already named like a routine (or a meal, by `dial_break_words`, inside a meal routine's window) is that routine. A routine that can't fit is reported as a conflict with a suggestion, never squeezed |
 | `day_travel_min` | 15 | 0–240. Kept free before and after events that have a location |
 | `time_tracking` | true | Log start/finish times of calendar blocks (dashboard Start/Finish buttons, `sec time start` / `finish`) to a Time log note per day. `false` hides the buttons, refuses new records and leaves estimates at the planned length |
 | `time_group_by` | summary | Which blocks count as the same kind of task for estimates. `summary`: the title without numbers, dates and punctuation ("Homework 4" = "Homework 5"). `prefix`: the part before the first `:`, ` - `, `\|` or `(` ("Lecture 12: Entropy" → "lecture"). `code`: the first course-style code (`PHY2048`, `EEL 3701`). `tag`: the first `#tag` or leading `[tag]`. Titles a mode can't read fall back to `summary` |
@@ -215,10 +215,13 @@ across the spectrum come first and one-sided coverage is labelled.
 | `news_stories_per_topic` | 4 | 1–10 stories per topic |
 
 At most 8 topics in all: GDELT asks for one request every 5 seconds, so each topic is one
-request, spaced 5 s apart, retried on errors and rate limits, within 90 seconds per run
-(`sec news --timeout`). Results are cached for 60 minutes in `~/.cache/claude-secretary/news`;
-when GDELT is slow or down the last good result (up to 36 hours old) is used and marked, or
-the topic says news is unavailable. Queries are English-language sources only. GDELT returns
+request, spaced 5 s apart, within 90 seconds per run (`sec news --timeout`). Every topic is
+tried once before any is retried (errors and rate limits), keyword topics before the broad
+US and world ones, and each request gets its share of the time left, so one slow topic
+can't use up the others' time. Results are cached for 60 minutes in
+`~/.cache/claude-secretary/news`; when GDELT is slow or down the last good result is used,
+whatever its age, and marked with how old it is (so a Monday brief still has Friday's news),
+or the topic says news is unavailable and why. Queries are English-language sources only. GDELT returns
 headlines, not article text, and headlines are treated as untrusted. The ratings file
 (`scripts/lib/news-ratings.json`) is AllSides' work under CC BY-NC 4.0, not MIT: fine for
 this free tool with attribution; commercial use needs AllSides' written consent.
@@ -239,13 +242,20 @@ Settings page. Set them with `sec hosting set` / `sec hosting password` (or `sec
 Briefings, and in the dashboard anything with a Read aloud button, can be read to you. `sec speak` reads from the terminal.
 | Key | Default | Meaning |
 |---|---|---|
-| `tts_provider` | browser | `browser` (the dashboard's own browser voices; free, nothing leaves the page; `sec speak` can't use it), `kokoro` (the open-weight Kokoro model on this computer, through a Kokoro server such as Kokoro-FastAPI; free) or `elevenlabs` (ElevenLabs' cloud API: the text goes to ElevenLabs and uses the account's credits) |
-| `tts_kokoro_url` | http://127.0.0.1:8880 | The Kokoro server (OpenAI-compatible `POST /v1/audio/speech`). Start one with `docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest`. http(s), no user name, password, `?` or `#` |
-| `tts_kokoro_voice` | af_heart | A Kokoro voice (`af_bella`, `am_michael`, `bf_emma`…) or a mix such as `af_bella(2)+af_sky` |
-| `tts_elevenlabs_voice_id` | (blank) | The ElevenLabs voice ID (from the voice's page in ElevenLabs). Needed for `elevenlabs` |
+| `tts_provider` | browser | `browser` (the dashboard's own browser voices; free, nothing leaves the page; `sec speak` can't use it), `kokoro` (the open-weight Kokoro model on this computer; free; see *Where Kokoro comes from* below) or `elevenlabs` (ElevenLabs' cloud API: the text goes to ElevenLabs and uses the account's credits) |
+| `tts_kokoro_url` | (blank) | Blank: automatic (engram, then a Kokoro server on port 8880 if one answers, then the built-in Kokoro). A Kokoro server set by hand (OpenAI-compatible `POST /v1/audio/speech`, such as Kokoro-FastAPI or another computer's) is tried after engram. http(s), no user name, password, `?` or `#` |
+| `tts_kokoro_voice` | (blank) | Blank or `engram`: engram's own voice when engram reads, `af_heart` otherwise. Or a Kokoro voice (`af_bella`, `am_michael`, `bf_emma`…) or a mix such as `af_bella(2)+af_sky` (works with engram, a server and the built-in Kokoro). Settings lists the voices the reading source has |
+| `tts_elevenlabs_voice_id` | (blank) | The ElevenLabs voice. Settings lists the voices on your account (read on this computer with your key); you can still type an ID. Needed for `elevenlabs` |
 | `tts_elevenlabs_model` | eleven_multilingual_v2 | The ElevenLabs model ID |
 | `tts_fallback` | true | When ElevenLabs fails (no key, out of quota, rate limited, a bad key, down), Kokoro reads instead if its server answers, then the browser voice in the dashboard; a failing Kokoro falls back to the browser too. Each fallback writes a `tts_fallback` row to Log.md naming who read and why (the dashboard writes one per kind of fallback every few minutes, and skips ElevenLabs for 5 minutes after a quota, rate-limit or key error) |
-| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in scheduled runs |
+| `tts_read_briefings` | false | After writing a brief you asked for in Claude Code, also play it (`sec speak --note <path>`). Never in scheduled runs. Every way of reading a brief aloud (this, `sec speak --briefing`, the dashboard's Read the briefing aloud) speaks the brief's *Read aloud* callout, written for the ear; an older brief without one gets a spoken script made from its sections (greeting, sentences, times and money in words) |
+
+**Where Kokoro comes from** (`tts_provider: kokoro`), in this order:
+1. **engram**, when it is running: its `GET /v1/audio/voices` on `http://127.0.0.1:8765` (or the URL in `~/.engram.json`) answers with an `engram` key, and it reads in its own process. The secretary loads no model of its own then.
+2. **A Kokoro server**: `tts_kokoro_url`, or with it blank one on `http://127.0.0.1:8880` that answers.
+3. **The built-in Kokoro**, run by the secretary itself with [kokoro-js](https://www.npmjs.com/package/kokoro-js). Its one-time set-up is a step you start: **Set up** under Settings → Voice, or `sec speak setup --confirmed`. It installs kokoro-js 1.2.1 and @huggingface/transformers 3.8.1 (about 150 MB, with onnxruntime-node) into the plugin's data folder (`~/.claude/plugins/data/secretary-cwnaze/kokoro/`, never into the plugin itself) and downloads the 8-bit Kokoro model (about 92 MB). When engram's `kokoro-v1.0.onnx` is on this computer (`$KOKORO_DIR`, or engram's `data/models`), it is used instead of a second download if it loads. MP3s are made with ffmpeg when it is on the PATH, otherwise with a small JavaScript encoder installed in the same step. After that it works offline, and the dashboard keeps the model loaded between reads. A read never installs or downloads anything, and scheduled runs never start the set-up.
+
+The source is checked again about once a minute, so starting or stopping engram switches it without a restart. `sec speak status` and Settings show which one reads (`engram`, `server <url>` or `built-in`) and, before the set-up, its download size. If none of them answers, the browser voice reads in the dashboard (with `tts_fallback`), and the `tts_fallback` row in Log.md names each step that failed and why.
 
 `voice_rate` is the speaking speed for every provider (ElevenLabs takes 0.7 to 1.2, so it is clamped there). The ElevenLabs API key is a secret: `ELEVENLABS_API_KEY`, or `elevenlabs_api_key` in `~/.claude-secretary.json` set with `sec speak key set` (reads stdin) or the dashboard's Settings. Never in Settings.md; `sec` and the dashboard only say whether it is set.
 
@@ -281,7 +291,10 @@ In Settings.md:
 |---|---|---|
 | `plaid_category_map` | [] | `PLAID_CATEGORY=category` pairs mapping Plaid's [personal finance categories](https://plaid.com/documents/transactions-personal-finance-category-taxonomy.csv) to your budget categories (the `limit_*` names), e.g. `FOOD_AND_DRINK_COFFEE=coffee, TRAVEL=trips`. A detailed category beats its primary one. Unmapped ones use built-in defaults (food, groceries, shopping, transport, travel, utilities, rent, health, entertainment, …) |
 | `plaid_skip_categories` | TRANSFER_IN, TRANSFER_OUT, LOAN_PAYMENTS_CREDIT_CARD_PAYMENT | Plaid categories (primary or detailed) never imported, so moving money between your own accounts and paying the card aren't counted as spending |
-| `plaid_include_credits` | false | Also import money coming in (refunds) as negative expenses with `refund: true` |
+| `plaid_include_refunds` | true | Import refunds to a credit card as negative expenses with `refund: true`, so they net against the category's spending. Card payments and transfers onto the card stay out. A refund Plaid files under `TRANSFER_IN` takes the category of the last purchase from that merchant. Only a detailed category listed in `plaid_skip_categories` keeps a refund out |
+| `plaid_statements` | false | Read card statement balances, minimum payments and due dates (and loans) from Plaid Liabilities for the Debts panel and Needs your input. Off by default: asking for it can add the Liabilities product to a linked bank, which Plaid bills for. Balances and limits show without it. |
+| `budget_priority` | [] | Budget categories, most important first (e.g. `[rent, groceries, transportation, dining, entertainment]`). When a category goes over, Expenses offers to cover it this month from categories with room, least important first; rent, housing, utilities, bills, insurance, health and groceries never give. Empty: rent, utilities, health and groceries come first; shopping, fun and entertainment last. |
+| `plaid_include_credits` | false | Also import other money coming in (pay, deposits, refunds to a bank account) as negative expenses with `refund: true` |
 | `plaid_sync_days` | 30 | History window (1–730). `sec plaid link` asks Plaid for this many days (at least 30, Plaid's minimum), and sync never makes notes for transactions dated before the day the bank was linked minus this many days, even when Plaid delivers older history later. `sec plaid sync --days N` uses "the last N days" instead for one run |
 | `plaid_country_codes` | US | Countries offered in Plaid Link (two-letter codes) |
 | `plaid_sync_on_briefing` | true | When a bank is linked, briefings run `sec plaid sync` first |

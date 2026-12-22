@@ -3,11 +3,38 @@
 .main { max-width: 1040px; }
 .lede { margin: -8px 4px 0; max-width: 66ch; color: var(--muted); font-size: 15px; }
 .lede code, .code { font-size: 12.5px; }
+.lede a { color: var(--accent); }
 
-.section {
-  margin-top: var(--gap); padding: 24px 28px 8px;
+/* Each group folds to its row (#103): only the open ones show their settings. */
+details.section {
+  margin-top: var(--gap); padding: 0 28px;
   border: 1px solid var(--seam); border-radius: var(--radius);
   background: linear-gradient(180deg, var(--panel-top), var(--panel));
+}
+details.section[open] { padding-bottom: 8px; }
+/* The whole row is the fold's hit area, out to the panel's edges; its focus ring follows the corners. */
+details.section > .sum {
+  align-items: baseline; gap: 16px; margin: 0 -28px; padding: 20px 28px;
+  border-radius: calc(var(--radius) - 1px);
+}
+details.section[open] > .sum { padding-bottom: 10px; margin-bottom: 0; border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; }
+/* The state is a word or two that never wraps. Its slot is held while /api/features loads (an
+   empty [data-pending] tag), so its late arrival never moves the page under the stars (#65). */
+.sum > .h2 { flex: 1 1 auto; min-width: 0; padding-bottom: 0; }
+.sum::after { align-self: center; }
+.state { flex: none; }
+.state[data-pending] { visibility: hidden; }
+.sum[data-changed] .h2::after {
+  content: 'edited'; font: 400 10.5px/1 var(--mono); letter-spacing: 0.12em; color: var(--accent); align-self: center;
+}
+@media (prefers-reduced-motion: no-preference) { .state:not([data-pending]) { animation: fade-in 240ms var(--ease) both; } }
+/* Where the name, what it covers and the state can't share one line, the state takes its own (held)
+   line under them, so it never squeezes the name onto a new line as it arrives. */
+@media (max-width: 1000px) {
+  details.section > .sum { flex-wrap: wrap; row-gap: 6px; }
+  .sum > .h2 { flex-basis: 0; }
+  .sum::after { order: 1; }
+  .state { order: 2; flex-basis: 100%; }
 }
 .h2 {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; padding-bottom: 6px;
@@ -23,7 +50,7 @@
   display: grid; grid-template-columns: minmax(0, 17rem) minmax(0, 1fr); gap: 8px 32px;
   padding: 16px 0; border-top: 1px solid var(--seam); position: relative;
 }
-.h2 + .row { border-top: 0; }
+.h2 + .row, .sum + .row { border-top: 0; }
 /* An unsaved edit: an accent dot before the label and an "edited" mark. */
 .row[data-changed] .label > :first-child::after {
   content: 'edited'; margin-left: 10px; font: 400 10.5px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent);
@@ -121,7 +148,9 @@
 }
 
 @media (max-width: 760px) {
-  .section { padding: 20px 20px 4px; }
+  details.section { padding: 0 20px; }
+  details.section > .sum { margin-inline: -20px; padding-inline: 20px; }
+  details.section[open] { padding-bottom: 4px; }
   .row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .label { padding-top: 0; }
   .bar { border-radius: var(--radius); padding: 14px 16px; bottom: 8px; }
@@ -137,21 +166,7 @@
 }
 .inboxName { max-width: 16ch; }
 
-/* Features (#47): every capability, its state and where it is set up. */
-.features { display: flex; flex-direction: column; }
-.features li {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto 11rem; align-items: baseline; gap: 4px 18px;
-  padding: 12px 0; border-top: 1px solid var(--seam);
-}
-.features li:first-child { border-top: 0; }
-.features b { display: block; font-weight: 600; color: var(--body); }
-.features .sub { display: block; margin-top: 2px; }
-.go { justify-self: end; color: var(--accent); font-size: 13.5px; text-underline-offset: 3px; }
-.go:hover { color: var(--body); }
-.bankWrap { margin-top: var(--gap); }
+/* Bank sync inside its section: the panel's own content, without a second panel. */
+.bankBody { padding: 8px 0 20px; }
 .keyBox { display: flex; flex-direction: column; gap: 8px; }
 .section { scroll-margin-top: 84px; }
-@media (max-width: 760px) {
-  .features li { grid-template-columns: minmax(0, 1fr) auto; }
-  .go { grid-column: 1 / -1; justify-self: start; }
-}

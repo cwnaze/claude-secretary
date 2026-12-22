@@ -85,9 +85,19 @@ async function main() {
   if (!decision) return;
   if (cfg && decision.permissionDecision === 'deny') {
     const target = input.tool_name === 'Bash' ? 'sec (Bash)' : input.tool_name;
-    try { logAction(cfg, { action, target, summary: 'blocked by guard', status: 'blocked' }); } catch { /* best effort */ }
+    // A blocked send names its recipients, so the dashboard can match it to the draft made instead (#122).
+    const to = action === 'send_email' ? recipients(input) : '';
+    try { logAction(cfg, { action, target, summary: `blocked by guard${to ? ` (to ${to})` : ''}`, status: 'blocked' }); } catch { /* best effort */ }
   }
   out(decision);
+}
+
+// Email addresses a send was going to: an email tool's `to`, or `--to` on a `sec` command line.
+function recipients(input) {
+  const ti = input.tool_input || {};
+  const raw = input.tool_name === 'Bash' ? [...String(ti.command || '').matchAll(/--to[= ]+["']?([^"'\s]+)/g)].map((m) => m[1]).join(',') : [].concat(ti.to ?? []).join(',');
+  const list = [...new Set(String(raw).toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || [])];
+  return list.slice(0, 5).join(', ').slice(0, 200);
 }
 
 main().catch(() => { /* never crash the session */ });

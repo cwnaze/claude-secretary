@@ -60,7 +60,13 @@ export function defaultSettings() {
     // Bank sync through Plaid (#7). Credentials and tokens are never here: see plaid.mjs.
     plaid_category_map: [],
     plaid_skip_categories: ['TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT'],
+    plaid_include_refunds: true,
     plaid_include_credits: false,
+    // #147: statement balances and due dates from Plaid Liabilities. Off by default: asking for it can add
+    // the product to a linked bank, and Plaid bills for it.
+    plaid_statements: false,
+    // #148: budget categories, most important first, for covering an overage; empty = the built-in order.
+    budget_priority: [],
     plaid_sync_days: 30,
     plaid_country_codes: ['US'],
     plaid_sync_on_briefing: true,
@@ -99,8 +105,8 @@ export function defaultSettings() {
     voice_handsfree: false,
     // Reading aloud (1.2.0): browser speech, a local Kokoro server, or ElevenLabs. See lib/tts.mjs.
     tts_provider: 'browser',
-    tts_kokoro_url: 'http://127.0.0.1:8880',
-    tts_kokoro_voice: 'af_heart',
+    tts_kokoro_url: '',
+    tts_kokoro_voice: '',
     tts_elevenlabs_voice_id: '',
     tts_elevenlabs_model: 'eleven_multilingual_v2',
     tts_read_briefings: false,
@@ -338,7 +344,10 @@ ones the bank drops \`status: removed\`. Your Plaid keys and bank tokens stay on
 - **plaid_category_map** — \`PLAID_CATEGORY=category\` pairs (e.g. \`FOOD_AND_DRINK_COFFEE=coffee\`)
   matching your \`limit_*\` budget categories. Detailed categories win over primary ones.
 - **plaid_skip_categories** — Plaid categories never imported (transfers and card payments by default).
-- **plaid_include_credits** — also import refunds as negative expenses (default false).
+- **plaid_include_refunds** — import refunds to a credit card as negative expenses (default true).
+- **plaid_include_credits** — also import other money coming in, like pay and deposits (default false).
+- **budget_priority** — budget categories, most important first; an over-budget category is covered from the least important ones with room (default: essentials like rent, utilities, health and groceries first, extras like shopping and entertainment last).
+- **plaid_statements** — read card statements (balance, minimum, due date) and loans from Plaid Liabilities (default false; Plaid may bill for the product).
 - **plaid_sync_days** — how far back the first sync of a bank goes.
 - **plaid_sync_on_briefing** — sync before each briefing when a bank is linked.
 
@@ -356,7 +365,10 @@ used. Every job also works when you ask in Claude Code.
 ## Day planning (optional, off by default)
 With **day_planning: on**, \`sec day plan\`, the briefing and the dashboard lay out the whole day
 from waking up to bed, minute by minute: your calendar, travel around events with a place, your
-routines, and free time. New blocks are never booked over a routine.
+routines, and free time. The calendar is the plan: routines and travel go on it as events and
+flexible blocks (work, focus, the secretary's own) are moved or trimmed to make room, following
+permission_manage_calendar (auto makes the changes, ask asks first, off only shows them).
+Appointments with a place and events with other people stay put. New blocks are never booked over a routine.
 - **day_wake / day_bed** — on working days; **day_wake_weekend / day_bed_weekend** on the others.
 - **day_routines** — one per line, like "Lunch 30-45 11:30-13:30", "Shower 15 after wake" or
   "Wind down 30 before bed" (minutes, an optional longest length, and when). Lengths grow from
@@ -391,16 +403,19 @@ them with what was planned to size new blocks (\`sec time estimate\`); it never 
 ## Reading aloud
 Briefings (and, in the dashboard, anything with a Read aloud button) can be read to you.
 - **tts_provider** — **browser** (the dashboard uses your browser's voices; free, nothing leaves
-  the page), **kokoro** (the open-weight Kokoro model on your own computer, through a Kokoro
-  server such as Kokoro-FastAPI at \`tts_kokoro_url\`; free) or **elevenlabs** (ElevenLabs' cloud
-  voices: the text goes to ElevenLabs and uses your account's credits).
-- **tts_kokoro_url** (default \`http://127.0.0.1:8880\`) and **tts_kokoro_voice** (e.g. \`af_heart\`).
+  the page), **kokoro** (the open-weight Kokoro model on your own computer; free) or
+  **elevenlabs** (ElevenLabs' cloud voices: the text goes to ElevenLabs and uses your account's credits).
+- **kokoro** reads with engram's voices when engram is running, else a Kokoro server
+  (\`tts_kokoro_url\`; blank: one on port 8880 if it answers), else the secretary's own built-in
+  Kokoro after a one-time download you start in the dashboard (Settings → Voice) or with
+  \`sec speak setup\`. **tts_kokoro_voice**: blank or \`engram\` is engram's voice (af_heart
+  elsewhere), or a voice such as \`af_bella\`, or a mix like \`af_bella(2)+af_sky\`.
 - **tts_elevenlabs_voice_id** and **tts_elevenlabs_model** (default \`eleven_multilingual_v2\`).
   The API key is never stored in this note: set \`ELEVENLABS_API_KEY\` or run
   \`sec speak key set\` on each computer (it is kept in \`~/.claude-secretary.json\`).
 - **voice_rate** above is the speaking speed for every provider (ElevenLabs allows 0.7 to 1.2).
 - **tts_fallback** (default true) — if ElevenLabs fails (no key, out of quota, rate limited, down),
-  Kokoro reads instead when its server answers, and otherwise the browser's voice in the dashboard;
+  Kokoro reads instead when one of its sources answers, and otherwise the browser's voice in the dashboard;
   a failed Kokoro falls back to the browser too. The fallback is written to [[Log]].
 - **tts_read_briefings** — when you ask for a brief in Claude Code, also play it aloud
   (\`sec speak\`). Never in scheduled runs.

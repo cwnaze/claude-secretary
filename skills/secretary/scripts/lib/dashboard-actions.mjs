@@ -15,18 +15,23 @@ import { collectEvents, calendarFile } from './calendar.mjs';
 import { syncOnce } from './connector-cal.mjs';
 import { timeStats, timeRecords } from './timelog.mjs';
 import { reflow, ReflowError } from './reflow.mjs';
+import { applyDayPlan, DayPlanError } from './dayplan.mjs';
 import { scheduler, scheduledJobs, installedJobs, installSchedule, removeSchedule, findClaude, findSec } from './schedule.mjs';
 import { inboxes, isApiInbox, inboxKeyFor, API_BACKENDS, storeInboxKey, allKeys, usesInboxList } from './email.mjs';
 import { scrub as scrubResend } from './resend.mjs';
 import { storeElevenKey, scrubElevenKey, elevenKey, elevenKeyState } from './tts.mjs';
+import { localKokoro } from './kokoro-local.mjs';
 import {
   plaidCreds, plaidStatus, readStore, writeStore, userId, publicItem, clientFor, syncAll, completeLink,
   storePlaidKeys, clearPlaidKeys, unlinkItem, daysRequested, scrub as scrubPlaid, ENVS as PLAID_ENVS, plaidSummary,
 } from './plaid.mjs';
 import { createLinkServer } from './plaid-link.mjs';
-import { logAction } from './vault.mjs';
+import { logAction, findNotes, setFields, createNote } from './vault.mjs';
+import { decideCredit } from './plaid.mjs';
+import { followupDone, markDraft, dismissBlocked, HeldError, dismissItem } from './held.mjs';
 import { formatLocal } from './tz.mjs';
 import fs from 'node:fs';
+import path from 'node:path';
 
 export class ActionError extends Error {
   constructor(status, code, message, extra = {}) { super(message); this.status = status; this.code = code; this.extra = extra; }
@@ -229,7 +234,14 @@ async function bankSync(cfg, body) {
   fields(body, ['institution']);
   const ref = text(body, 'institution', { max: 80 });
   const creds = plaidCreds(cfg.pointer);
-  try { return await syncAll(cfg, { client: clientFor(cfg), ref: ref || null }); } catch (e) { throw new ActionError(422, 'failed', scrubPlaid(e.message, [creds.clientId, creds.secret])); }
+  let res;
+  try { res = await syncAll(cfg, { client: clientFor(cfg), ref: ref || null }); } catch (e) { throw new ActionError(422, 'failed', scrubPlaid(e.message, [creds.clientId, creds.secret])); }
+  // A bank that didn't sync is its own row with `error` (#127). None synced: an error for the page.
+  // Some did: the failed ones read as "0 new" with a note, in the shape the page already shows.
+  const hide = (t) => scrubPlaid(t, [creds.clientId, creds.secret]);
+  if (res.failed && res.failed === res.items.length) throw new ActionError(422, 'failed', hide(res.items.map((i) => `${i.institution}: ${i.fix || i.error}`).join(' ')));
+  res.items = res.items.map((i) => (i.error ? { institution: i.institution, created: 0, updated: 0, removed: 0, error: hide(i.error), note: `didn't sync: ${hide(i.fix || i.error)}` } : i));
+  return res;
 }
 
 async function bankUnlink(cfg, body) {
@@ -276,6 +288,19 @@ function voiceKey(cfg, body) {
   const key = text(body, 'key', { required: true, max: 220 });
   try { storeElevenKey(cfg, key); } catch (e) { throw new ActionError(422, 'invalid', scrubElevenKey(e.message, key)); }
   return { key: 'set' };
+}
+
+// The built-in Kokoro's one-time set-up (#108): installs its runtime into the plugin's data folder
+// and downloads the model. Only from the page's own Set up button (confirmed: true), and it runs in
+// the background: GET /api/tts shows its progress. Never from a scheduled run.
+function voiceSetup(cfg, body, kokoro) {
+  fields(body, ['confirmed']);
+  const local = kokoro || localKokoro();
+  const st = local.status(cfg);
+  if (st.state === 'ready') return { started: false, built_in: st };
+  if (!flag(body, 'confirmed')) throw new ConfirmError(`This downloads about ${st.download_mb.total} MB into ${st.folder} and runs Kokoro on this computer.`);
+  local.setup(cfg).catch(() => { /* shown through status() */ });
+  return { started: true, built_in: local.status(cfg) };
 }
 
 // ---------- scheduled jobs ----------
@@ -366,14 +391,130 @@ async function timeReflow(cfg, body, { now }) {
   return { ...rest, published: pub ? pub.status === 0 : false };
 }
 
+// The day plan's changes on Today (#101): same lib function and gate as `sec day apply`. The
+// confirm step shows the server's own dry run; the yes carries its change_id, and a plan that has
+// changed since is refused (409 "changed") so a yes never applies other changes.
+async function dayApply(cfg, body, { now }) {
+  fields(body, ['date', 'expect', 'dry_run', 'confirmed']);
+  const date = text(body, 'date', { required: true, re: /^\d{4}-\d{2}-\d{2}$/ });
+  const expect = text(body, 'expect', { max: 40, re: /^[0-9a-f]{12}$/ }) || null;
+  const dryRun = flag(body, 'dry_run');
+  if (!dryRun && !expect) throw new ActionError(400, 'missing', 'expect is required: confirm the changes that were shown');
+  let r;
+  try {
+    r = await applyDayPlan(cfg, date, { dryRun, expect, confirmed: flag(body, 'confirmed'), ...(now ? { now } : {}) });
+  } catch (e) {
+    if (e instanceof DayPlanError) throw new ActionError(409, e.code, e.message);
+    throw e;
+  }
+  if (dryRun || !r.applied) return r;
+  const pub = hasPublish(cfg.settings) ? publishLogged(cfg, `day plan ${date}`) : null;
+  const { file, backup, ...rest } = r;
+  return { ...rest, published: pub ? pub.status === 0 : false };
+}
+
+// ---------- the income-based budget (#146) ----------
+// Writes the plan the page showed into the budget note's limit_* fields (making the note if there is
+// none). The server works the plan out again: only if its key still matches is anything written.
+async function budgetApply(cfg, body, { now }) {
+  fields(body, ['key']);
+  const { expensesData } = await import('./dashboard.mjs'); // lazily: dashboard.mjs leads back here
+  const key = text(body, 'key', { required: true, re: /^[0-9a-f]{12}$/ });
+  const d = expensesData(cfg, { now: now ?? Date.now() });
+  const plan = d.plan;
+  if (!plan?.key) throw new ActionError(409, 'not_ready', 'There is not enough income history for a plan yet.');
+  if (plan.key !== key) throw new ActionError(409, 'changed', 'The plan changed since the page showed it. The page has the latest.');
+  if (!plan.categories.length) throw new ActionError(409, 'no_categories', 'There is no spending to split the budget across yet.');
+  const limits = Object.fromEntries(plan.categories.map((c) => [`limit_${c.category.replace(/[^a-z0-9_-]/gi, '_').toLowerCase()}`, c.suggested]));
+  const note = findNotes(cfg, { type: 'budget' })[0];
+  let rel;
+  if (note) { setFields(cfg, note.path, { ...limits, based_on: 'income', planned: formatLocal(now ?? Date.now(), cfg.settings.timezone).slice(0, 10) }); rel = note.path; }
+  else rel = path.relative(cfg.vault, createNote(cfg, { type: 'budget', title: 'Budget', fields: { ...limits, based_on: 'income' }, body: '# Budget\n\nMonthly limits per category, planned from income on the dashboard.\n' }));
+  logAction(cfg, { action: 'budget_planned', target: rel, summary: `spending ${plan.spending} a month from income ${plan.income.monthly}, savings ${plan.savings}, loans ${plan.debt_payments}`, status: 'done' });
+  return { ok: true, spending: plan.spending, categories: plan.categories.length };
+}
+
+// Covers this month's overages from other categories (#148): move_<YYYY>_<MM>_<category> fields on
+// the budget note, added to any moves already made this month. The regular limits stay.
+// { key } moves all of them; { move_key } just that one (#153).
+async function budgetReallocate(cfg, body, { now }) {
+  fields(body, ['key', 'move_key']);
+  const key = text(body, 'key', { re: /^[0-9a-f]{12}$/ });
+  const moveKey = text(body, 'move_key', { re: /^[0-9a-f]{12}$/ });
+  if (!key === !moveKey) throw new ActionError(400, 'bad_request', 'Give key (every move) or move_key (one move).');
+  const { expensesData } = await import('./dashboard.mjs');
+  const d = expensesData(cfg, { now: now ?? Date.now() });
+  const all = d.reallocation;
+  if (!all?.key) throw new ActionError(409, 'nothing', 'Nothing is over budget with room elsewhere to cover it.');
+  let r = all;
+  if (key && all.key !== key) throw new ActionError(409, 'changed', 'Spending changed since the page showed it. The page has the latest.');
+  if (moveKey) {
+    const i = (all.move_keys || []).indexOf(moveKey);
+    if (i < 0) throw new ActionError(409, 'changed', 'That move changed since the page showed it. The page has the latest.');
+    r = { moves: [all.moves[i]], uncovered: all.uncovered };
+  }
+  const note = findNotes(cfg, { type: 'budget' })[0];
+  if (!note) throw new ActionError(409, 'no_budget', 'There is no budget note.');
+  const prefix = `move_${d.month.replace('-', '_')}_`;
+  const sum = {};
+  for (const m of r.moves) { sum[m.from] = (sum[m.from] || 0) - m.amount; sum[m.to] = (sum[m.to] || 0) + m.amount; }
+  const set = {};
+  for (const [c, v] of Object.entries(sum)) { const k = `${prefix}${c.replace(/[^a-z0-9_-]/gi, '_').toLowerCase()}`; set[k] = Math.round(((Number(note[k]) || 0) + v) * 100) / 100; }
+  setFields(cfg, note.path, set);
+  logAction(cfg, { action: 'budget_reallocated', target: note.path, summary: r.moves.map((m) => `${m.amount} ${m.from} → ${m.to}`).join('; ').slice(0, 300), status: 'done' });
+  return { ok: true, moves: r.moves, uncovered: r.uncovered };
+}
+
+// The user's own call on a deposit the bank sync wasn't sure about (#145); Claude makes the same call in the bank job.
+function creditDecide(cfg, body) {
+  fields(body, ['id', 'decision']);
+  const id = text(body, 'id', { required: true, max: 80, re: /^[A-Za-z0-9_-]+$/ });
+  const decision = text(body, 'decision', { required: true, re: /^(refund|income|not)$/ });
+  try { return decideCredit(cfg, id, decision, { reason: 'decided on the dashboard' }); } catch (e) { throw new ActionError(404, 'not_found', e.message); }
+}
+
+// ---------- Held for you (#107): close a follow-up or a draft, dismiss a blocked action ----------
+// These edit one note's frontmatter in place (or, for a dismissal, a file in the cache) and add a
+// Log.md row. Nothing is sent, so there is no permission gate: "sent" means the user sent the draft
+// themselves. The note must be one of the panel's own items (lib/held.mjs).
+
+const NOTE_PATH = { max: 400, required: true };
+
+function heldFollowupDone(cfg, body, { now }) {
+  fields(body, ['path']);
+  return followupDone(cfg, text(body, 'path', NOTE_PATH), { via: 'dashboard', ...(now ? { now } : {}) });
+}
+
+function heldDraft(cfg, body, { now }) {
+  fields(body, ['path', 'status']);
+  const p = text(body, 'path', NOTE_PATH);
+  const status = text(body, 'status', { required: true, re: /^(sent|discarded)$/ });
+  return markDraft(cfg, p, status, { via: 'dashboard', ...(now ? { now } : {}) });
+}
+
+function heldDismiss(cfg, body, { now }) {
+  fields(body, ['when', 'action', 'target']);
+  const when = text(body, 'when', { required: true, max: 25, re: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/ });
+  const action = text(body, 'action', { required: true, max: 60, re: /^[a-z][a-z0-9_]*$/ });
+  const target = text(body, 'target', { max: 400 }); // can be empty, as in Log.md
+  return dismissBlocked(cfg, { when, action, target }, { ...(now ? { now } : {}) });
+}
+
+// Needs your input (#120): hide one item (a conflict, a draft, a follow-up) from Today's panel.
+function inputDismiss(cfg, body, { now }) {
+  fields(body, ['key']);
+  return dismissItem(cfg, text(body, 'key', { required: true, max: 420 }), { ...(now ? { now } : {}) });
+}
+
 // ---------- dispatch ----------
 
 export const ACTION_NAMES = [
   'study/preview', 'study/sync-courses', 'study/scan', 'study/plan', 'study/session', 'study/grade', 'study/whatif',
-  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'schedule', 'time/reflow', 'calendar/connector-sync',
+  'bank/keys', 'bank/link', 'bank/sync', 'bank/unlink', 'email/key', 'email/test', 'voice/key', 'voice/setup', 'schedule', 'time/reflow', 'day/apply', 'budget/apply', 'budget/reallocate', 'credit/decide', 'calendar/connector-sync',
+  'held/followup-done', 'held/draft', 'held/dismiss', 'input/dismiss',
 ];
 
-export async function runAction(cfg, name, body, { links, now, connectorClaude } = {}) {
+export async function runAction(cfg, name, body, { links, now, connectorClaude, kokoro } = {}) {
   try {
     switch (name) {
       case 'study/preview': fields(body, ['pattern']); return await coursePreview(cfg, text(body, 'pattern', { max: 160 }));
@@ -390,8 +531,17 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
       case 'email/key': return emailKey(cfg, body);
       case 'email/test': return await emailTest(cfg, body);
       case 'voice/key': return voiceKey(cfg, body);
+      case 'voice/setup': return voiceSetup(cfg, body, kokoro);
       case 'schedule': return scheduleAction(cfg, body);
       case 'time/reflow': return await timeReflow(cfg, body, { now });
+      case 'day/apply': return await dayApply(cfg, body, { now });
+      case 'budget/apply': return await budgetApply(cfg, body, { now });
+      case 'budget/reallocate': return await budgetReallocate(cfg, body, { now });
+      case 'credit/decide': return creditDecide(cfg, body);
+      case 'held/followup-done': return heldFollowupDone(cfg, body, { now });
+      case 'held/draft': return heldDraft(cfg, body, { now });
+      case 'held/dismiss': return heldDismiss(cfg, body, { now });
+      case 'input/dismiss': return inputDismiss(cfg, body, { now });
       // Reads the connector calendar into the local cache (#64): a read-only `claude -p`, nothing
       // written to the calendar or the vault. One at a time, at most every 30 seconds.
       case 'calendar/connector-sync': {
@@ -403,6 +553,7 @@ export async function runAction(cfg, name, body, { links, now, connectorClaude }
     }
   } catch (e) {
     if (e instanceof ActionError) throw e;
+    if (e instanceof HeldError) throw new ActionError(e.status, e.code, e.message);
     if (e instanceof GateError) {
       throw e.code === 'permission_off'
         ? new ActionError(403, 'permission_off', `Changing your calendar is off (permission_manage_calendar). Set it to Ask or Auto in Settings to book from here.`)

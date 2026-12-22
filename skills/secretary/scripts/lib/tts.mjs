@@ -2,12 +2,15 @@
 // Providers (tts_provider):
 //   browser    — the dashboard uses the browser's own speech (speechSynthesis). Nothing leaves the
 //                page; `sec speak` can't use it (a terminal has no browser), so it says so.
-//   kokoro     — the open-weight Kokoro model, run locally by an OpenAI-compatible Kokoro server
-//                (Kokoro-FastAPI: `docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest`).
-//                POST {tts_kokoro_url}/v1/audio/speech { model: "kokoro", input, voice, response_format, speed }.
+//   kokoro     — the open-weight Kokoro model on this computer, from the first source that answers
+//                (#108): engram's voices when engram runs (http://127.0.0.1:8765, its voice list has an
+//                `engram` key), else the Kokoro server in tts_kokoro_url (blank: one on the usual port
+//                8880 if it answers), else the built-in Kokoro the secretary runs itself
+//                (lib/kokoro-local.mjs, after its one-time set-up). The servers get the OpenAI-style
+//                POST {url}/v1/audio/speech { model: "kokoro", input, voice, response_format, speed }.
 //   elevenlabs — ElevenLabs' cloud API: POST https://api.elevenlabs.io/v1/text-to-speech/{voice_id}
 //                with the xi-api-key header. The text goes to ElevenLabs and uses the account's credits.
-// Zero dependencies: global fetch (Node 18+). Every provider returns MP3.
+// Zero dependencies here: global fetch (Node 18+). Every provider returns MP3.
 //
 // The ElevenLabs key is a secret, so it never goes in Settings.md (the vault syncs). It comes from
 // $ELEVENLABS_API_KEY, or `elevenlabs_api_key` in the machine-local pointer file (mode 600), set with
@@ -16,12 +19,16 @@
 import crypto from 'node:crypto';
 import { updatePointer } from './pointer.mjs';
 import { logAction } from './vault.mjs';
+import { localKokoro, VOICES as BUILT_IN_VOICES } from './kokoro-local.mjs';
+import { detectEngram, localUrl as loopbackUrl } from './engram.mjs';
 
 export const PROVIDERS = ['browser', 'kokoro', 'elevenlabs'];
 export const KEY_FIELD = 'elevenlabs_api_key';
 export const KEY_ENV = 'ELEVENLABS_API_KEY';
 export const ELEVENLABS_API = 'https://api.elevenlabs.io';
+// Kokoro-FastAPI's usual port: tried when tts_kokoro_url is blank, after engram.
 export const DEFAULT_KOKORO_URL = 'http://127.0.0.1:8880';
+export const ENGRAM_TTS_URL = 'http://127.0.0.1:8765';
 export const DEFAULT_KOKORO_VOICE = 'af_heart';
 export const DEFAULT_ELEVENLABS_MODEL = 'eleven_multilingual_v2';
 // ElevenLabs takes speed from 0.7 to 1.2 (its help center); voice_rate allows 0.8 to 1.4.
@@ -80,17 +87,19 @@ export function storeElevenKey(cfg, key) {
 
 // ---------- settings ----------
 
-// http(s) only, no user name or password in it, no query or fragment. Default: Kokoro-FastAPI's port here.
+// http(s) only, no user name or password in it, no query or fragment. Blank: automatic (#108).
 export function kokoroUrlError(v) {
   const s = String(v ?? '').trim();
-  if (!s) return null; // blank: the default
+  if (!s) return null; // blank: automatic
   let u;
   try { u = new URL(s); } catch { return 'tts_kokoro_url must be a link like http://127.0.0.1:8880'; }
   if (!['http:', 'https:'].includes(u.protocol)) return 'tts_kokoro_url must start with http:// or https://';
   if (u.username || u.password || u.search || u.hash) return 'tts_kokoro_url must be a plain server address (no user name, password, ? or #)';
   return null;
 }
-export const kokoroBase = (s) => String(s?.tts_kokoro_url || '').trim().replace(/\/+$/, '') || DEFAULT_KOKORO_URL;
+// The server set by hand, or '' for automatic.
+export const kokoroManual = (s) => String(s?.tts_kokoro_url || '').trim().replace(/\/+$/, '');
+export const kokoroBase = (s) => kokoroManual(s) || DEFAULT_KOKORO_URL;
 
 export function validateTtsSettings(s) {
   const errs = [];
@@ -124,7 +133,7 @@ export function ttsView(cfg) {
   const provider = providerOf(s);
   const view = { provider, rate: speedOf(s), voice_name: String(s.voice_name ?? ''), read_briefings: truthy(s.tts_read_briefings), fallback: fallbackChain(provider, s), ready: true, message: '' };
   if (provider === 'kokoro') {
-    view.kokoro = { url: kokoroBase(s), voice: String(s.tts_kokoro_voice || DEFAULT_KOKORO_VOICE) };
+    view.kokoro = { url: kokoroManual(s), auto: !kokoroManual(s), voice: String(s.tts_kokoro_voice || '') };
   } else if (provider === 'elevenlabs') {
     const { key, source } = elevenKey(cfg.pointer);
     view.elevenlabs = { key: key ? 'set' : 'missing', key_source: key ? (/env/.test(source) ? 'environment' : 'this computer') : 'none', voice_id: String(s.tts_elevenlabs_voice_id || ''), model: String(s.tts_elevenlabs_model || DEFAULT_ELEVENLABS_MODEL) };
@@ -254,17 +263,146 @@ async function post(url, headers, body, { fetchImpl = fetch, signal } = {}) {
   }
 }
 
+// ---------- Kokoro's sources (#108) ----------
+// engram → the server in tts_kokoro_url (blank: one on :8880 if it answers) → the built-in Kokoro.
+// engram is told apart by asking for its voice list: engram's answer has an `engram` key. The answer
+// is kept for a minute (20 s when nothing answered), so starting or stopping engram switches the
+// source within about a minute, and a read that fails forgets it at once.
+export const PROBE_MS = 1500;
+export const PROBE_TTL = { up: 60000, down: 20000 };
+const probes = new Map();
+export const forgetProbes = () => probes.clear();
+
+// The overrides that keep a read off the real engram and Kokoro (tests). A caller that passes its
+// own env (only tests do) often carries just the key it cares about, so a missing one is read
+// from this process's env instead of falling through to ~/.engram.json and the real ports.
+export const SOURCE_OVERRIDES = ['SECRETARY_ENGRAM_TTS_URL', 'SECRETARY_KOKORO_DEFAULT_URL', 'ENGRAM_CONFIG'];
+export function sourceEnv(env = process.env) {
+  if (!env || env === process.env) return process.env;
+  const out = { ...env };
+  for (const k of SOURCE_OVERRIDES) if (!Object.hasOwn(out, k) && process.env[k] !== undefined) out[k] = process.env[k];
+  return out;
+}
+
+// $SECRETARY_ENGRAM_TTS_URL (tests; on this machine only), else the engram install the secretary
+// knows (~/.engram.json, engram_home), else engram's port here.
+export function engramUrl(cfg, env = process.env) {
+  const e = sourceEnv(env);
+  const own = loopbackUrl(String(e.SECRETARY_ENGRAM_TTS_URL || '').trim());
+  if (own) return own;
+  return detectEngram(cfg?.settings || {}, { env: e })?.url || ENGRAM_TTS_URL;
+}
+
+function voiceIds(j) {
+  const list = Array.isArray(j) ? j : Array.isArray(j?.voices) ? j.voices : [];
+  return list.map((v) => (typeof v === 'string' ? v : v && typeof v === 'object' ? String(v.id ?? v.name ?? v.voice_id ?? '') : ''))
+    .filter((v) => /^[A-Za-z0-9_.-]{1,64}$/.test(v)).slice(0, 300);
+}
+
+// GET {url}/v1/audio/voices → { ok, engram, voices, engram_voice?, error? }, cached.
+export async function probeKokoro(url, { fetchImpl = fetch, now = Date.now(), fresh = false } = {}) {
+  const hit = probes.get(url);
+  if (!fresh && hit && now - hit.at < (hit.ok ? PROBE_TTL.up : PROBE_TTL.down)) return hit.r;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), PROBE_MS);
+  let r;
+  try {
+    const res = await fetchImpl(`${url}/v1/audio/voices`, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) r = { ok: false, engram: false, voices: [], error: `answered ${res.status}` };
+    else {
+      const eg = j && typeof j === 'object' && !Array.isArray(j) && Object.hasOwn(j, 'engram');
+      const ev = eg && j.engram && typeof j.engram === 'object' ? String(j.engram.voice ?? j.engram.default_voice ?? '') : '';
+      r = { ok: true, engram: !!eg, voices: voiceIds(j), ...(/^[A-Za-z0-9_.()+ -]{1,100}$/.test(ev) ? { engram_voice: ev } : {}) };
+    }
+  } catch (e) {
+    r = { ok: false, engram: false, voices: [], error: e.name === 'AbortError' ? 'took too long to answer' : (e.cause?.code || e.message || 'could not be reached') };
+  } finally { clearTimeout(timer); }
+  probes.set(url, { at: now, ok: r.ok, r });
+  return r;
+}
+
+// The steps to try, in order.
+export function kokoroSteps(cfg, env = process.env) {
+  env = sourceEnv(env);
+  const eg = engramUrl(cfg, env);
+  const manual = kokoroManual(cfg.settings);
+  return [
+    { kind: 'engram', url: eg },
+    manual ? { kind: 'server', url: manual } : { kind: 'server', url: loopbackUrl(String(env.SECRETARY_KOKORO_DEFAULT_URL || '').trim()) || DEFAULT_KOKORO_URL, auto: true },
+    { kind: 'built-in' },
+  ];
+}
+
+// The voice each source is asked for: "engram" (or blank) is engram's own voice there, af_heart elsewhere.
+export function kokoroVoice(s, kind) {
+  const v = String(s?.tts_kokoro_voice || '').trim();
+  if (!v || v === 'engram') return kind === 'engram' ? 'engram' : DEFAULT_KOKORO_VOICE;
+  return v;
+}
+
+const builtInNeeds = (st) => `the built-in Kokoro isn't set up yet (a one-time download of about ${st.download_mb.total} MB: Settings → Voice → Set up, or \`sec speak setup\`)`;
+
+// Which source would read now, without reading: for Settings and `sec speak status`.
+export async function kokoroSource(cfg, opts = {}) {
+  const local = opts.local || localKokoro();
+  const built = local.status(cfg);
+  for (const st of kokoroSteps(cfg, opts.env)) {
+    if (st.kind === 'built-in') {
+      if (built.state === 'ready') return { kind: 'built-in', label: 'built-in', built_in: built };
+      continue;
+    }
+    const p = await probeKokoro(st.url, opts);
+    if (st.kind === 'engram' && p.ok && p.engram) return { kind: 'engram', label: 'engram', url: st.url, voices: p.voices, ...(p.engram_voice ? { engram_voice: p.engram_voice } : {}), built_in: built };
+    if (st.kind === 'server' && p.ok && !p.engram) return { kind: 'server', label: `server ${st.url}`, url: st.url, voices: p.voices, built_in: built };
+    // A hand-set URL that turns out to be engram is read as engram (step 1 already did).
+  }
+  return { kind: 'none', label: 'none', built_in: built };
+}
+
 export const KOKORO = {
   name: 'kokoro',
   async speak(cfg, text, opts = {}) {
     const s = cfg.settings;
-    const base = kokoroBase(s);
-    const body = { model: 'kokoro', input: text, voice: String(s.tts_kokoro_voice || DEFAULT_KOKORO_VOICE), response_format: 'mp3', speed: speedOf(s) };
-    try { return await post(`${base}/v1/audio/speech`, {}, body, opts); } catch (e) {
-      if (e.code === 'unreachable') throw new TtsError(503, 'unreachable', `The Kokoro server at ${base} isn't answering. Start it (for example \`docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest\`) or fix tts_kokoro_url.`);
-      if (e.code === 'provider_error') throw new TtsError(502, 'provider_error', `Kokoro answered ${e.message}`);
-      throw e;
+    const local = opts.local || localKokoro();
+    const failures = [];
+    const body = (kind) => ({ model: 'kokoro', input: text, voice: kokoroVoice(s, kind), response_format: 'mp3', speed: speedOf(s) });
+    for (const st of kokoroSteps(cfg, opts.env)) {
+      if (st.kind === 'engram') {
+        const p = await probeKokoro(st.url, opts);
+        if (!p.ok || !p.engram) { failures.push({ step: 'engram', message: `engram isn't running (${st.url})` }); continue; }
+        try { return await post(`${st.url}/v1/audio/speech`, {}, body('engram'), opts); } catch (e) {
+          if (e.code === 'cancelled') throw e;
+          probes.delete(st.url);
+          failures.push({ step: 'engram', message: `engram at ${st.url} failed (${e.message})` });
+          continue;
+        }
+      }
+      if (st.kind === 'server') {
+        // On the automatic port, only a server that answers its voice list (and isn't engram) is asked.
+        if (st.auto) {
+          const p = await probeKokoro(st.url, opts);
+          if (!p.ok || p.engram) { failures.push({ step: 'server', message: `no Kokoro server answers at ${st.url}` }); continue; }
+        }
+        try { return await post(`${st.url}/v1/audio/speech`, {}, body('server'), opts); } catch (e) {
+          if (e.code === 'cancelled') throw e;
+          probes.delete(st.url);
+          failures.push({ step: 'server', message: e.code === 'unreachable' ? `the Kokoro server at ${st.url} isn't answering` : `the Kokoro server at ${st.url} answered ${e.message}` });
+          continue;
+        }
+      }
+      if (st.kind === 'built-in') {
+        const bs = local.status(cfg);
+        if (bs.state !== 'ready') { failures.push({ step: 'built-in', message: bs.state === 'setting_up' ? 'the built-in Kokoro is still being set up' : builtInNeeds(bs) }); continue; }
+        try { return await local.speak(text, { voice: kokoroVoice(s, 'built-in'), speed: speedOf(s), signal: opts.signal }); } catch (e) {
+          if (e.code === 'cancelled' || opts.signal?.aborted) throw new TtsError(499, 'cancelled', 'Cancelled');
+          failures.push({ step: 'built-in', message: `the built-in Kokoro failed (${String(e.message || e).replace(/\s+/g, ' ').slice(0, 200)})` });
+        }
+      }
     }
+    const err = new TtsError(503, 'unreachable', `Kokoro couldn't read: ${failures.map((f) => f.message).join('; ')}.`);
+    err.steps = failures;
+    throw err;
   },
 };
 
@@ -363,7 +501,123 @@ export function logFallback(cfg, r, key = '') {
   if (!fresh.length) return false;
   const spoke = r.provider || 'browser';
   try {
-    logAction(cfg, { action: 'tts_fallback', target: spoke, summary: scrubElevenKey(`${label(r.fallback_from)} failed (${fresh[0].message.replace(/\s+/g, ' ').slice(0, 140)}), ${spoke === 'browser' ? 'the browser voice' : label(spoke)} read instead`, key) });
+    logAction(cfg, { action: 'tts_fallback', target: spoke, summary: scrubElevenKey(`${label(r.fallback_from)} failed (${fresh[0].message.replace(/\s+/g, ' ').slice(0, 320)}), ${spoke === 'browser' ? 'the browser voice' : label(spoke)} read instead`, key) });
     return true;
   } catch { return false; }
+}
+
+// ---------- status and voice lists (Settings → Voice, `sec speak status`) ----------
+
+// ttsView plus, for Kokoro, which source reads now (a probe, cached) and the built-in's state with
+// its download size. No secrets.
+export async function ttsStatus(cfg, opts = {}) {
+  const view = ttsView(cfg);
+  if (view.provider !== 'kokoro') return view;
+  const src = await kokoroSource(cfg, opts);
+  view.kokoro.source = { kind: src.kind, label: src.label, ...(src.url ? { url: src.url } : {}) };
+  view.kokoro.built_in = src.built_in;
+  if (src.kind === 'none') {
+    const fb = fallbackOn(cfg.settings) ? ' Until then the browser voice reads instead.' : '';
+    view.ready = fallbackOn(cfg.settings);
+    view.message = src.built_in.state === 'setting_up'
+      ? `The built-in Kokoro is being set up.${fb}`
+      : `No Kokoro is answering: engram isn't running${kokoroManual(cfg.settings) ? ` and the server at ${kokoroManual(cfg.settings)} isn't answering` : ''}. Set up the built-in Kokoro (a one-time download of about ${src.built_in.download_mb.total} MB), start engram, or set a Kokoro server.${fb}`;
+  }
+  return view;
+}
+
+const voiceCache = new Map();
+export const VOICE_TTL = 60000;
+const elevenLabel = (v) => {
+  const l = v.labels && typeof v.labels === 'object' ? v.labels : {};
+  const bits = [l.accent, l.gender, l.age, l.description || l.descriptive].filter((x) => typeof x === 'string' && x).map((x) => x.slice(0, 30));
+  return `${String(v.name || v.voice_id).slice(0, 60)}${bits.length ? ` · ${bits.join(', ')}` : ''}`;
+};
+
+// The voices the provider has, read on this computer: Kokoro's from the source that reads (engram,
+// the server, or the built-in list), ElevenLabs' with the stored key (which never leaves here).
+// → { provider, source?, voices: [{ id, label }], error? }. A failure is a quiet `error`, never a throw.
+export async function listVoices(cfg, provider, opts = {}) {
+  const now = opts.now ?? Date.now();
+  if (provider === 'kokoro') {
+    const src = await kokoroSource(cfg, opts);
+    const builtIn = BUILT_IN_VOICES.map((id) => ({ id, label: id }));
+    if (src.kind === 'engram') {
+      return { provider, source: src.label, voices: [{ id: 'engram', label: `engram’s own voice${src.engram_voice ? ` (${src.engram_voice})` : ''}` }, ...(src.voices.length ? src.voices : BUILT_IN_VOICES).filter((v) => v !== 'engram').map((id) => ({ id, label: id }))] };
+    }
+    if (src.kind === 'server') {
+      if (!src.voices.length) return { provider, source: src.label, voices: builtIn, error: `The Kokoro server at ${src.url} didn’t list its voices, so these are Kokoro’s usual ones.` };
+      return { provider, source: src.label, voices: src.voices.map((id) => ({ id, label: id })) };
+    }
+    return { provider, source: src.label, voices: builtIn, ...(src.kind === 'none' ? { error: 'No Kokoro is answering yet, so these are the built-in Kokoro’s voices.' } : {}) };
+  }
+  if (provider === 'elevenlabs') {
+    const { key } = elevenKey(cfg.pointer, opts.env);
+    if (!key) return { provider, voices: [], error: 'Add your ElevenLabs API key first, then the voices on your account show here.' };
+    const base = elevenBase(opts.env);
+    const ck = `eleven:${base}:${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
+    const hit = voiceCache.get(ck);
+    if (!opts.fresh && hit && now - hit.at < VOICE_TTL) return hit.r;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10000);
+    let r;
+    try {
+      const res = await (opts.fetchImpl || fetch)(`${base}/v1/voices`, { headers: { 'xi-api-key': key, Accept: 'application/json' }, signal: ctrl.signal });
+      const j = await res.json().catch(() => null);
+      if (!res.ok) {
+        const detail = j?.detail?.message || (typeof j?.detail === 'string' ? j.detail : '') || '';
+        r = { provider, voices: [], error: scrubElevenKey(`ElevenLabs answered ${res.status}${detail ? `: ${String(detail).slice(0, 160)}` : ''}. Type a voice ID instead.`, key) };
+      } else {
+        const list = (Array.isArray(j?.voices) ? j.voices : []).filter((v) => v && /^[A-Za-z0-9]{1,64}$/.test(String(v.voice_id || '')));
+        r = { provider, voices: list.slice(0, 500).map((v) => ({ id: String(v.voice_id), label: elevenLabel(v) })) };
+        if (!r.voices.length) r.error = 'Your ElevenLabs account has no voices yet. Add one in ElevenLabs, or type a voice ID.';
+      }
+    } catch (e) {
+      r = { provider, voices: [], error: scrubElevenKey(`ElevenLabs couldn’t be reached (${e.name === 'AbortError' ? 'it took too long' : e.cause?.code || e.message}). Type a voice ID instead.`, key) };
+    } finally { clearTimeout(timer); }
+    voiceCache.set(ck, { at: now, r });
+    return r;
+  }
+  return { provider: 'browser', voices: [] };
+}
+
+// ---------- warm-up (#118) ----------
+// A page that can read aloud asks for this when it opens, so the first read starts sooner: the
+// built-in Kokoro loads its model in this process, and engram or a Kokoro server reads one word so
+// it loads its own (local, free). ElevenLabs is never asked here: every read there costs credits,
+// and it has nothing to load. Nothing is written, installed or downloaded. At most once per source
+// every WARM_TTL, one at a time, and a server gets WARM_MS to answer.
+export const WARM_TTL = 5 * 60000;
+export const WARM_MS = 20000;
+const warms = new Map();
+export const forgetWarms = () => warms.clear();
+
+export async function warmVoice(cfg, opts = {}) {
+  const provider = providerOf(cfg.settings);
+  if (provider !== 'kokoro') return { provider, warmed: false };
+  const now = opts.now ?? Date.now();
+  const local = opts.local || localKokoro();
+  const src = await kokoroSource(cfg, opts);
+  if (src.kind === 'none') return { provider, source: 'none', warmed: false };
+  const key = src.kind === 'built-in' ? 'built-in' : `${src.kind} ${src.url}`;
+  const hit = warms.get(key);
+  if (hit && (hit.pending || now - hit.at < WARM_TTL)) return { provider, source: src.label, warmed: true, cached: true };
+  const entry = { at: now, pending: true };
+  warms.set(key, entry);
+  try {
+    if (src.kind === 'built-in') await local.warm();
+    else {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), WARM_MS);
+      const stop = () => ctrl.abort();
+      opts.signal?.addEventListener?.('abort', stop, { once: true });
+      try {
+        await post(`${src.url}/v1/audio/speech`, {}, { model: 'kokoro', input: 'Hi.', voice: kokoroVoice(cfg.settings, src.kind), response_format: 'mp3', speed: speedOf(cfg.settings) }, { fetchImpl: opts.fetchImpl, signal: ctrl.signal });
+      } finally { clearTimeout(timer); opts.signal?.removeEventListener?.('abort', stop); }
+    }
+    return { provider, source: src.label, warmed: true };
+  } catch (e) {
+    warms.delete(key);
+    return { provider, source: src.label, warmed: false, error: String(e.message || e).replace(/\s+/g, ' ').slice(0, 200) };
+  } finally { entry.pending = false; }
 }

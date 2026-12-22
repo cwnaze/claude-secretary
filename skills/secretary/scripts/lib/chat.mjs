@@ -29,7 +29,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { permission, emailDraftOnly } from './config.mjs';
-import { sessionTools, pluginState } from './unattended.mjs';
+import { sessionTools, pluginState, calendarServer } from './unattended.mjs';
 import { classify } from './guard.mjs';
 import { logAction } from './vault.mjs';
 import { inboxes } from './email.mjs';
@@ -59,7 +59,7 @@ export const LIMITS = {
 // back as proposals instead, so `ask` can show Confirm. (The guard hook and sec's own gate stop
 // these too; this keeps the session from even trying.)
 export const DENIED_SEC = [
-  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec time reflow *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
+  'Bash(sec ics add *)', 'Bash(sec ics update *)', 'Bash(sec ics delete *)', 'Bash(sec ics merge *)', 'Bash(sec time reflow *)', 'Bash(sec day apply)', 'Bash(sec day apply *)', 'Bash(sec ics publish *)', 'Bash(sec ics pull *)',
   'Bash(sec email send *)', 'Bash(sec study plan * --book *)', 'Bash(sec study reschedule *)', 'Bash(sec study engram link *)',
   // Keys, linking and unlinking banks, setup, the dashboard server, the scheduler, hosting, updates
   // and the audit log are never touched from a browser page. Reading settings (`sec config`,
@@ -75,10 +75,7 @@ export const DENIED_SEC = [
 // write tools only at permission_manage_calendar: auto, or for one confirmed call at ask.
 export const CAL_READ_TOOLS = ['list_calendars', 'list_events', 'get_event', 'search_events'];
 export const CAL_WRITE_TOOLS = { add: 'create_event', update: 'update_event', delete: 'delete_event' };
-export function calendarServer(s) {
-  const v = String(s.calendar_connector ?? '').trim();
-  return /^[A-Za-z0-9_.-]{1,80}$/.test(v) ? v : 'claude_ai_Google_Calendar';
-}
+export { calendarServer };
 const calTool = (s, t) => `mcp__${calendarServer(s)}__${t}`;
 
 // Permission rules take absolute paths as "//abs/path" (forward slashes, also on Windows):
@@ -202,7 +199,7 @@ export function voicePrompt(settings) {
     '',
     'Calendar changes:',
     `- ${cal}`,
-    '- Never run `sec ics add|update|delete|merge|publish`, `sec time reflow`, `sec study plan --book` or `sec study reschedule` yourself; those commands are blocked here.',
+    '- Never run `sec ics add|update|delete|merge|publish`, `sec time reflow`, `sec day apply`, `sec study plan --book` or `sec study reschedule` yourself; those commands are blocked here. `sec day plan` (read only) shows what the day plan would change; the user makes those changes from the Today page\'s day plan or in Claude Code.',
     ...(proposals ? [
       '- To make a change, say in one sentence exactly what will change, then end the reply with one line holding a proposal, for example:',
       '  <proposal>{"action":"add","summary":"Dentist","start":"2026-12-14T15:00","end":"2026-12-14T16:00"}</proposal>',
@@ -650,8 +647,8 @@ export function createChatManager({
     return Array.isArray(j) && j[0] ? j[0] : null;
   }
 
-  async function execute(cfg, p) {
-    const r = await run(process.execPath, [secPath, ...proposalArgs(p)], { env: { ...env, SECRETARY_SOURCE: SOURCE }, timeoutMs: 120000, cwd: cfg.vault });
+  async function execute(cfg, p, { force = false } = {}) {
+    const r = await run(process.execPath, [secPath, ...proposalArgs(p), ...(force ? ['--force'] : [])], { env: { ...env, SECRETARY_SOURCE: SOURCE }, timeoutMs: 120000, cwd: cfg.vault });
     const j = secJson(r.out);
     if (r.status === 0 && j) {
       const published = j.published === false && j.publish ? ' Saved, but the upload failed; `sec ics publish` retries it.' : '';
@@ -813,7 +810,41 @@ export function createChatManager({
 
   function closeAll() { for (const t of [...sessions.keys()]) drop(t); }
 
-  return { status, message, reset, closeAll, sessions, limits: L };
+  // Needs your input (#120): the user picked one of a conflict's fixes on Today. That pick is their
+  // yes, so each change is made the way a confirmed chat proposal is: `sec ics` with the calendar
+  // file (forced, since the user chose to change that very event), or one turn per change with a
+  // one-time pass for the connector's write tool. Calendar changes off: nothing is made.
+  async function applyChanges(changes, { signal } = {}) {
+    let cfg;
+    try { cfg = getConfig(); } catch (e) { throw new ChatError(503, 'not_set_up', e.message); }
+    if (calLevel(cfg.settings) === 'off') throw new ChatError(409, 'calendar_off', 'Calendar changes are off in Settings (permission_manage_calendar), so nothing was changed.');
+    let ps;
+    try { ps = changes.map((c) => checkProposal(c)); } catch (e) { if (e instanceof ProposalError) throw new ChatError(400, 'bad_change', `That fix is not usable: ${e.message}.`); throw e; }
+    if (ps.some(isStudy)) throw new ChatError(400, 'bad_change', 'Only calendar events can be changed here.');
+    const results = [];
+    if (remoteIcs(cfg.settings)) {
+      for (const p of ps) {
+        const r = await execute(cfg, p, { force: p.action !== 'add' });
+        results.push({ ok: r.ok, message: r.message });
+        if (!r.ok) break;
+      }
+      return { ok: results.every((r) => r.ok), results };
+    }
+    const st = await status();
+    if (!st.available) throw new ChatError(503, st.reason, st.message);
+    const sess = newSession();
+    try {
+      for (const p of ps) {
+        let got = null;
+        await confirmConnector(sess, cfg, p, (e) => { if (e.type === 'action') got = { ok: !!e.ok, message: e.text }; }, signal);
+        results.push(got ?? { ok: false, message: 'The calendar connector did not answer.' });
+        if (!results.at(-1).ok) break;
+      }
+    } finally { drop(sess.token); }
+    return { ok: results.every((r) => r.ok), results };
+  }
+
+  return { status, message, reset, closeAll, sessions, applyChanges, limits: L };
 }
 
 // A tool call that saves an email draft: `sec email draft …` or a connector's create/update-draft tool.

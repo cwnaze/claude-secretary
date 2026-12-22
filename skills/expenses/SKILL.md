@@ -45,10 +45,13 @@ scheduler (`sec schedule install`) every 4 hours while a bank is linked (when a
 global `sec` is installed the job runs `sec plaid sync` itself, with no model
 call); the older `... sync duet` means the same. Follow the core skill's
 **Unattended mode**: run `sec plaid sync` (nothing else: no link, unlink or
-settings changes), then `sec expenses summary` for budget categories at 80% or
+settings changes), then **decide the money in** (below), then `sec expenses summary` for budget categories at 80% or
 more. Log it with `sec log --action bank_sync --summary "<n new, n updated>"`
 (`--status "failed: <why>"` on an error; a bank that needs signing in again is
-reported, not relinked) and
+reported, not relinked). Each bank is synced on its own: a row with `error` and
+`transient: true` was slow or unreachable after retries and needs nothing from
+the user (the next sync tries again); a row with a `fix` says what the user
+can do. "Another bank sync is running" means skip quietly. Then
 reply in at most 5 plain lines: new expenses, budget warnings, banks that need
 attention. No banks linked: log that and say so in one line. Only `sec` (note bodies as a heredoc on the `sec` command) and the allowed connector read/draft tools; skip anything else and say so under Heads-up.
 
@@ -66,8 +69,26 @@ with `sec plaid status` (`configured`, linked `items` with `last_sync`).
   with `--dry-run`. New transactions become `source: plaid` notes; a pending charge
   that posts, or a changed amount, updates the same note; a transaction the bank drops
   gets `status: removed` (never deleted; excluded from totals). Running it twice
-  creates nothing new. Transfers and card payments are skipped (`plaid_skip_categories`),
-  as are refunds unless `plaid_include_credits` is true. Report counts in one line,
+  creates nothing new. Transfers and card payments are skipped (`plaid_skip_categories`).
+  **Money in is sorted (#145):** pay and other income is kept for the budget (never an
+  expense); transfers between the user's accounts, card payments and money from people (Venmo,
+  Zelle, Cash App, PayPal) are left out; a deposit from a company that charged the user in the
+  last 35 days is a **refund**: a negative expense in that charge's category (`refund: true`,
+  `refund_of`, `refund_reason`), on any account, card or checking. Report refunds in one line.
+- **Decide the money in.** A bank row with `to_review` means deposits the rules couldn't place.
+  Run `sec plaid credits`: each has the company, amount, date, account, Plaid's category and
+  `charges_from_them` (their charges in 90 days). Decide each one yourself, without asking:
+  - `refund`: a company that sells things to the user (airline, store, app, restaurant, utility)
+    giving money back: an earlier charge of a similar or larger amount, a return, a cancelled
+    order or trip, a price adjustment, a fee reversed. A company that doesn't normally pay people
+    is most likely refunding, even with no charge in the list.
+  - `income`: pay, contract work, interest, cash back, a tax refund, a reimbursement from an employer.
+  - `not`: a transfer between the user's own accounts or from a person, or anything you can't place.
+  Then `sec plaid credit <id> refund|income|not --reason "<one short sentence why>"` (for a
+  refund with no earlier charge, add `--category <the budget category it belongs to>`). One
+  `sec` call per deposit. Say in one line what you decided (e.g. "2 refunds: Delta $180, Target $24"). When those settings change, the next sync
+  reads each bank's history again (`replayed: true`) and picks up what was skipped before; nothing
+  is made twice. `sec plaid resync [<bank>]` does the same on request. Report counts in one line,
   then show the new ones as a table if there are a few.
 - **Categories**: if new notes land in categories that don't match the budget's
   `limit_*` names, suggest a `plaid_category_map` entry (e.g.

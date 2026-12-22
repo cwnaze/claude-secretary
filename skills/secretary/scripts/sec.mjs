@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadConfig, permission, ACTIONS, pointerPath, writePointer, readPointer, checkGate, GateError, expandHome } from './lib/config.mjs';
 import { planPreview, bookPlan, markSession, publishLogged } from './lib/study-book.mjs';
-import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, resolveNotePath, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote } from './lib/vault.mjs';
+import { createNote, setFields, appendToNote, findNotes, logAction, ensureLayout, resolveNotePath, TYPES, isFolderKey, folderSettingError, folderOverrides, refuseSettingsNote, recentSameNote, SAME_NOTE_MIN, RUN_NOTE_TYPES } from './lib/vault.mjs';
 const fold = (x) => (process.platform === 'darwin' || process.platform === 'win32' ? x.toLowerCase() : x);
 import { parseWhen, todayIn, addDays, daysBetween, formatLocal } from './lib/tz.mjs';
 import { parseCalendar, addEvent, rewriteEvent, patchEventLines, newUid, freeSlots, mergeableRuns, applyMerges, parseDateProp } from './lib/ics.mjs';
@@ -18,28 +18,32 @@ import { parseInlineList, readNoteText } from './lib/yaml.mjs';
 import { upsertPeople } from './lib/people.mjs';
 import { appleSupported, appleAccess, appleCalendars } from './lib/apple.mjs';
 import { createServer, listen, DEFAULT_PORT } from './lib/server.mjs';
+import { recordDashboard, clearDashboard, readDashboards, runningDashboards, restartDashboard, versionAt, PKG_ROOT, stableSec, isVersionedPath, describeStartedBy, createVersionCheck } from './lib/running.mjs';
 import { hostingConfig, checkServe, validateHostingValues, hashPassword, createAccessVerifier, systemdUnits, caddyfile, isLoopbackBind, PASSWORD_KEY, MIN_PASSWORD } from './lib/hosting.mjs';
 import { fmtEvents, followupsDue, peopleDue, invoicesDue, expenseSummary, dayRecap } from './lib/views.mjs';
 import { storeInboxKey, API_BACKENDS, inboxes, pickInbox, isApiInbox, describeInbox, defaultInbox, inboxSecretField, allKeys, addressedTo, usesInboxList, ownAddresses, bareAddress, inboxKeyFor, emailDraftOnly, DraftOnlyError } from './lib/email.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { buildSendPayload, summarizeReceived, readableReceived, scrub, validKey, redactKey, KEY_FIELD, validAddress, addrList } from './lib/resend.mjs';
 import { recordTime, timeStatus, timeStats, timeEstimate, findBlock, plannedMin } from './lib/timelog.mjs';
-import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs } from './lib/schedule.mjs';
+import { installSchedule, removeSchedule, installedJobs, scheduledJobs, scheduler, findClaude, findSec, otherJobs, otherJobsWarning, removeOtherJob, connectorLoginWarnings } from './lib/schedule.mjs';
 import { studyOn } from './lib/config.mjs';
 import { sentMail, inboxThreads } from './lib/replied.mjs';
 import { reflow, ReflowError } from './lib/reflow.mjs';
 import { newGoal, setGoal, addToGoal, migrateGoals, GoalError } from './lib/goals.mjs';
-import { planDay, routineBusy, dayPlanningOn, extraEvents } from './lib/dayplan.mjs';
+import { planDay, applyDayPlan, DayPlanError, routineBusy, dayPlanningOn, extraEvents, isRoutineItem } from './lib/dayplan.mjs';
 import { googleConfig, googleStatus, setGoogleConfig, storeClientSecret, login as googleLogin, logout as googleLogout, syncGoogle, GoogleError, secretValues as googleSecrets } from './lib/google-cal.mjs';
 import { scrubSecrets } from './lib/secrets.mjs';
-import { storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
+import { listCredits, decideCredit, storePlaidKeys, clearPlaidKeys, unlinkItem, plaidStatus, plaidCreds, clientFor, readStore, writeStore, storePath, userId, publicItem, findItems, syncAll, completeLink, plaidSummary, scrub as plaidScrub, validClientId, validSecret, validEnv, redactId, safeMask, maskDigits, daysRequested, ENVS as PLAID_ENVS, CRED_FIELDS } from './lib/plaid.mjs';
 import { createLinkServer } from './lib/plaid-link.mjs';
-import { synthesize, ttsView, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
+import { localKokoro, stopChildrenOnSignals } from './lib/kokoro-local.mjs';
+import { synthesize, ttsStatus, storeElevenKey, validElevenKey, redactElevenKey, scrubElevenKey, elevenKey, PROVIDERS as TTS_PROVIDERS, TtsError, logFallback } from './lib/tts.mjs';
 import { playAudio, findPlayer } from './lib/audio.mjs';
-import { latestBriefing } from './lib/dashboard.mjs';
+import { latestBriefing, triageSpeech } from './lib/dashboard.mjs';
+import { briefingSpeech } from './lib/speech-script.mjs';
 import { allStandings, standingFor, whatIf, recordGrade } from './lib/grades.mjs';
 import { detectEngram, engramOverview, resolveEngramPlan, mapSessions, sessionLink, withLink } from './lib/engram.mjs';
 import { checkUpdate, applyUpdate, runMigrations, logUpdate, formatReport, formatResult } from './lib/update.mjs';
+import { followupDone, markDraft, relFromRef } from './lib/held.mjs';
 import { newsRecap, newsTopics, newsOn, validateNewsSettings, PRESETS as NEWS_PRESETS } from './lib/news.mjs';
 import { requireStudy, parseCourse, scan, syncCourses, listCourses, proposePlan, syncPlans, planReschedule, findSession, findAssessment, effectiveStatus, studyData, briefingBlock } from './lib/study.mjs';
 
@@ -60,13 +64,18 @@ Setup
   can <action>                   Permission level: off | ask | auto  (exit 0 allowed, 3 off)
                                  actions: ${ACTIONS.join(', ')}
 Vault notes
-  note new --type T --title X [--field k=v ...] [--tag t ...] [--body TEXT | --body-file F | --stdin] [--attach FILE]
+  note new --type T --title X [--field k=v ...] [--tag t ...] [--body TEXT | --body-file F | --stdin] [--attach FILE] [--again]
+                 a triage note with the same title made in the last 10 min returns that note instead (--again makes a second)
   note set <path> k=v [k=v ...]
   note append <path> (--text TEXT | --stdin)
   find [--type T] [--where k=v ...]        types: ${TYPES.join(', ')}
   log --action A [--target T] [--summary S] [--status S]
 Views
   followups due [--days 0]
+  followups done <path>           Mark an open follow-up done (status: done, completed: today), in place
+  drafts [list]                   Drafts held for you (status draft)
+  drafts sent|discard <path>      You sent a held draft yourself (status: sent, sent_by: user) or don't want it
+                                 (status: discarded). Edits the note in place; sends nothing
   people due [--days 14]
   people upsert --email E [--name N] [--date YYYY-MM-DD] [--org O] [--role R] [--bio TEXT] [--dry-run] [--confirmed]
                 --stdin  reads a JSON array of {email, name, date, org, role, bio} instead
@@ -82,14 +91,19 @@ Savings goals (a goals: list in the budget note)
   goals migrate --dry-run|--confirmed   Rewrite old goal_* keys into the goals: list (backup first)
   briefing-data [--date YYYY-MM-DD|tomorrow] [--days 1] [--recap]
                                  --recap adds what got done that day (log, completed follow-ups, new notes)
-  news [--topic T] [--stories N] [--refresh] [--timeout SEC]
+  news [--topic T] [--stories N] [--refresh|--cached] [--timeout SEC]
                                  Last 24 hours per news topic (news_topics, news_custom_topics) from GDELT, outlets
                                  tagged left/center/right by AllSides ratings; cached 60 min, last good result if
-                                 GDELT is slow or down. --topic: one preset key or your own phrase
+                                 GDELT is slow or down. --topic: one preset key or your own phrase. --cached: only
+                                 what is already saved (up to 36 h old), never a GDELT request (the News tab)
   news topics                     The preset topics and the ones you picked
 Day planning (day_planning: on, off by default; day_wake / day_bed / day_routines / day_travel_min)
   day plan [date] [--busy-json F] The whole day from wake to bed, to the minute: events, travel, routines, free
-                                 time, and conflicts it can't solve (a meeting over lunch). Reads only
+                                 time; the changes the calendar needs (routine and travel events to add, flexible
+                                 blocks to move or trim) and conflicts it can't fix, each with a suggestion. Reads only
+  day apply [date] [--dry-run] [--expect ID] [--confirmed] [--publish]
+                                 Make the plan's changes in the remote-ics calendar (permission_manage_calendar;
+                                 --expect: the change_id the user saw, refused if the plan changed since)
 Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
   time start "<task>" [--event UID] [--planned MIN] [--kind K] [--at T]
                                  Log a start; --event fills the task and planned length from today's calendar
@@ -104,6 +118,8 @@ Time tracking (time_tracking / time_group_by / time_min_samples in Settings)
                                  --at: the time the dry run showed; refuses (nothing written) once the minute moved
 Scheduled jobs, run unattended (briefing_*, triage_every_hours, work hours, study_scan_time in Settings)
   schedule [show]                 What Settings asks for and what is installed
+  schedule remove-other <label> --confirmed
+                                 Unload a hand-made secretary job (other_jobs) and keep its file as a backup
   schedule install [--claude PATH] [--sec PATH | --no-sec] [--dry-run]
                                  (Re)install the jobs (launchd on macOS, crontab on Linux): morning and evening
                                  briefs, inbox triage every triage_every_hours in work hours (with an inbox), bank
@@ -138,11 +154,18 @@ Reading aloud (tts_provider: browser | kokoro | elevenlabs, in Settings)
   speak [TEXT] [--text T | --stdin | --note PATH | --briefing [DATE]] [--out FILE] [--no-play] [--provider P]
                                  Read text, a note or a briefing (default: the latest) aloud with kokoro or elevenlabs.
                                  Markdown is read as plain words. --out keeps the MP3; --no-play only writes it
-  speak status                   Provider, whether it is ready, and the audio player found
+  speak status                   Provider, whether it is ready, which Kokoro reads (engram, server <url>, built-in)
+                                 and the built-in Kokoro's download size before its set-up
+  speak setup [--confirmed]      One-time set-up of the built-in Kokoro (installs its runtime into the plugin's
+                                 data folder and downloads the model). Without --confirmed it shows the size, exit 4
   speak key set|clear            Store the ElevenLabs API key on this computer (read from stdin), or remove it
 Dashboard
   ui [--port ${DEFAULT_PORT}] [--host 127.0.0.1] [--open]   Serve the web dashboard (actions follow your permissions).
                                  Only 127.0.0.1 unless dashboard_auth is set; see docs/hosting.md
+  ui status                      Dashboards running on this computer: port, pid, version, how each was started
+  ui restart [--port N]          Move a running dashboard to the newest installed version: one started by hand is
+                                 stopped and started again in the background (same port and host; log in
+                                 ~/.cache/claude-secretary/dashboard-<port>.log); a launchd agent is kickstarted
 Cloud hosting (settings on this computer only; never in the vault or the Settings page)
   hosting status                  Auth mode, public address, Access team/AUD (set or not), problems
   hosting set [--auth off|cloudflare-access|password] [--public-url https://...] [--access-team T]
@@ -150,7 +173,8 @@ Cloud hosting (settings on this computer only; never in the vault or the Setting
   hosting password                Set the dashboard passphrase (asked twice; or one line on stdin)
   hosting check                   Fetch your Cloudflare Access team's signing keys to test the team name
   hosting systemd [--unit NAME] [--out DIR] [--port N] [--name Secretary]   Print (or write to DIR) systemd units for a Linux server: secretary-ui,
-                                 secretary-remote-control (in tmux), secretary-vault-sync (+ .timer)
+                                 secretary-remote-control (in tmux), secretary-vault-sync (+ .timer). secretary-ui starts a sec
+                                 that follows updates (the global one, else ~/.local/share/claude-secretary/sec-launch.mjs)
   hosting caddy [--port N]        Print a Caddyfile for dashboard_public_url (Oracle-only setup)
 Email (inboxes with an API provider, e.g. resend; connector inboxes use the email tool instead)
   email status [--inbox N]        Every inbox: provider, sender, addresses, whether an API key is set (redacted)
@@ -175,7 +199,11 @@ Bank sync through Plaid (keys and bank tokens stay on this computer, never in th
   plaid key set [--env sandbox|production]   Store "<client_id> <secret>" read from stdin; plaid key clear
   plaid link [--port N] [--timeout MIN]      Serve a one-time local page that opens Plaid Link; open the printed URL
   plaid accounts                  Linked accounts (name, last 4, type, balances) straight from Plaid
-  plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed
+  plaid sync [<institution>] [--days N] [--dry-run]   New transactions → expense notes; updates pending ones, marks removed;
+                                 money in is sorted: refunds (a charge from them in 35 days) → notes, pay → income
+  plaid credits                   Money in that could be a refund, with their recent charges, for a decision
+  plaid credit <id> refund|income|not [--category C] [--reason "why"]   Decide one (refund makes the note)
+  plaid resync [<institution>] [--dry-run]   Read the bank's whole history again (picks up what earlier rules skipped; nothing is made twice)
   plaid unlink <institution> [--confirmed] [--forget]   Revoke the bank's access at Plaid, then forget its token
                                  (--forget: drop it locally even if Plaid can't revoke it)
 Calendar (remote-ics backend; feeds and Apple Calendar are read with both backends)
@@ -367,6 +395,15 @@ function askHidden(prompt) {
   });
 }
 
+// A state file as `sec ui status` shows it.
+function publicDashboard(d) {
+  return { port: d.port, host: d.host, pid: d.pid, version: d.version, root: d.root, started_at: d.started_at, started_by: describeStartedBy(d.started_by), url: `http://localhost:${d.port}/` };
+}
+function versionNow() {
+  const v = createVersionCheck()();
+  return { this_version: v.version, installed_version: v.installed_version };
+}
+
 async function hostingCommand(sub, flags) {
   if (!sub || sub === 'status') { out(hostingStatus()); return; }
   if (sub === 'set') {
@@ -408,10 +445,14 @@ async function hostingCommand(sub, flags) {
     const cfg = loadConfig();
     const which = (c) => { const r = spawnSync('sh', ['-c', `command -v ${c}`], { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : ''; };
     const os = await import('node:os');
+    // Not this file's own path when that is a versioned plugin (or npx) folder: the unit would bring
+    // that version back on every restart and break once the folder is cleaned up (#100).
+    const sec = stableSec();
     const units = systemdUnits({
       user: os.userInfo().username, home: os.homedir(), vault: cfg.vault, port: Number(flags.port || DEFAULT_PORT), sessionName: typeof flags.name === 'string' ? flags.name : 'Secretary',
-      paths: { node: process.execPath, sec: fs.realpathSync(process.argv[1]), claude: findClaude() || `${os.homedir()}/.local/bin/claude`, tmux: which('tmux') || '/usr/bin/tmux', git: which('git') || '/usr/bin/git', sh: '/bin/sh' },
+      paths: { node: process.execPath, sec: sec.path, claude: findClaude() || `${os.homedir()}/.local/bin/claude`, tmux: which('tmux') || '/usr/bin/tmux', git: which('git') || '/usr/bin/git', sh: '/bin/sh' },
     });
+    if (sec.write) { sec.write(); process.stderr.write(`secretary-ui starts ${sec.path}, which runs the installed plugin's newest version.\n`); }
     if (flags.unit) {
       const name = Object.keys(units).find((n) => n === flags.unit || n === `secretary-${flags.unit}` || n.startsWith(`secretary-${flags.unit}.`) || n.startsWith(`${flags.unit}.`));
       if (!name) throw new Error(`Unknown unit "${flags.unit}". Units: ${Object.keys(units).join(', ')}`);
@@ -422,7 +463,7 @@ async function hostingCommand(sub, flags) {
       const dir = path.resolve(String(flags.out));
       fs.mkdirSync(dir, { recursive: true });
       for (const [name, text] of Object.entries(units)) fs.writeFileSync(path.join(dir, name), text);
-      out({ written: Object.keys(units).map((n) => path.join(dir, n)), next: `sudo cp ${dir}/secretary-* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now secretary-ui secretary-remote-control secretary-vault-sync.timer` });
+      out({ written: Object.keys(units).map((n) => path.join(dir, n)), ui_starts: sec.path, ...(sec.kind === 'launcher' ? { launcher: sec.path } : {}), next: `sudo cp ${dir}/secretary-* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now secretary-ui secretary-remote-control secretary-vault-sync.timer` });
       return;
     }
     for (const [name, text] of Object.entries(units)) process.stdout.write(`# /etc/systemd/system/${name}\n${text}\n`);
@@ -452,7 +493,7 @@ async function updateCommand(flags) {
     show({ ...report, needs_confirmation: true });
     throw new Exit(4, 'Updating installs a new version and changes Settings.md: show the user the release notes, steps and migrations, get an explicit yes, then re-run with --confirmed.');
   }
-  const res = applyUpdate(report);
+  const res = await applyUpdate(report);
   if (!flags['no-log']) logUpdate(res);
   if (text) console.log(formatResult(res)); else out(res);
   if (!res.ok) throw new Exit(1, 'The update did not fully finish; see steps and migrations.');
@@ -488,10 +529,30 @@ async function main() {
   }
 
   if (cmd === 'ui') {
+    if (sub === 'status') { out({ running: readDashboards().filter((d) => d.alive).map(publicDashboard), ...versionNow() }); return; }
+    if (sub === 'restart') {
+      const live = runningDashboards();
+      const port = flags.port && flags.port !== true ? Number(flags.port) : null;
+      const st = port ? live.find((d) => d.port === port) : live.length === 1 ? live[0] : null;
+      if (!st) {
+        if (port) throw new Error(`No dashboard is running on port ${port} (\`sec ui status\` lists them). Start one with \`sec ui --port ${port}\`.`);
+        throw new Error(live.length ? `Several dashboards are running (ports ${live.map((d) => d.port).join(', ')}): pass --port.` : 'No dashboard is running. Start one with `sec ui`.');
+      }
+      out(await restartDashboard(st));
+      return;
+    }
+    if (sub) throw new Error('Usage: ui [--port N] [--host H] [--open] | ui status | ui restart [--port N]');
     const hosting = hostingConfig({ pointer: readPointer() || {}, env: process.env });
     const host = String(flags.host || process.env.SECRETARY_HOST || '127.0.0.1');
     checkServe(hosting, host); // refuses a public address or a non-loopback bind with no auth
-    const port = await listen(createServer({ hosting }), Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
+    const server = createServer({ hosting, autoApply: true });
+    const port = await listen(server, Number(flags.port || process.env.SECRETARY_PORT || DEFAULT_PORT), host);
+    // What runs here, for `sec update` and `sec ui restart`; removed on a clean exit.
+    try { recordDashboard({ port, host, version: versionAt(PKG_ROOT) }); } catch (e) { console.error(`(could not record the running dashboard: ${e.message})`); }
+    // Stopping the dashboard (Ctrl-C, a closed terminal, a service stop) also stops a built-in
+    // Kokoro set-up (npm) or encode (ffmpeg) it started, so none is left running on its own.
+    stopChildrenOnSignals(() => { clearDashboard(port); server.close(); });
+    process.on('exit', () => clearDashboard(port));
     const url = `http://localhost:${port}/`;
     console.log(`Secretary dashboard: ${url}  (Ctrl-C to stop)`);
     if (hosting.auth !== 'off') console.log(`Listening on ${host}:${port}; sign-in: ${hosting.auth}${hosting.publicUrl ? `; public address: ${hosting.publicUrl}/` : ''}`);
@@ -606,6 +667,11 @@ async function main() {
         let body = flags.body && flags.body !== true ? String(flags.body) : '';
         if (flags['body-file']) body = fs.readFileSync(String(flags['body-file']), 'utf8');
         if (flags.stdin) body = readStdin();
+        const same = !flags.again && RUN_NOTE_TYPES.includes(String(flags.type)) ? recentSameNote(cfg, String(flags.type), String(flags.title), typedKv(multi.field)) : null;
+        if (same) {
+          out({ created: null, existing: path.relative(cfg.vault, same), absolute: same, note: `A ${flags.type} note with this title was made in the last ${SAME_NOTE_MIN} minutes (another run, most likely); nothing new was made. Add to it with \`sec note append\`, or pass --again to make a second one.` });
+          return;
+        }
         const f = createNote(cfg, { type: String(flags.type), title: String(flags.title), fields: typedKv(multi.field), tags: multi.tag || [], body, attach: flags.attach || null });
         out({ created: path.relative(cfg.vault, f), absolute: f }); return;
       }
@@ -630,7 +696,18 @@ async function main() {
       out({ logged: true }); return;
     }
 
-    case 'followups': out(followupsDue(cfg, Number(flags.days ?? 0))); return;
+    case 'followups': {
+      if (sub === 'done') { if (!rest[0]) throw new Error('Usage: followups done <path>'); out(followupDone(cfg, relFromRef(cfg, rest[0]))); return; }
+      out(followupsDue(cfg, Number(flags.days ?? 0))); return;
+    }
+    case 'drafts': {
+      if (!sub || sub === 'list') {
+        out(findNotes(cfg, { type: 'draft', where: { status: 'draft|' } }).map((n) => ({ path: n.path, title: n.title, to: n.to, subject: n.subject, channel: n.channel || 'email', created: n.created })));
+        return;
+      }
+      if ((sub === 'sent' || sub === 'discard') && rest[0]) { out(markDraft(cfg, relFromRef(cfg, rest[0]), sub === 'sent' ? 'sent' : 'discarded')); return; }
+      throw new Error('Usage: drafts [list] | drafts sent|discard <path>');
+    }
     case 'people': {
       if (sub === 'upsert') {
         let items;
@@ -661,7 +738,8 @@ async function main() {
       out({
         date, days, timezone: tz, calendar_backend: s.calendar_backend,
         calendar_note: s.calendar_backend === 'connector' ? 'Fetch events from the connected calendar tool; only extra feeds are included below.' : undefined,
-        events: fmtEvents(cal.events, tz, s.all_day_is_busy), calendar_warnings: cal.warnings,
+        // routine: getting up, meals, winding down… (#132): in the written Schedule, not read aloud.
+        events: fmtEvents(cal.events, tz, s.all_day_is_busy).map((e) => (isRoutineItem(e, s) ? { ...e, routine: true } : e)), calendar_warnings: cal.warnings,
         followups: followupsDue(cfg, 0, date),
         people: peopleDue(cfg, 7, date),
         invoices: invoicesDue(cfg, 7, date),
@@ -686,7 +764,8 @@ async function main() {
         out({ enabled: newsOn(s), presets: Object.entries(NEWS_PRESETS).map(([key, p]) => ({ key, label: p.label })), picked: newsTopics(s).map(({ key, label, custom }) => ({ key, label, custom })) });
         return;
       }
-      if (sub) throw new Error('Usage: news [--topic T] [--stories N] [--refresh] [--timeout SEC] | news topics');
+      if (sub) throw new Error('Usage: news [--topic T] [--stories N] [--refresh|--cached] [--timeout SEC] | news topics');
+      if (flags.refresh && flags.cached) throw new Error('--refresh and --cached together make no sense: pick one');
       let ns = s;
       if (flags.topic && flags.topic !== true) {
         const t = String(flags.topic).trim();
@@ -699,16 +778,18 @@ async function main() {
       const timeout = flags.timeout !== undefined ? Number(flags.timeout) : 90;
       if (!Number.isFinite(timeout) || timeout < 5 || timeout > 600) throw new Error('--timeout must be 5 to 600 seconds');
       const fast = process.env.SECRETARY_GDELT_API_URL && process.env.SECRETARY_NEWS_FAST === '1'; // tests: no 5 s spacing
-      out(await newsRecap(ns, { refresh: !!flags.refresh, deadlineMs: timeout * 1000, ...(fast ? { spacingMs: 0, sleep: async () => {}, timeoutMs: 3000 } : {}) }));
+      out(await newsRecap(ns, { refresh: !!flags.refresh, cacheOnly: !!flags.cached, deadlineMs: timeout * 1000, ...(fast ? { spacingMs: 0, sleep: async () => {}, timeoutMs: 3000 } : {}) }));
       return;
     }
 
     case 'schedule': {
       if (!sub || sub === 'show') {
-        const other = otherJobs();
+        const wanted = scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 });
+        const other = otherJobs({ wanted });
+        const warnings = [...connectorLoginWarnings(wanted, s), otherJobsWarning(other)].filter(Boolean);
         out({
-          scheduler: scheduler(), wanted: scheduledJobs(s, { plaidLinked: plaidSummary()?.linked || 0 }), installed: installedJobs(),
-          ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. Once `sec schedule install` covers them, remove each with `launchctl bootout gui/$(id -u) <file>` and delete the file.' } : {}),
+          scheduler: scheduler(), wanted, installed: installedJobs(), ...(warnings.length ? { warnings } : {}),
+          ...(other.length ? { other_jobs: other, other_note: 'Hand-made secretary jobs that sec schedule did not write. One marked duplicate runs a job sec schedule also runs: with the user\'s yes, `sec schedule remove-other <label> --confirmed` unloads it and keeps a backup.' } : {}),
           note: 'Run `sec schedule install` after changing briefing_*, triage_every_hours, work hours or study_scan_time, or linking a bank.',
         });
         return;
@@ -717,11 +798,23 @@ async function main() {
         if (!cfg.settingsFound) throw new Error('Run setup first: no Settings.md found.');
         const claude = flags.claude && flags.claude !== true ? path.resolve(String(flags.claude)) : findClaude();
         const sec = flags.sec && flags.sec !== true ? path.resolve(String(flags.sec)) : (flags['no-sec'] ? null : findSec());
+        if (flags.sec && sec && isVersionedPath((() => { try { return fs.realpathSync(sec); } catch { return sec; } })())) {
+          throw new Error(`--sec ${sec} is inside a versioned plugin (or npx) folder, which the next update replaces, so the jobs would stop working. Leave --sec out (the jobs then use \`claude\`), or install the package globally (npm install -g claude-secretary) and pass that sec.`);
+        }
         const r = installSchedule({ settings: s, cwd: cfg.rootDir, claude, sec, dryRun: !!flags['dry-run'], plaidLinked: plaidSummary()?.linked || 0 });
         if (!flags['dry-run']) logAction(cfg, { action: 'schedule_briefings', target: r.scheduler, summary: r.jobs.map((j) => `${j.kind} ${j.times.map((t) => t.time).join('/')}`).join(', ') || 'none' });
+        const other = otherJobs({ wanted: r.jobs });
+        const warnings = [...connectorLoginWarnings(r.jobs, s), otherJobsWarning(other)].filter(Boolean);
+        out({ ...r, ...(other.length ? { other_jobs: other } : {}), ...(warnings.length ? { warnings } : {}) }); return;
+      }
+      if (sub === 'remove-other') {
+        if (!rest[0]) throw new Error('Usage: schedule remove-other <label> --confirmed');
+        if (!flags.confirmed) throw new Exit(4, `This unloads the hand-made job ${rest[0]} and moves its file to ~/.cache/claude-secretary/launchagents-backup. Get the user's yes, then re-run with --confirmed. Never in scheduled runs.`);
+        const r = removeOtherJob(String(rest[0]));
+        logAction(cfg, { action: 'schedule_remove_other', target: r.removed, summary: `backup: ${r.backup}` });
         out(r); return;
       }
-      throw new Error('Usage: schedule show|install|remove');
+      throw new Error('Usage: schedule show|install|remove|remove-other');
     }
 
     case 'ics': return icsCommand(cfg, sub, rest, flags);
@@ -733,8 +826,22 @@ async function main() {
 
     case 'time': return timeCommand(cfg, sub, rest, flags);
     case 'day': {
-      if (sub !== 'plan') throw new Error('Usage: day plan [date] [--busy-json FILE]');
+      if (sub !== 'plan' && sub !== 'apply') throw new Error('Usage: day plan [date] [--busy-json FILE] | day apply [date] [--dry-run] [--expect ID] [--confirmed] [--publish]');
       const d = rest[0] ? formatLocal(parseWhen(rest[0], tz), tz).slice(0, 10) : todayIn(tz);
+      if (sub === 'apply') {
+        // Same gate as `sec ics add|update` (exit 3 off, 4 ask without --confirmed); the guard treats it as a calendar write.
+        let r;
+        try {
+          r = await applyDayPlan(cfg, d, { dryRun: !!flags['dry-run'], confirmed: !!flags.confirmed, expect: flags.expect && flags.expect !== true ? String(flags.expect) : null });
+        } catch (e) {
+          if (e instanceof GateError) throw gateExit(e);
+          if (e instanceof DayPlanError) throw new Exit(1, e.message);
+          throw e;
+        }
+        const pub = r.applied ? afterWrite(cfg, flags, `day plan ${d}`) : null;
+        out({ ...r, ...(r.applied ? { published: pub ? pub.status === 0 : false, publish: pub || undefined } : {}) });
+        return;
+      }
       const extra = flags['busy-json'] ? extraEvents(JSON.parse(fs.readFileSync(String(flags['busy-json']), 'utf8')), tz) : null;
       const p = await planDay(cfg, d, { extra });
       out(p);
@@ -758,29 +865,52 @@ async function speakCommand(cfg, sub, rest, flags) {
   }
   if (sub === 'status') {
     const p = findPlayer();
-    out({ ...ttsView(cfg), player: p ? path.basename(p[0]) : null }); return;
+    out({ ...(await ttsStatus(cfg)), player: p ? path.basename(p[0]) : null }); return;
+  }
+  if (sub === 'setup') {
+    stopChildrenOnSignals(); // Ctrl-C stops npm too
+    const local = localKokoro();
+    const st = local.status(cfg);
+    if (st.state === 'ready') { out({ ...st, note: 'The built-in Kokoro is already set up.' }); return; }
+    if (!flags.confirmed) {
+      throw new Exit(4, `This installs the built-in Kokoro into ${st.folder} and downloads about ${st.download_mb.total} MB (runtime ${st.download_mb.runtime} MB, model ${st.download_mb.model} MB${st.engram_model ? ', engram\'s model files are reused when they load' : ''}${st.download_mb.encoder ? `, MP3 encoder ${st.download_mb.encoder} MB` : ''}). Tell the user the size, get an explicit yes, then re-run with --confirmed. Never in scheduled runs.`);
+    }
+    let last = '';
+    const done = await local.setup(cfg, { onProgress: (e) => {
+      const line = `${e.label}${e.total ? ` ${Math.round((e.loaded / e.total) * 100)}%` : ''}`;
+      if (line !== last) { last = line; process.stderr.write(`${line}\n`); }
+    } });
+    out(done); return;
   }
   // What to read: positional words, --text, --stdin, --note or --briefing.
-  let text = ''; let source = 'text';
+  // A briefing or triage note is read as its spoken script (#109), already plain words.
+  let text = ''; let source = 'text'; let plain = false;
   if (sub) text = [sub, ...rest].join(' ');
   else if (str(flags.text)) text = str(flags.text);
   else if (flags.stdin) text = readStdin();
   else if (str(flags.note)) {
     const f = resolveNotePath(cfg, str(flags.note));
-    text = readNoteText(fs.readFileSync(f, 'utf8')).body; source = path.relative(cfg.vault, f);
+    const note = readNoteText(fs.readFileSync(f, 'utf8'));
+    const title = path.basename(f, '.md');
+    const type = String(note.data.type ?? '');
+    if (type === 'briefing') { text = briefingSpeech(note.body, { settings: cfg.settings, data: note.data, title, isRoutine: (t, n) => isRoutineItem({ title: t, location: n }, cfg.settings) }); plain = true; }
+    else if (type === 'triage') { text = triageSpeech(note.body, String(note.data.date ?? title.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? '').slice(0, 10) || undefined); plain = true; }
+    else text = note.body;
+    source = path.relative(cfg.vault, f);
   } else if (flags.briefing !== undefined) {
     const want = str(flags.briefing);
     if (want && !/^\d{4}-\d{2}-\d{2}$/.test(want)) throw new Error('--briefing takes a date (YYYY-MM-DD), or nothing for the latest');
-    const b = latestBriefing(cfg, want || todayIn(cfg.settings.timezone), { full: true });
+    const b = latestBriefing(cfg, want || todayIn(cfg.settings.timezone));
     if (!b || (want && b.date !== want)) throw new Error(want ? `No briefing for ${want}.` : 'No briefing yet. Ask for one first.');
-    text = b.text; source = b.path;
+    text = b.spoken || ''; source = b.path; plain = true;
   } else throw new Error('Usage: speak [TEXT] [--text T | --stdin | --note PATH | --briefing [DATE]] [--out FILE] [--no-play]');
   const provider = str(flags.provider);
   if (provider && !TTS_PROVIDERS.includes(provider)) throw new Error(`--provider must be ${TTS_PROVIDERS.join(', ')}`);
   const key = elevenKey(cfg.pointer).key;
   let r;
   try {
-    r = await synthesize(cfg, text, { ...(provider ? { provider } : {}) });
+    stopChildrenOnSignals(); // Ctrl-C during a built-in read stops its ffmpeg too
+    r = await synthesize(cfg, text, { ...(provider ? { provider } : {}), ...(plain ? { plain: true } : {}) });
   } catch (e) {
     if (e instanceof TtsError) throw new Error(scrubElevenKey(e.message, key));
     throw e;
@@ -876,6 +1006,13 @@ async function emailCommand(cfg, sub, rest, flags) {
         const fields = { to: to.join(', '), ...(cc.length ? { cc: cc.join(', ') } : {}), subject, channel: 'email', status: 'draft' };
         if (inReplyTo) fields.in_reply_to = inReplyTo;
         if (inbox && !inbox.legacy) fields.inbox = inbox.name;
+        // The same draft made in the email tool too (#120), e.g. gmail:<draft id>: the note is what
+        // Needs your input shows; the dashboard links to it there.
+        const external = one('external');
+        if (external) {
+          if (!/^[a-z][a-z0-9_-]{0,30}:[A-Za-z0-9_.:-]{1,200}$/.test(external)) throw new Error('--external must look like gmail:<draft id>');
+          fields.external = external;
+        }
         const f = createNote(cfg, { type: 'draft', title: subject, fields, body: String(text) });
         const rel = path.relative(cfg.vault, f);
         logAction(cfg, { action: 'draft_email', target: to.join(', '), summary: `${subject} (${rel})`, status: 'drafted' });
@@ -1079,18 +1216,30 @@ async function plaidCommand(cfg, sub, rest, flags) {
         }
         out({ env: creds.env, items: rows }); return;
       }
-      case 'sync': {
+      case 'sync':
+      case 'resync': {
         const client = clientFor(cfg);
         const days = flags.days !== undefined && flags.days !== true ? Number(flags.days) : null;
         if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 730)) throw new Error('--days must be a whole number from 1 to 730');
-        out(await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'] })); return;
+        const res = await syncAll(cfg, { client, ref: rest.join(' ') || null, days, dryRun: !!flags['dry-run'], resync: sub === 'resync' });
+        out(res);
+        // Some banks synced: exit 0, the failed ones are rows with `error`. None did: exit 1.
+        if (res.failed && res.failed === res.items.length) throw new Exit(1, `Bank sync failed: ${res.items.map((i) => `${i.institution}: ${i.error}`).join('; ')}`);
+        return;
+      }
+      // #145: money in that could be a refund, for Claude (or the user) to decide.
+      case 'credits': out(listCredits(cfg)); return;
+      case 'credit': {
+        const [id, decision] = rest;
+        if (!id || !decision) throw new Error('Usage: plaid credit <id> refund|income|not [--category C] [--reason "why"]');
+        out(decideCredit(cfg, id, decision, { category: flags.category && flags.category !== true ? String(flags.category) : null, reason: flags.reason && flags.reason !== true ? String(flags.reason) : '' })); return;
       }
       case 'unlink': {
         const ref = rest.join(' ');
         if (!ref) throw new Error('Usage: plaid unlink <institution> [--confirmed] [--forget]');
         out(await unlinkItem(cfg, ref, { confirmed: !!flags.confirmed, forget: !!flags.forget })); return;
       }
-      default: throw new Error('Usage: plaid status|key|link|accounts|sync|unlink');
+      default: throw new Error('Usage: plaid status|key|link|accounts|sync|resync|unlink');
     }
   } catch (e) { throw hide(e); }
 }

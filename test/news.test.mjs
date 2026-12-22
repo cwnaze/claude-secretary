@@ -207,11 +207,19 @@ test('news: falls back to the last good result, then to unavailable', async () =
   assert.match(r.stale_line, /US news/);
   assert.ok(r.topics[0].stories.length > 0);
 
-  t += 48 * 3600000; // too old to use
+  t += 69 * 3600000; // Monday morning, the last good copy from Friday (#130): still used, labelled with its age
   const r2 = await newsRecap(S({ news_topics: ['us'] }), { fetchImpl: fakeFetch([new TypeError('fetch failed')]), sleep: noSleep(), now });
-  assert.equal(r2.topics[0].status, 'unavailable');
-  assert.deepEqual(r2.topics[0].stories, []);
-  assert.match(r2.unavailable_line, /News unavailable right now for US news/);
+  assert.equal(r2.topics[0].status, 'stale');
+  assert.ok(r2.topics[0].stories.length > 0);
+  assert.equal(r2.topics[0].reason, 'unreachable');
+  assert.match(r2.stale_line, /Older news for US news \(3 days old\): GDELT didn't answer this time/);
+  assert.equal(r2.unavailable_line, undefined);
+
+  freshCache(); // never fetched: unavailable, with the reason
+  const r3 = await newsRecap(S({ news_topics: ['us'] }), { fetchImpl: fakeFetch([new TypeError('fetch failed')]), sleep: noSleep(), now });
+  assert.equal(r3.topics[0].status, 'unavailable');
+  assert.deepEqual(r3.topics[0].stories, []);
+  assert.equal(r3.unavailable_line, "News unavailable right now for US news (GDELT couldn't be reached). The next brief tries again.");
 });
 
 test('news: a bad query is not retried; the deadline stops slow runs', async () => {
@@ -229,6 +237,28 @@ test('news: a bad query is not retried; the deadline stops slow runs', async () 
   assert.ok(slow.calls.length < 9, 'gives up before every retry of every topic');
   assert.ok(r2.topics.every((x) => x.status === 'unavailable'));
   assert.ok(t <= 20000);
+});
+
+test('news (#130): one slow topic no longer uses up every other topic\'s time', async () => {
+  freshCache();
+  let t = 0; const now = () => t;
+  const sleep = async (ms) => { t += ms; };
+  // AI never answers: each try costs its timeout, 20 s or what's left, on the clock (the real abort comes after 50 ms). The rest
+  // answer at once. Before, AI's three tries and backoff took 75 of the 90 s and later topics got none.
+  const fetchImpl = (url, init) => {
+    if (/artificial/.test(decodeURIComponent(String(url)))) {
+      return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => { t += Math.min(20000, 90000 - t); reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); }));
+    }
+    return Promise.resolve(new Response(JSON.stringify(SAMPLE), { status: 200 }));
+  };
+  const keys = ['us', 'world', 'ai', 'tech', 'security', 'politics', 'business'];
+  const r = await newsRecap(S({ news_topics: keys }), { fetchImpl, sleep, now, spacingMs: 5000, timeoutMs: 50, deadlineMs: 90000 });
+  const by = Object.fromEntries(r.topics.map((x) => [x.key, x.status]));
+  assert.equal(by.ai, 'unavailable', JSON.stringify(r.topics.map((x) => [x.key, x.status, x.error])));
+  for (const k of keys.filter((k) => k !== 'ai')) assert.equal(by[k], 'ok', k);
+  assert.deepEqual(r.topics.map((x) => x.key), keys, 'output in the user\'s order');
+  assert.match(r.unavailable_line, /AI \(GDELT was too slow to answer\)/);
+  assert.ok(t <= 90000, `stayed inside the deadline (${t})`);
 });
 
 test('news: off returns nothing and fetches nothing', async () => {
@@ -275,7 +305,7 @@ test('news: sec news, sec news topics and briefing-data', async () => {
     const j = JSON.parse(r.stdout);
     assert.deepEqual(j.topics.map((t) => t.label), ['US news', 'Global trade', 'global supply chain']);
     assert.ok(j.topics.every((t) => t.status === 'ok' && t.stories.length));
-    assert.deepEqual(queries, [PRESETS.us.query, PRESETS.trade.query, '"global supply chain" sourcelang:english']);
+    assert.deepEqual(queries, [PRESETS.trade.query, '"global supply chain" sourcelang:english', PRESETS.us.query], 'broad topics are fetched last (#130); the output keeps the user\'s order');
 
     const one = JSON.parse((await runAsync(['news', '--topic', 'AI', '--stories', '2'], e2)).stdout);
     assert.deepEqual(one.topics.map((t) => t.key), ['ai']);
@@ -316,6 +346,86 @@ test('news: the Settings page shows and saves the news settings, through validat
     assert.throws(() => saveSettings(loadConfig(), { version: view.version, changes: { news_custom_topics: ['"a" OR domain:x.com'] } }), (e) => e.status === 422);
     assert.throws(() => saveSettings(loadConfig(), { version: view.version, changes: { news_topics: ['sports'] } }), (e) => e.status === 422);
   } finally {
+    for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test('news: cache only (the News tab) never fetches, reads up to 36 hours of cache (#105)', async () => {
+  freshCache();
+  const f = fakeFetch([{ body: SAMPLE }]);
+  const empty = await newsRecap(S(), { fetchImpl: f, sleep: noSleep(), cacheOnly: true });
+  assert.equal(f.calls.length, 0);
+  assert.equal(empty.cache_only, true);
+  assert.deepEqual(empty.topics.map((t) => [t.key, t.status, t.stories.length]), [['us', 'not_cached', 0], ['world', 'not_cached', 0]]);
+  assert.match(empty.not_cached_line, /Nothing saved yet for US news, Breaking world news/);
+  assert.equal(empty.unavailable_line, undefined);
+
+  const t0 = Date.now();
+  await newsRecap(S(), { fetchImpl: f, sleep: noSleep(), now: () => t0 });
+  assert.equal(f.calls.length, 2);
+  for (const hours of [0, 2, 30]) {
+    const r = await newsRecap(S(), { fetchImpl: f, sleep: noSleep(), cacheOnly: true, now: () => t0 + hours * 3600000 });
+    assert.deepEqual(r.topics.map((t) => t.status), ['cached', 'cached'], `${hours} h later`);
+    assert.ok(r.topics[0].stories.length > 0);
+    assert.equal(r.not_cached_line, undefined);
+  }
+  assert.equal(f.calls.length, 2, 'an old cache is read, not refreshed');
+  const old = await newsRecap(S(), { fetchImpl: f, sleep: noSleep(), cacheOnly: true, now: () => t0 + 40 * 3600000 });
+  assert.deepEqual(old.topics.map((t) => t.status), ['not_cached', 'not_cached'], 'past the 36 hours sec news falls back to');
+  assert.equal(f.calls.length, 2);
+});
+
+test('news: GET /api/news returns sec news --cached and never asks GDELT (#105)', async () => {
+  const { createServer, listen } = await import('../skills/secretary/scripts/lib/server.mjs');
+  const { loadConfig } = await import('../skills/secretary/scripts/lib/config.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sec-news-api-'));
+  const { srv, queries, url } = await mockGdelt();
+  const env = { ...homeEnv(home), SECRETARY_CONFIG: path.join(home, '.claude-secretary.json'), SECRETARY_GDELT_API_URL: url, SECRETARY_NEWS_FAST: '1' };
+  const prev = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  const server = createServer({ uiDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ui-')), getConfig: () => loadConfig() });
+  try {
+    const r = spawnSync(process.execPath, [SEC, 'init', '--non-interactive', '--vault', path.join(home, 'V')], { env: { ...process.env }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const port = await listen(server, 0);
+    const get = async () => { const res = await fetch(`http://127.0.0.1:${port}/api/news`); return { status: res.status, json: await res.json() }; };
+
+    let g = await get();
+    assert.equal(g.status, 200);
+    assert.equal(g.json.enabled, true);
+    assert.deepEqual(g.json.topics.map((t) => t.status), ['not_cached', 'not_cached']);
+    assert.match(g.json.not_cached_line, /next morning brief/);
+    assert.equal(queries.length, 0, 'an empty cache is reported, not filled');
+
+    const cached = await runAsync(['news', '--cached'], {});
+    assert.equal(cached.status, 0, cached.stderr);
+    assert.deepEqual(JSON.parse(cached.stdout).topics.map((t) => t.status), ['not_cached', 'not_cached']);
+    assert.equal(queries.length, 0);
+    assert.equal((await runAsync(['news', '--cached', '--refresh'], {})).status, 1);
+
+    const filled = await runAsync(['news'], {});
+    assert.equal(filled.status, 0, filled.stderr);
+    assert.equal(queries.length, 2);
+
+    g = await get();
+    assert.deepEqual(g.json.topics.map((t) => t.status), ['cached', 'cached']);
+    const story = g.json.topics[0].stories[0];
+    assert.ok(story.coverage && story.headlines.length && story.headlines.every((h) => /^https:\/\//.test(h.url) && h.lean));
+    assert.ok(g.json.attribution.some((a) => /AllSides/.test(a) && /NonCommercial/.test(a)));
+    const again = JSON.parse((await runAsync(['news', '--cached'], {})).stdout);
+    assert.deepEqual(again.topics.map((t) => t.stories), g.json.topics.map((t) => t.stories), 'the same as sec news --cached');
+    assert.equal(queries.length, 2, 'reading the tab asked GDELT nothing');
+
+    const post = await fetch(`http://127.0.0.1:${port}/api/news`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://localhost:${port}` }, body: '{}' });
+    assert.equal(post.status, 405);
+
+    const off = spawnSync(process.execPath, [SEC, 'init', '--non-interactive', '--vault', path.join(home, 'V'), '--set', 'news=off'], { env: { ...process.env }, encoding: 'utf8' });
+    assert.equal(off.status, 0, off.stderr);
+    g = await get();
+    assert.equal(g.json.enabled, false);
+    assert.deepEqual(g.json.topics, []);
+  } finally {
+    server.close(); srv.close();
     for (const [k, v] of Object.entries(prev)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });

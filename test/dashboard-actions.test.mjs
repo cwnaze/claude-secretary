@@ -356,3 +356,101 @@ test('dashboard actions: calendar/connector-sync refuses a remote-ics calendar',
   const { post } = await setup(t, [], { connectorClaude: '/nonexistent/claude' });
   assert.equal((await post('calendar/connector-sync', {})).status, 409);
 });
+
+test('dashboard actions: Held for you closes follow-ups and drafts in place and dismisses blocked rows (#107)', async (t) => {
+  const { home, run, post, get, port } = await setup(t);
+  const V = path.join(home, 'V');
+  const fu = run('note', 'new', '--type', 'followup', '--title', 'Send slides', '--field', 'status=open', '--field', `due=${day(-1)}`, '--field', 'kind=promise');
+  assert.equal(fu.code, 0, fu.err);
+  const fuPath = fu.json.created;
+  const dr = run('email', 'draft', '--to', 'a@x.com', '--subject', 'Lunch?', '--text', 'Free Friday?');
+  assert.equal(dr.code, 0, dr.err);
+  const drPath = dr.json.note;
+  const dr2 = run('email', 'draft', '--to', 'b@x.com', '--subject', 'Old idea', '--text', 'never mind');
+  const dr2Path = dr2.json.note;
+  const other = run('note', 'new', '--type', 'meeting', '--title', '2026-12-01 Standup');
+  run('log', '--action', 'send_email', '--target', 'mcp__claude_ai_Gmail__send_email', '--summary', 'to boss', '--status', 'blocked');
+  const outside = path.join(home, 'outside.md');
+  fs.writeFileSync(outside, '---\ntype: followup\nstatus: open\n---\nnot in the vault\n');
+
+  let h = (await get('/api/home')).json;
+  assert.ok(h.followups.due.some((f) => f.path === fuPath));
+  assert.equal(h.drafts.length, 2);
+  assert.equal(h.blocked.length, 1);
+  const blocked = h.blocked[0];
+
+  // Same-site JSON only, strict bodies.
+  assert.equal((await post('held/followup-done', { path: fuPath }, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post('held/followup-done', { path: fuPath }, { 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/held/followup-done`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: fuPath }) })).status, 403, 'no Origin');
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/held/dismiss`)).status, 405, 'POST only');
+  assert.equal((await post('held/followup-done', { path: fuPath, status: 'done' })).status, 400, 'unknown field');
+  assert.equal((await post('held/followup-done', {})).status, 400, 'path required');
+  assert.equal((await post('held/followup-done', { path: 3 })).status, 400);
+  assert.equal((await post('held/draft', { path: drPath, status: 'deleted' })).status, 400);
+  assert.equal((await post('held/draft', { path: drPath })).status, 400);
+  assert.equal((await post('held/dismiss', { when: 'yesterday', action: blocked.action, target: blocked.target })).status, 400);
+
+  // Only the panel's own items: never outside the vault, never another type, never Settings.md.
+  for (const p of [outside, '../outside.md', `${path.dirname(fuPath)}/../../../outside.md`, 'Secretary/Settings.md', other.json.created]) {
+    const r = await post('held/followup-done', { path: p });
+    assert.ok([400, 404].includes(r.status), `${p} → ${r.status}`);
+  }
+  assert.equal((await post('held/followup-done', { path: drPath })).status, 404, 'a draft is not a follow-up');
+  assert.equal((await post('held/draft', { path: fuPath, status: 'sent' })).status, 404, 'a follow-up is not a draft');
+  assert.match(fs.readFileSync(outside, 'utf8'), /status: open/);
+
+  // Follow-up done: status and completed set in place; the file stays where it is.
+  const before = fs.readFileSync(path.join(V, fuPath), 'utf8');
+  const done = await post('held/followup-done', { path: fuPath });
+  assert.equal(done.status, 200, done.text);
+  assert.equal(done.json.status, 'done');
+  assert.equal(done.json.completed, todayNY());
+  const after = fs.readFileSync(path.join(V, fuPath), 'utf8');
+  assert.match(after, /status: done/);
+  assert.match(after, new RegExp(`completed: ${todayNY()}`));
+  assert.match(after, /kind: promise/);
+  assert.equal(after.split('---')[2], before.split('---')[2], 'body unchanged');
+  assert.equal((await post('held/followup-done', { path: fuPath })).status, 404, 'no longer open');
+
+  // Drafts: sent by the user, or discarded; both kept as notes.
+  const sent = await post('held/draft', { path: drPath, status: 'sent' });
+  assert.equal(sent.status, 200, sent.text);
+  assert.match(fs.readFileSync(path.join(V, drPath), 'utf8'), /status: sent[\s\S]*sent_by: user/);
+  const gone = await post('held/draft', { path: dr2Path, status: 'discarded' });
+  assert.equal(gone.status, 200, gone.text);
+  assert.ok(fs.existsSync(path.join(V, dr2Path)), 'a discarded draft is not deleted');
+  assert.match(fs.readFileSync(path.join(V, dr2Path), 'utf8'), new RegExp(`status: discarded[\\s\\S]*discarded: ${todayNY()}`));
+  assert.equal((await post('held/draft', { path: drPath, status: 'discarded' })).status, 404, 'no longer held');
+
+  // Blocked: dismissed from the panel; Log.md keeps the row; the state is outside the vault.
+  assert.equal((await post('held/dismiss', { when: blocked.when, action: blocked.action, target: 'someone else' })).status, 404);
+  const dis = await post('held/dismiss', { when: blocked.when, action: blocked.action, target: blocked.target });
+  assert.equal(dis.status, 200, dis.text);
+  assert.equal((await post('held/dismiss', { when: blocked.when, action: blocked.action, target: blocked.target })).json.already, true);
+  const state = path.join(home, '.cache', 'claude-secretary', 'held-dismissed.json');
+  assert.ok(fs.existsSync(state));
+  if (process.platform !== 'win32') assert.equal(fs.statSync(state).mode & 0o777, 0o600);
+
+  h = (await get('/api/home')).json;
+  assert.equal(h.followups.due.some((f) => f.path === fuPath), false);
+  assert.equal(h.drafts.length, 0);
+  assert.equal(h.blocked.length, 0);
+  const log = fs.readFileSync(path.join(V, 'Secretary', 'Log.md'), 'utf8');
+  assert.match(log, /\| send_email \| mcp__claude_ai_Gmail__send_email \| to boss \| blocked \|/, 'the blocked row stays');
+  for (const a of ['followup_done', 'draft_marked_sent', 'draft_discarded', 'blocked_dismissed']) assert.match(log, new RegExp(`\\| ${a} \\|[^\\n]*\\| marked \\|`), a);
+  // #123: the Inbox page honors the same dismissals (Waiting on you has × too); Log.md keeps the row.
+  assert.equal((await get('/api/inbox')).json.blocked.length, 0, 'put away on the Inbox page too');
+
+  // The matching sec commands use the same code.
+  const fu2 = run('note', 'new', '--type', 'followup', '--title', 'Call Sam', '--field', 'status=open');
+  const c = run('followups', 'done', fu2.json.created);
+  assert.equal(c.code, 0, c.err);
+  assert.equal(c.json.status, 'done');
+  assert.equal(run('followups', 'done', fu2.json.created).code, 1);
+  assert.equal(run('followups', 'done', outside).code, 1);
+  const dr3 = run('email', 'draft', '--to', 'c@x.com', '--subject', 'Thanks', '--text', 'Thank you');
+  assert.deepEqual(run('drafts').json.map((d) => d.path), [dr3.json.note]);
+  assert.equal(run('drafts', 'discard', dr3.json.note).json.status, 'discarded');
+  assert.deepEqual(run('drafts').json, []);
+});

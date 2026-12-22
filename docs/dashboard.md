@@ -23,6 +23,17 @@ and use from the page:
   by its date, the next payment, and whether you're on track or behind. Money moved to savings
   counts toward its goal, never as spending.
 - **Inbox** and **Contacts** show triage and your address book; rows open the note in Obsidian.
+- **Held for you** on Today closes what it lists: **Mark done** marks a follow-up done, **I sent it**
+  marks a draft you sent yourself, **Discard** keeps the draft note but drops it from the list, and
+  **Dismiss** hides a blocked action (it stays in `Log.md`). The row offers **Undo** for six seconds
+  before anything is written; then the note is edited in place and a `Log.md` row added. Nothing is
+  sent from there.
+- **News** shows the stories behind the brief's *Last 24 hours*: each topic (folded, except the
+  first with stories) with its stories widest coverage first, every outlet's headline tagged with
+  its AllSides rating (left, lean left, center, lean right, right), the coverage label and links to the articles (opened in a new tab, without a referrer).
+  It reads only what the morning brief or `sec news` already saved (the last 36 hours), so the tab
+  never asks GDELT for more; a topic with nothing saved says so. News data: the GDELT Project;
+  outlet ratings: AllSides Media Bias Ratings, CC BY-NC 4.0.
 
 The server only listens on 127.0.0.1 and refuses requests for any other host name. Its writes are
 narrow: each is one named action that only a page served by it can send (localhost Origin, JSON
@@ -79,14 +90,25 @@ reads a note or the latest briefing from the terminal. Pick the voice with `tts_
 | Provider | Cost | Where the text goes |
 |---|---|---|
 | `browser` (default) | free | Nowhere: the browser's own voices, in the dashboard only |
-| `kokoro` | free | A Kokoro server on this computer, such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI): `docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest` |
+| `kokoro` | free | Nowhere: engram's voices when engram runs, else a Kokoro server (such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI)), else the built-in Kokoro after its one-time download (Settings → Voice → **Set up**, about 240 MB) |
 | `elevenlabs` | your ElevenLabs credits | ElevenLabs' cloud API, with your own key (`sec speak key set`, or the Settings page) |
 
-When ElevenLabs fails (no key, out of credits, rate limited, down), Kokoro reads instead if its
-server answers, then the browser voice (`tts_fallback`), and each fallback is noted in `Log.md`.
+Settings → Voice lists the voices of the chosen provider (Kokoro's from the source that reads,
+ElevenLabs' from your account, read on this computer so the key never reaches the page), with a
+field to type a voice ID or a mix, and **Hear it** plays a sample with the saved settings.
+When ElevenLabs fails (no key, out of credits, rate limited, down), Kokoro reads instead if one of
+its sources answers, then the browser voice (`tts_fallback`), and each fallback is noted in `Log.md`.
 `tts_read_briefings: true` also plays a brief you asked for in Claude Code. Scheduled runs never
 play audio. All the voice settings are in
 [settings.md](../skills/secretary/references/settings.md#reading-aloud).
+
+## After an update
+
+The server keeps the version it started with. `sec update` restarts a dashboard that runs under a
+launchd agent or systemd unit, and for one you started yourself it tells you to run `sec ui restart`
+(stops it and starts the newest version in the background, same port and host). `sec ui status`
+shows what runs where; `GET /api/home` reports `version` and `restart_needed`. Details in
+[hosting.md](hosting.md#after-an-update).
 
 ## Hosting it in the cloud
 

@@ -1,18 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TopBar } from './TopBar';
 import { Loading, Message } from './Message';
-import { FeaturesPanel, InboxKey, ScheduleRow, VoiceKey } from './Features';
-import { ReadAloud } from './ReadAloud';
+import { InboxKey, ScheduleRow } from './Features';
+import { VoiceSettings, VOICE_FIELDS } from './VoiceSettings';
 import { BankPanel } from './Bank';
 import { VoicePicker } from './VoicePicker';
 import { THEMES, MODES, SAVED_EVENT, applyLook, lookFrom } from '@/lib/theme';
+import { useApi } from '@/lib/useApi';
+import { type Features, type SectionState, STATE_SECTIONS, sectionStates } from '@/lib/features';
+import { initialOpen, sectionFromHash, sectionsOf } from '@/lib/fold';
 import type { InboxSetting, SaveError, SaveResult, SettingValue, SettingsView } from '@/lib/types';
 import s from './SettingsForm.module.css';
 
 type Option = { value: string; label: string; hint?: string; swatch?: readonly [string, string] };
-type Field =
+export type Field =
   | { key: string; label: string; hint?: string; kind: 'text' | 'time' | 'tz' | 'list' | 'days' | 'bool' | 'voice' | 'rate'; placeholder?: string; clearable?: boolean }
   | { key: string; label: string; hint?: string; kind: 'number'; unit: string }
   | { key: string; label: string; hint?: string; kind: 'choice'; options: Option[] }
@@ -141,46 +144,19 @@ const VAULT: Field[] = [
   { key: 'keep_in_touch_days', label: 'Keep in touch every', hint: 'Suggested cadence when adding a person.', kind: 'number', unit: 'days' },
 ];
 
+// #147: statements are a Plaid product Plaid bills for, so it is the user's switch.
+const BANK: Field[] = [
+  { key: 'budget_priority', label: 'Budget priorities', hint: 'Budget categories, most important first, separated by commas. When one goes over, Expenses offers to cover it from the least important ones with room. Empty: rent, utilities, health and groceries first; shopping and entertainment last.', kind: 'list' },
+  { key: 'plaid_statements', label: 'Read card statements', hint: 'Statement balance, minimum payment and due date for each card (and loans), for Debts on Expenses and reminders on Today. Plaid may charge for this (Liabilities). Balances show without it.', kind: 'bool' },
+];
+
 const LOOK: Field[] = [
   { key: 'ui_theme', label: 'Palette', hint: 'Also on the dots in the top bar.', kind: 'choice', options: THEMES.map((t) => ({ value: t.id, label: t.label.split(' and ')[0], swatch: t.swatch })) },
   { key: 'ui_mode', label: 'Light or dark', kind: 'choice', options: MODES.map((m) => ({ value: m.id, label: m.id === 'system' ? 'System' : m.label, hint: m.id === 'system' ? 'Follows your computer’s light or dark setting.' : undefined })) },
   { key: 'dial_break_words', label: 'Meals and breaks', hint: 'Title words that mark a meal or break. Those blocks sit on the day dial’s outer ring. Separate with commas.', kind: 'list' },
 ];
 
-const VOICE: Field = {
-  key: 'voice', label: 'Talk to your secretary', kind: 'choice', options: [
-    { value: 'off', label: 'Off', hint: 'The chat button still works by typing.' },
-    { value: 'on', label: 'On', hint: 'Talk and hear replies in the chat. Your browser turns speech into text: Chrome sends audio to Google, Safari to Apple. Nothing is recorded.' },
-  ],
-};
-const VOICE_MORE: Field[] = [
-  { key: 'voice_handsfree', label: 'Hands-free', hint: 'Keeps listening after each reply, so you can just keep talking.', kind: 'bool' },
-];
-// Reading aloud (1.2.0): which voice reads briefings and replies.
-const TTS: Field = {
-  key: 'tts_provider', label: 'Read aloud with', kind: 'choice', options: [
-    { value: 'browser', label: 'Browser', hint: 'The voices this browser has. Free, and nothing leaves the page. Only the dashboard can use it.' },
-    { value: 'kokoro', label: 'Kokoro', hint: 'The open-weight Kokoro model on your own computer, through a Kokoro server. Free and private.' },
-    { value: 'elevenlabs', label: 'ElevenLabs', hint: 'ElevenLabs’ cloud voices. The text goes to ElevenLabs and uses your account’s credits.' },
-  ],
-};
-const TTS_BROWSER: Field[] = [
-  { key: 'voice_name', label: 'Voice', hint: 'The voices this browser has. Other browsers use their default.', kind: 'voice' },
-];
-const TTS_KOKORO: Field[] = [
-  { key: 'tts_kokoro_url', label: 'Kokoro server', hint: 'Start one with: docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest', kind: 'text', placeholder: 'http://127.0.0.1:8880' },
-  { key: 'tts_kokoro_voice', label: 'Kokoro voice', hint: 'Such as af_heart, af_bella, am_michael or bf_emma.', kind: 'text', placeholder: 'af_heart' },
-];
-const TTS_ELEVEN: Field[] = [
-  { key: 'tts_elevenlabs_voice_id', label: 'ElevenLabs voice ID', hint: 'Shown on the voice’s page in ElevenLabs.', kind: 'text' },
-  { key: 'tts_elevenlabs_model', label: 'ElevenLabs model', kind: 'text', placeholder: 'eleven_multilingual_v2' },
-];
-const TTS_MORE: Field[] = [
-  { key: 'voice_rate', label: 'Speaking speed', kind: 'rate' },
-  { key: 'tts_fallback', label: 'Fall back when a voice fails', hint: 'If ElevenLabs fails or runs out of credits, Kokoro reads instead, then the browser voice. Each fallback is written to the log.', kind: 'bool' },
-  { key: 'tts_read_briefings', label: 'Read briefings aloud in Claude Code', hint: 'Plays a brief you ask for in Claude Code (needs Kokoro or ElevenLabs). Never in scheduled runs.', kind: 'bool' },
-];
-const TTS_KEYS = ['tts_provider', 'voice_name', 'voice_rate', 'tts_fallback', ...TTS_KOKORO.map((f) => f.key), ...TTS_ELEVEN.map((f) => f.key)];
+// The Voice section's fields live in VoiceSettings.tsx.
 
 const NEWS: Field = {
   key: 'news', label: 'News in the morning brief', kind: 'choice', options: [
@@ -202,24 +178,45 @@ const NEWS_MORE: Field[] = [
   { key: 'news_stories_per_topic', label: 'Stories per topic', kind: 'number', unit: 'stories' },
 ];
 
-const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, ...DAY_PLAN, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, NEWS, ...NEWS_MORE, ...TIME, VOICE, ...VOICE_MORE, TTS, ...TTS_BROWSER, ...TTS_KOKORO, ...TTS_ELEVEN, ...TTS_MORE, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
+const ALL_FIELDS = [...LOOK, ...PERMISSIONS, ...PROFILE, ...DAY, ...DAY_PLAN, CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES, ...BRIEFINGS, NEWS, ...NEWS_MORE, ...TIME, ...VOICE_FIELDS, EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS, ...VAULT];
 const LABEL = Object.fromEntries(ALL_FIELDS.map((f) => [f.key, f.label])) as Record<string, string>;
 // Lists typed as comma-separated text. Other list values (the day pickers) are edited in `draft` (#61).
 const TEXT_LISTS = new Set(ALL_FIELDS.filter((f) => f.kind === 'list').map((f) => f.key));
 LABEL.calendar_feeds = 'Other calendars';
+// The page's sections, in order, and the settings each one holds (#103): every section folds to
+// its row, the first (or the one in the URL hash) starts open, and a section opens by itself when
+// a save reports an error in one of its settings.
+const SECTIONS: { id: string; keys: string[] }[] = [
+  { id: 'permissions', keys: PERMISSIONS.map((f) => f.key) },
+  { id: 'profile', keys: PROFILE.map((f) => f.key) },
+  { id: 'day', keys: DAY.map((f) => f.key) },
+  { id: 'calendar', keys: [CAL_BACKEND, ...CAL_FILE, APPLE, APPLE_NAMES].map((f) => f.key).concat('calendar_feeds') },
+  { id: 'briefings', keys: BRIEFINGS.map((f) => f.key) },
+  { id: 'news', keys: [NEWS, ...NEWS_MORE].map((f) => f.key) },
+  { id: 'voice', keys: VOICE_FIELDS.map((f) => f.key) },
+  { id: 'dayplan', keys: DAY_PLAN.map((f) => f.key) },
+  { id: 'time', keys: TIME.map((f) => f.key) },
+  { id: 'connections', keys: [EMAIL_BACKEND, RESEND_FROM, ...CONNECTIONS].map((f) => f.key).concat('email_inboxes', 'email_default_inbox') },
+  { id: 'bank', keys: BANK.map((f) => f.key) },
+  { id: 'vault', keys: VAULT.map((f) => f.key) },
+  { id: 'look', keys: LOOK.map((f) => f.key) },
+];
+const SECTION_IDS = SECTIONS.map((x) => x.id);
+const OWNER: Record<string, string> = Object.fromEntries(SECTIONS.flatMap((x) => x.keys.map((k) => [k, x.id])));
 LABEL.email_inboxes = 'Email inboxes';
 LABEL.email_default_inbox = 'Default inbox';
 
 // One inbox being edited; addresses stay as typed text until saved.
-type InboxDraft = { name: string; provider: string; from: string; addresses: string; server: string; key?: InboxSetting['key'] };
+type InboxDraft = { name: string; provider: string; from: string; addresses: string; server: string; url?: string; key?: InboxSetting['key'] };
 const PROVIDERS: Option[] = [
   { value: 'connector', label: 'Connected', hint: 'An email connector set up in Claude, such as Gmail or Outlook.' },
   { value: 'resend', label: 'Resend', hint: 'Send and receive through Resend with your own domain.' },
 ];
-const toDraft = (i: InboxSetting): InboxDraft => ({ ...i, addresses: i.addresses.join(', ') });
+const toDraft = (i: InboxSetting): InboxDraft => ({ ...i, url: i.url ?? '', addresses: i.addresses.join(', ') });
 const fromDraft = (i: InboxDraft) => ({
   name: i.name.trim().toLowerCase(), provider: i.provider, addresses: splitList(i.addresses),
   from: i.provider === 'connector' ? '' : i.from.trim(), server: i.provider === 'connector' ? i.server.trim() : '',
+  url: (i.url ?? '').trim(),
 });
 
 const splitList = (v: string) => v.split(',').map((x) => x.trim()).filter(Boolean);
@@ -250,6 +247,12 @@ export function SettingsForm() {
   const [inboxes, setInboxes] = useState<InboxDraft[]>([]);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
+  const [open, setOpen] = useState<string[]>([]);
+  const firstLoad = useRef(true);
+  const [saves, setSaves] = useState(0);
+  const feat = useApi<Features>('/api/features', saves);
+  const toggle = useCallback((id: string, isOpen: boolean) => setOpen((o) => (isOpen ? (o.includes(id) ? o : [...o, id]) : o.filter((x) => x !== id))), []);
+  const reveal = useCallback((ids: string[]) => setOpen((o) => [...o, ...ids.filter((x) => !o.includes(x))]), []);
 
   const reset = useCallback((view: SettingsView) => {
     setDraft(view.values);
@@ -265,6 +268,8 @@ export function SettingsForm() {
       if (res.status === 503) return setLoad({ status: 'not_set_up' });
       if (!res.ok) return setLoad({ status: 'offline' });
       const view = (await res.json()) as SettingsView;
+      // The first time only: open the section the URL names (/settings#voice), or the first one.
+      if (firstLoad.current) { firstLoad.current = false; setOpen(initialOpen(window.location.hash, SECTION_IDS)); }
       reset(view); setLoad({ status: 'ready', view });
     } catch { setLoad({ status: 'offline' }); }
   }, [reset]);
@@ -302,13 +307,37 @@ export function SettingsForm() {
     return out;
   }, [notice]);
 
-  // Preview the look while choosing it; leaving without saving puts the saved one back.
+  // Preview the look while choosing it; leaving without saving puts the saved one back. Only a
+  // choice that differs from the saved look is painted here: on load the top bar applies the saved
+  // look itself, and repainting it here as the page formed recoloured the stars mid-flight (#65).
   const savedLook = view ? `${view.values.ui_theme}|${view.values.ui_mode}` : '';
+  const previewing = useRef(false);
   useEffect(() => {
     if (!view) return;
-    applyLook(lookFrom(draft), false);
+    const look = lookFrom(draft); const saved = lookFrom(view.values);
+    const differs = look.theme !== saved.theme || look.mode !== saved.mode;
+    if (!differs && !previewing.current) return;
+    previewing.current = differs;
+    applyLook(look, false);
   }, [view, draft.ui_theme, draft.ui_mode]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { if (savedLook) { const [t, m] = savedLook.split('|'); applyLook(lookFrom({ ui_theme: t, ui_mode: m }), false); } }, [savedLook]);
+
+  // /settings#voice: the section is open in the first render; bring it into view before the page
+  // is made by stars (a layout effect runs before the materialize measures the page), so the
+  // stars form on the section the link was for (#65).
+  const scrolled = useRef(false);
+  useLayoutEffect(() => {
+    if (!view || scrolled.current) return;
+    scrolled.current = true;
+    const id = sectionFromHash(window.location.hash, SECTION_IDS);
+    if (id) document.getElementById(id)?.scrollIntoView({ block: 'start' });
+  }, [view]);
+  // A link to another section on this page (#calendar) opens it; the browser scrolls to it.
+  useEffect(() => {
+    const on = () => { const id = sectionFromHash(window.location.hash, SECTION_IDS); if (id) reveal([id]); };
+    window.addEventListener('hashchange', on);
+    return () => window.removeEventListener('hashchange', on);
+  }, [reveal]);
 
   // The top bar's switcher saved Settings.md: take its new version and look, keep other edits.
   useEffect(() => {
@@ -335,10 +364,13 @@ export function SettingsForm() {
         reset(r.settings); setLoad({ status: 'ready', view: r.settings });
         applyLook(lookFrom(r.settings.values));
         window.dispatchEvent(new CustomEvent(SAVED_EVENT, { detail: r.settings }));
+        setSaves((n) => n + 1);
+        if (r.schedule_changed) reveal(['briefings']);
         const what = r.changed.map((k) => LABEL[k] ?? k).join(', ');
         setNotice({ tone: 'ok', text: r.changed.length ? `Saved: ${what}.${r.schedule_changed ? ' Apply the new times under Automatic briefings, On this computer.' : ''}` : 'Nothing to save.' });
       } else {
         const e = (body ?? {}) as Partial<SaveError>;
+        reveal(sectionsOf((e.errors ?? []).map(errorKey).filter((k): k is string => !!k), OWNER));
         setNotice({
           tone: 'alert', reload: res.status === 409,
           text: res.status === 422 ? 'Nothing was saved. Fix these and save again:' : e.message || 'Nothing was saved.',
@@ -357,13 +389,21 @@ export function SettingsForm() {
     return (<><TopBar current="/settings" /><Message title="Can't reach your vault"><p>The dashboard server stopped answering. Start it again with <code>sec ui</code>, then reload.</p></Message></>);
   }
   if (!view) {
-    return (<><TopBar current="/settings" /><Loading label="Loading your settings" columns="1fr" /></>);
+    return (<><TopBar current="/settings" /><Loading label="Loading your settings" columns="1fr" width="1040px" /></>);
   }
 
   const set = (k: string, v: SettingValue) => setDraft((d) => ({ ...d, [k]: v }));
   const backend = String(draft.calendar_backend);
   const apple = String(draft.calendar_apple) === 'macos';
   const rows = (fields: Field[]) => fields.map((f) => <Row key={f.key} f={f} value={draft[f.key]} text={listText[f.key]} errors={fieldErrors[f.key]} changed={f.key in changes} onValue={set} onText={(k, t) => setListText((x) => ({ ...x, [k]: t }))} />);
+  // Each section's fold state, its row's one-line state (from /api/features), and whether it holds
+  // unsaved edits (a mark on its row, so an edit in a closed section is never out of sight).
+  // While /api/features loads, a section that will get a state holds an empty slot for it, so the
+  // state's arrival moves nothing under the stars (#65).
+  const states: Record<string, SectionState> = feat.status === 'ready' ? sectionStates(feat.data)
+    : feat.status === 'loading' ? Object.fromEntries(STATE_SECTIONS.map((id) => [id, PENDING])) : {};
+  const edited = new Set(sectionsOf(dirty, OWNER));
+  const at = (id: string, state?: SectionState) => ({ id, open: open.includes(id), onToggle: toggle, state: state ?? states[id], changed: edited.has(id) });
 
   return (
     <>
@@ -375,16 +415,15 @@ export function SettingsForm() {
         <p className={s.lede}>
           Saved to <code>{view.settings_path}</code> in your vault. Changes you make there in Obsidian show up here when you reload.
           {!view.settings_found && ' That note doesn’t exist yet; saving creates it.'}
+          {' '}Student support and engram are set up on the <a href="/study">Study</a> tab.
         </p>
 
-        <FeaturesPanel />
-
         <form onSubmit={(e) => { e.preventDefault(); save(); }} noValidate>
-          <Section id="permissions" title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
-          <Section title="About you">{rows(PROFILE)}</Section>
-          <Section title="Your day" aside="Used when finding time">{rows(DAY)}</Section>
+          <Section {...at('permissions')} title="Permissions" aside="What Claude may do without you">{rows(PERMISSIONS)}</Section>
+          <Section {...at('profile')} title="About you">{rows(PROFILE)}</Section>
+          <Section {...at('day')} title="Your day" aside="Used when finding time">{rows(DAY)}</Section>
 
-          <Section id="calendar" title="Calendar">
+          <Section {...at('calendar')} title="Calendar">
             {rows([CAL_BACKEND])}
             {backend === 'remote-ics' && (
               <>
@@ -426,7 +465,7 @@ export function SettingsForm() {
             {apple && rows([APPLE_NAMES])}
           </Section>
 
-          <Section id="briefings" title="Automatic briefings" aside="Times for the morning and evening briefs">
+          <Section {...at('briefings')} title="Automatic briefings" aside="Times for the morning and evening briefs">
             {rows(BRIEFINGS)}
             <ScheduleRow dirty={dirty.length > 0} />
             <ReadOnly label="Tools a scheduled run may use" hint="Edit in Settings.md. Kept off this page because it decides what an unattended run can do.">
@@ -434,40 +473,18 @@ export function SettingsForm() {
             </ReadOnly>
           </Section>
 
-          <Section id="news" title="News" aside="A balanced look at the last 24 hours">
+          <Section {...at('news', { text: String(draft.news) === 'on' ? 'on' : 'off', tone: String(draft.news) === 'on' ? 'ok' : undefined })} title="News" aside="A balanced look at the last 24 hours">
             {rows([NEWS])}
             {String(draft.news) === 'on' && rows(NEWS_MORE)}
           </Section>
 
-          <Section id="voice" title="Voice" aside="Reading aloud, and talking with the secretary">
-            {rows([TTS])}
-            {String(draft.tts_provider) === 'browser' && rows(TTS_BROWSER)}
-            {String(draft.tts_provider) === 'kokoro' && rows(TTS_KOKORO)}
-            {String(draft.tts_provider) === 'elevenlabs' && (
-              <>
-                <div className={s.row}>
-                  <div className={s.label}><span>ElevenLabs API key</span><small>Typed here once and kept on this computer, outside the vault. Never shown again.</small></div>
-                  <div className={s.control}><VoiceKey /></div>
-                </div>
-                {rows(TTS_ELEVEN)}
-              </>
-            )}
-            {rows(TTS_MORE)}
-            <div className={s.row}>
-              <div className={s.label}><span>Hear it</span><small>A short sample with the saved settings.</small></div>
-              <div className={s.control}>
-                {TTS_KEYS.some((k) => k in changes)
-                  ? <p className={s.sub}>Save to hear a sample with these settings.</p>
-                  : <ReadAloud key={view.version} fresh text="Good morning. Here is how your briefings will sound." label="Play a sample" />}
-              </div>
-            </div>
-            {rows([VOICE])}
-            {String(draft.voice) === 'on' && rows(VOICE_MORE)}
+          <Section {...at('voice')} title="Voice" aside="Reading aloud, and talking with the secretary">
+            <VoiceSettings draft={draft} changes={changes} version={view.version} set={set} rows={rows} />
           </Section>
 
-          <Section id="dayplan" title="Day planning" aside="Optional: your routines around the calendar">{rows(DAY_PLAN)}</Section>
+          <Section {...at('dayplan')} title="Day planning" aside="Optional: your routines around the calendar">{rows(DAY_PLAN)}</Section>
 
-          <Section id="time" title="Time tracking" aside="Used to size new blocks">
+          <Section {...at('time')} title="Time tracking" aside="Used to size new blocks">
             {rows(TIME)}
             <div className={s.row}>
               <div className={s.label}><span>What it has learned</span><small>How long each kind of block really takes against what was planned.</small></div>
@@ -475,7 +492,7 @@ export function SettingsForm() {
             </div>
           </Section>
 
-          <Section id="connections" title="Connections" aside="Connectors are set up inside Claude, not here">
+          <Section {...at('connections')} title="Connections" aside="Connectors are set up inside Claude, not here">
             {inboxes.length === 0 ? (
               <>
                 {rows([EMAIL_BACKEND])}
@@ -528,9 +545,13 @@ export function SettingsForm() {
             )}
             {rows(CONNECTIONS)}
           </Section>
-          <div className={s.bankWrap}><BankPanel compact /></div>
-          <Section title="Vault and money">{rows(VAULT)}</Section>
-          <Section title="Dashboard look">{rows(LOOK)}</Section>
+          {/* Bank setup lives here, folded (#103): Expenses links to it. */}
+          <Section {...at('bank')} title="Bank sync" aside="Expenses straight from your bank or card, through Plaid">
+            <div className={s.bankBody}><BankPanel compact bare /></div>
+            {rows(BANK)}
+          </Section>
+          <Section {...at('vault')} title="Vault and money">{rows(VAULT)}</Section>
+          <Section {...at('look')} title="Dashboard look">{rows(LOOK)}</Section>
 
           <div className={s.bar} data-dirty={dirty.length > 0 || undefined}>
             <div className={s.status} role="status" aria-live="polite">
@@ -577,6 +598,8 @@ function InboxEditor({ ib, n, saved, onChange, onRemove }: { ib: InboxDraft; n: 
           </label>
         ))}
       </div>
+      <label className={s.sub} htmlFor={`${id}-url`}>Open in inbox link (optional): where your mail app shows this inbox. Gmail inboxes work without it.</label>
+      <input id={`${id}-url`} className={s.input} type="url" spellCheck={false} placeholder="https://mail.example.com/inbox" value={ib.url ?? ''} onChange={(e) => set('url', e.target.value)} />
       <label className={s.sub} htmlFor={`${id}-addr`}>Its addresses, separated by commas</label>
       <input id={`${id}-addr`} className={s.input} type="text" spellCheck={false} placeholder="you@example.com" value={ib.addresses} onChange={(e) => set('addresses', e.target.value)} />
       {ib.provider === 'connector' ? (
@@ -595,12 +618,25 @@ function InboxEditor({ ib, n, saved, onChange, onRemove }: { ib: InboxDraft; n: 
   );
 }
 
-function Section({ id, title, aside, children }: { id?: string; title: string; aside?: string; children: React.ReactNode }) {
+// A section's state while /api/features is still loading: an empty slot of the state's size.
+const PENDING: SectionState = { text: '', tone: undefined };
+
+// One folded section (#103). Its row is the summary: the name and what it covers, its state in a
+// word or two, and an "edited" mark while it holds unsaved edits. Folded content stays mounted,
+// so a closed section's edits still count and save with the rest (one save, one version check).
+function Section({ id, title, aside, state, open, changed, onToggle, children }: {
+  id: string; title: string; aside?: string; state?: SectionState; open: boolean; changed: boolean;
+  onToggle: (id: string, open: boolean) => void; children: React.ReactNode;
+}) {
   return (
-    <section className={s.section} aria-label={title} id={id}>
-      <h2 className={s.h2}>{title}{aside && <small>{aside}</small>}</h2>
+    <details className={`panel ${s.section}`} id={id} open={open} onToggle={(e) => onToggle(id, e.currentTarget.open)}>
+      <summary className={s.sum} data-changed={changed || undefined}>
+        <h2 className={s.h2}>{title}{aside && <small>{aside}</small>}</h2>
+        {state === PENDING ? <span className={`tag ${s.state}`} data-pending aria-hidden="true">{'\u00a0'}</span>
+          : state && state.text && <span className={`tag ${s.state}`} data-tone={state.tone}>{state.text}</span>}
+      </summary>
       {children}
-    </section>
+    </details>
   );
 }
 

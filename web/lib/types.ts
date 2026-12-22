@@ -39,7 +39,7 @@ export interface Followup {
   path: string; title: string; kind: 'todo' | 'promise' | 'waiting_on' | string; status: string;
   due: string | null; counterpart?: string; overdue_days?: number;
 }
-export interface Category { category: string; spent: number; limit: number | null; remaining: number | null }
+export interface Category { category: string; spent: number; limit: number | null; remaining: number | null; moved?: number; regular_limit?: number }
 
 export interface HomeData {
   date: string;
@@ -63,9 +63,11 @@ export interface HomeData {
   briefing: { title: string; date: string; created: string | null; path: string; summary: string | null; body: string | null; spoken?: string | null } | null;
   triage: {
     title: string; date: string; created: string | null; path: string; summary: string | null;
-    buckets: { name: string; count: number; items: { from: string; subject: string; summary: string }[] }[];
+    buckets: { name: string; count: number; items: { from: string; subject: string; summary: string; inbox?: string }[]; note?: string }[];
   } | null;
   drafts: Draft[];
+  debts_due?: DebtDue[]; // #147
+  inbox_links?: { name: string; url: string }[]; // #149: Open in inbox, per inbox with a link
   blocked: LogRow[];
   sent_today: number;
   followups: { today: string; due: Followup[]; waiting_on_others: number; undated_open: Followup[] };
@@ -85,8 +87,21 @@ export interface HomeData {
 }
 
 // The minute-by-minute day (#70): planDay() in lib/dayplan.mjs. Times are local "YYYY-MM-DDTHH:MM".
-export interface DayPlanItem { kind: 'event' | 'routine' | 'travel' | 'free' | 'sleep'; title: string; start: string; end: string; minutes: number; uid?: string; location?: string }
-export interface DayPlan { enabled: boolean; date?: string; wake?: string; bed?: string; items: DayPlanItem[]; conflicts: { item: string; reason: string }[]; free_min?: number; error?: string; incomplete?: boolean; note?: string }
+export interface DayPlanItem { kind: 'event' | 'routine' | 'travel' | 'block' | 'free' | 'sleep'; title: string; start: string; end: string; minutes: number; uid?: string; location?: string; add?: boolean; routine?: string }
+// What the calendar needs for the plan (#101): events to add, flexible blocks to move or trim.
+export type DayPlanChange =
+  | { op: 'add'; kind: 'routine' | 'travel' | 'block'; title: string; start: string; end: string; for?: string; split_from?: string }
+  | { op: 'update'; uid: string; event_id?: string; title: string; what: 'moved' | 'shortened'; from: { start: string; end: string }; to: { start: string; end: string }; reason?: string; source?: string };
+export interface DayPlan {
+  enabled: boolean; date?: string; wake?: string; bed?: string; items: DayPlanItem[];
+  // Needs your input (#120): each conflict's id and its two fixes (or one fix and "leave it").
+  conflicts: { id?: string; item: string; reason: string; suggestion?: string; options?: { label: string; changes: unknown[] }[] }[];
+  changes?: DayPlanChange[]; change_id?: string; in_calendar?: boolean; changes_dismissed?: boolean;
+  // permission auto (#122): the dashboard puts the plan on the calendar by itself.
+  auto?: 'applying' | 'done' | 'failed';
+  apply?: { permission: Level; backend: 'remote-ics' | 'connector'; how: string };
+  free_min?: number; error?: string; incomplete?: boolean; note?: string;
+}
 
 export type HomeState = import('./useApi').ApiState<HomeData>;
 
@@ -138,23 +153,33 @@ export interface ExpensesData {
   invoices: Invoice[];
   goals: Goal[]; goals_total_saved: number; goal_warnings: string[];
   bank_sync: BankSync | null;
+  // #146: income learned from the bank, and the budget planned from it.
+  income?: { state: 'learning' | 'estimate' | 'ready'; days: number; monthly: number | null; seen: number; sources: { source: string; amount: number }[] } | null;
+  plan?: BudgetPlan | null;
+  // #147: cards and loans, with statements when the bank allows it.
+  debts?: Debt[];
+  statements?: boolean;
+  // #145: deposits Claude is still to place.
+  credits_to_review?: number;
+  // #148: this month's overages covered from the least important categories with room.
+  reallocation?: { moves: { from: string; to: string; amount: number }[]; uncovered: number; key: string | null; move_keys?: string[] } | null;
 }
 
 // Shape of GET /api/inbox (inboxData in dashboard.mjs).
 export interface TriageItem { from: string; subject: string; summary: string; action?: string; inbox?: string }
-export interface TriageBucket { name: string; count: number; items: TriageItem[] }
+export interface TriageBucket { name: string; count: number; items: TriageItem[]; note?: string }
 export interface MailFollowup {
   path: string; title: string; kind: string; status: string; due: string | null; overdue: boolean;
   counterpart?: string; thread?: string; last_nudged?: string; inbox?: string;
 }
 export interface InboxDraft extends Draft { cc?: string; in_reply_to?: string; inbox?: string }
-export interface InboxInfo { name: string; provider: string; addresses: string[] }
+export interface InboxInfo { name: string; provider: string; addresses: string[]; url?: string | null }
 export interface InboxData {
   today: string; vault: string; root: string; days: number;
   permissions: { send_email: Level; contact_people: Level };
   inboxes: InboxInfo[];
   triage: { title: string; date: string; created: string | null; path: string; summary: string | null; buckets: TriageBucket[]; spoken?: string | null } | null;
-  history: { title: string; date: string; created: string | null; path: string; counts: { name: string; count: number }[] }[];
+  history: { title: string; date: string; created: string | null; path: string; summary?: string | null; buckets?: TriageBucket[]; counts: { name: string; count: number }[] }[];
   drafts: InboxDraft[];
   followups: { owe: MailFollowup[]; waiting: MailFollowup[] };
   blocked: LogRow[];
@@ -178,7 +203,35 @@ export interface SettingsView {
 }
 
 // One inbox on the Settings page. `key` says whether an API key is set, never the key.
-export interface InboxSetting { name: string; provider: string; from: string; addresses: string[]; server: string; key?: 'own' | 'shared' | 'missing' }
+export interface InboxSetting { name: string; provider: string; from: string; addresses: string[]; server: string; url?: string; key?: 'own' | 'shared' | 'missing' }
 
 export interface SaveResult { changed: string[]; schedule_changed: boolean; settings: SettingsView }
 export interface SaveError { error: string; message: string; errors?: string[] }
+
+// GET /api/news (#105): what `sec news --cached` returns, from the cache the brief filled.
+export type NewsCoverage = 'across' | 'mostly_left' | 'mostly_right' | 'center_only' | 'few_rated';
+export interface NewsHeadline { title: string; domain: string; url: string; lean: string; seen: string | null }
+export interface NewsStory {
+  headline: string; outlets: number; coverage: NewsCoverage; latest: string | null;
+  lean: { left: number; center: number; right: number; unrated: number }; headlines: NewsHeadline[];
+}
+export interface NewsTopic {
+  key: string; label: string; custom: boolean; status: 'ok' | 'cached' | 'stale' | 'unavailable' | 'not_cached';
+  fetched_at?: string; error?: string; articles?: number; stories: NewsStory[];
+}
+export interface NewsData {
+  enabled: boolean; window_hours: number; generated_at: string; attribution: string[]; ratings_retrieved?: string;
+  topics: NewsTopic[]; cache_only?: boolean; not_cached_line?: string;
+}
+
+export interface DebtDue { key: string; name: string; mask: string | null; due: string | null; days: number | null; overdue: boolean; minimum: number | null; statement_balance: number | null; balance: number | null; currency: string }
+export interface BudgetPlan {
+  state: 'learning' | 'estimate' | 'ready'; current: number; savings: number; debt_payments: number;
+  cushion: number | null; spending: number | null; change?: number; short?: boolean; key: string | null;
+  categories: { category: string; current: number | null; suggested: number }[];
+}
+export interface Debt {
+  kind: 'card' | 'loan'; name: string; mask: string | null; institution: string; currency: string;
+  balance: number | null; limit: number | null; statement_balance: number | null; minimum: number | null;
+  due: string | null; days: number | null; overdue: boolean; apr: number | null; loan_kind?: string; as_of: string | null;
+}

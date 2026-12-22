@@ -15,23 +15,24 @@
 .earlyH { margin-top: 4px; font: 900 clamp(26px, 2.6vw, 36px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); text-wrap: balance; overflow-wrap: anywhere; }
 
 
-/* Ledger: a figure, a ten-step budget strip, then the few lines that matter. */
-.fig { margin-top: 16px; font: 900 clamp(40px, 3.6vw, 56px)/1 var(--sans); letter-spacing: -0.03em; color: var(--headline); overflow-wrap: anywhere; }
-.fig em { font: 400 italic 22px/1 var(--serif); letter-spacing: 0; color: var(--muted); }
-.swatches { display: flex; gap: 6px; margin-top: 14px; }
-.swatches i { flex: 0 1 28px; height: 6px; border-radius: 3px; background: var(--seam); }
-.swatches i[data-on] { background: var(--accent); }
-.swatches i[data-on][data-over] { background: var(--alert); }
 .alertLine { margin-top: 12px; color: var(--alert); font-size: 13px; font-weight: 600; }
-.lines { margin-top: 14px; font-size: 13.5px; color: var(--muted); }
-.lines li + li { margin-top: 4px; }
-.ledger { display: flex; flex-direction: column; }
-.study { margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--seam); }
-.lines { margin-bottom: 18px; }
-/* The one oversized editorial numeral: days to the next exam. */
-.bigFig { margin-top: 2px; font: 900 clamp(88px, 8vw, 132px)/0.82 var(--sans); letter-spacing: -0.04em; color: var(--headline); }
-.bigFig em { display: block; margin-top: 2px; font: 400 italic 24px/1.1 var(--serif); letter-spacing: 0; color: var(--body); }
-.study .sub { margin-top: 8px; display: block; }
+/* The other tabs in one quiet line (#103): each part links to its tab; an alert part says so in its colour. */
+.glance a { color: var(--body); }
+.glance a:hover { color: var(--accent); }
+.glance a[data-tone='alert'] { color: var(--alert); font-weight: 600; }
+/* The month's budget (#122, a card since #123): amount, a meter filling left to right, the percent. */
+.budgetCard { display: flex; flex-direction: column; gap: 12px; }
+.budget { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; color: var(--body); text-decoration: none; }
+.budget:hover .budgetAmt { color: var(--accent); }
+.budgetAmt { font: 600 17px/1.2 var(--sans); font-variant-numeric: tabular-nums; color: var(--headline); transition: color 160ms var(--ease); }
+.budgetBar { display: block; height: 8px; border-radius: 4px; background: var(--seam); overflow: hidden; }
+.budgetBar i { display: block; height: 100%; background: var(--headline); transform-origin: left; transition: transform 900ms var(--ease); }
+.budgetBar[data-tone='near'] i { background: var(--accent); }
+.budgetBar[data-tone='alert'] i { background: var(--alert); }
+.budgetPct { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.budget[data-tone='alert'] .budgetAmt, .budget[data-tone='alert'] .budgetPct { color: var(--alert); }
+.budgetNote { font-size: 13px; color: var(--muted); }
+.budgetNote[data-tone='alert'] { color: var(--alert); font-weight: 600; }
 
 /* Inbox: one sentence in the serif. */
 .line { margin-top: 10px; font: 400 italic clamp(24px, 2.2vw, 30px)/1.15 var(--serif); color: var(--body); text-wrap: balance; }
@@ -92,7 +93,41 @@ ul.notice li + li { margin-top: 4px; }
 }
 .timeLink { margin-top: 14px; font-size: 13px; }
 .timeLink a { color: var(--accent); }
-/* Day plan (#70): routines, travel and free time quieter than calendar events. */
-.planRow[data-kind='routine'] b, .planRow[data-kind='travel'] b { font-weight: 500; color: var(--body); }
-.planRow[data-kind='free'] b { font-weight: 400; color: var(--muted); }
-.planRow[data-now] b { color: var(--accent); }
+/* Day plan (#70, #101): one list of calendar changes and conflicts; the time, then any suggestion, under each title. */
+
+/* Needs your input (#120, was Held for you): the state as words in its tone, small text actions,
+   and a × to put an item away. A conflict's two fixes sit on their own line under its text. */
+.heldState { font-weight: 600; }
+.heldState[data-tone='alert'] { color: var(--alert); }
+.heldState[data-tone='accent'] { color: var(--accent); }
+.heldState[data-tone='ok'] { color: var(--ok); }
+.heldState[data-tone='due'] { color: var(--headline); }
+.heldActs { display: inline-flex; align-items: center; gap: 14px; justify-self: end; white-space: nowrap; }
+/* At least 24px tall to press (WCAG 2.5.8); the second action of a draft is quieter than the first. */
+.heldActs :global(.textlink) { min-height: 24px; }
+.heldActs :global(.textlink)[data-quiet] { color: var(--muted); }
+.heldActs :global(.textlink)[data-quiet]:hover { color: var(--body); }
+/* A closed row: what happened in its tone, the title stepping back, Undo for a few seconds. */
+.heldDone { font-size: 13px; color: var(--muted); }
+.heldDone[data-tone='ok'] { color: var(--ok); }
+.heldRow[data-closing] b { color: var(--muted); }
+:global(.rows) > li.heldRow { grid-template-columns: minmax(0, 1fr) auto auto; }
+.heldActs { order: 2; }
+.heldX { order: 3; }
+:global(.rows) > li.heldRow[data-stack] { grid-template-columns: minmax(0, 1fr) auto; }
+.heldRow[data-stack] .heldX { grid-column: 2; grid-row: 1; align-self: start; }
+.heldRow[data-stack] .heldActs { grid-column: 1 / -1; grid-row: 2; justify-self: start; flex-wrap: wrap; white-space: normal; gap: 4px 18px; }
+.heldX {
+  width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%;
+  background: transparent; color: var(--muted); cursor: pointer; transition: color 160ms var(--ease), background-color 160ms var(--ease);
+}
+.heldX svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.heldX:hover { color: var(--body); background: color-mix(in srgb, var(--headline) 7%, transparent); }
+.heldX:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The agenda inside the dial card (#123): no panel of its own. */
+.agendaIn { display: flex; flex-direction: column; gap: 10px; }
+
+/* Open in inbox (#149): quiet links to the mail app, one per inbox. */
+.openInbox { font-size: 13.5px; }
+.openInbox a { color: var(--accent); }

@@ -1,16 +1,19 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { burst, pressed } from '@/lib/sky';
 import type { CalEvent, Followup, HomeData, Level } from '@/lib/types';
 import type { StudyData } from '@/lib/study';
 import { type Day, type Placed, type TrackAction, duration, hhmm, trackFor } from '@/lib/day';
-import { addDays, fromCreated, isoWeek, minutesOf, money, monthName, relativeDay, shortDate, unlink } from '@/lib/time';
+import { addDays, fromCreated, isoWeek, minutesOf, money, relativeDay, shortDate, unlink } from '@/lib/time';
+import { glance } from '@/lib/glance';
 import { obsidian } from '@/lib/obsidian';
+import { act } from '@/lib/act';
 import { Markdown, sections } from './Markdown';
 import { Ticker } from './Ticker';
 import { ReadAloud } from './ReadAloud';
+import { Confirm, Outcome, RunButton, useAction } from './Action';
 import s from './Today.module.css';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -98,37 +101,7 @@ export function NowPanel({ data, day, today, pending, onTrack, onOpen, onToday }
   );
 }
 
-/* ---------- Day plan (#70) ---------- */
-
-const PLAN_TAG: Record<string, string> = { routine: 'routine', travel: 'travel', free: 'free', event: 'calendar' };
-
-// Wake to bed to the minute, with day_planning on: routines in a quieter style than calendar
-// events, free time as slack, conflicts the planner couldn't solve on top.
-export function DayPlanPanel({ data, nowMin }: { data: HomeData; nowMin: number }) {
-  const plan = data.day_plan;
-  if (!plan?.enabled) return null;
-  const items = plan.items.filter((x) => x.kind !== 'sleep');
-  const mins = (t: string) => minutesOf(t);
-  return (
-    <section className="panel" aria-labelledby="plan-h">
-      <h2 id="plan-h" className="plabel"><span>the day, to the minute</span><b>{plan.wake?.slice(11)}–{plan.bed?.slice(11)}{plan.free_min ? ` · ${duration(plan.free_min)} free` : ''}</b></h2>
-      {plan.error && <p className={s.notice} role="alert">{plan.error}</p>}
-      {plan.incomplete && <p className={s.notice}>Your calendar comes from a connector, so its meetings aren&apos;t in this plan. Time shown as free may not be.</p>}
-      {plan.conflicts.map((c) => <p key={c.item + c.reason} className={s.alertLine}>{c.item}: {c.reason}</p>)}
-      <ul className={`rows ${s.gapTop}`} data-rows>
-        {items.map((x) => {
-          const now = data.date === data.now.slice(0, 10) && mins(x.start) <= nowMin && nowMin < (x.end.slice(0, 10) > x.start.slice(0, 10) ? 1440 : mins(x.end));
-          return (
-            <li key={`${x.kind}-${x.start}-${x.title}`} className={s.planRow} data-kind={x.kind} data-now={now || undefined}>
-              <span><b>{x.kind === 'free' ? 'Free' : x.title}</b><span className="sub">{x.start.slice(11)}–{x.end.slice(11)} · {duration(x.minutes)}{x.location ? ` · ${x.location}` : ''}</span></span>
-              <span className="tag" data-tone={x.kind === 'event' ? 'accent' : 'muted'}>{now ? 'now' : PLAN_TAG[x.kind] ?? x.kind}</span>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
-}
+/* ---------- Day plan (#70, #101) ---------- */
 
 /* ---------- Finished early (#73) ---------- */
 
@@ -245,98 +218,248 @@ function followupLine(f: Followup): string {
   return who ? `for ${who}` : 'to do';
 }
 
-export function HeldPanel({ data, today }: { data: HomeData; today: string }) {
+type HeldAct = { label: string; name: string; action: string; body: Record<string, unknown>; done: string; quiet?: boolean };
+// `link`: a plain link (Review draft). `other`: the text "Other…" puts in the chat. `dismiss`: the ×.
+// `stack`: the choices sit on their own line under the text (a conflict's two fixes).
+type HeldRow = { key: string; title: string; state: string; tone: string; sub: string; href?: string; acts: HeldAct[]; link?: { label: string; href: string; name: string }; other?: string; dismiss?: HeldAct; stack?: boolean };
+
+// "Other…" on a conflict: open the chat with the conflict written out, for the user to finish.
+const askChat = (text: string) => window.dispatchEvent(new CustomEvent('secretary:ask', { detail: { text } }));
+type Closing = { act: HeldAct; title: string; phase: 'undo' | 'saving' | 'done' };
+
+// How long a closed row offers Undo before the note is changed. Nothing on the page can reverse
+// a change once it is written, so the write waits; a page that closes first still writes it.
+const UNDO_MS = 6000;
+
+// Quiet rows (#103): the state as the first words under the title, small text actions, no buttons.
+// Mark done / I sent it / Discard edit the note in place; Dismiss hides a blocked action here
+// (Log.md keeps it). Nothing here sends anything (#107).
+export function HeldPanel({ data, today, onChanged }: { data: HomeData; today: string; onChanged?: () => void }) {
   const send = SEND[data.permissions.send_email] ?? SEND.off;
-  const rows: { key: string; title: string; sub: string; tag: string; tone: string; href?: string }[] = [
-    ...data.blocked.map((r) => ({
-      key: `b-${r.when}-${r.target}`, title: `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`,
-      sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`, tag: 'blocked', tone: 'alert',
+  const [closing, setClosing] = useState<Record<string, Closing>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [said, setSaid] = useState('');
+  const timers = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; r: HeldRow; a: HeldAct }>());
+  const listRef = useRef<HTMLUListElement>(null);
+  const headRef = useRef<HTMLHeadingElement>(null);
+  const changed = useRef(onChanged); changed.current = onChanged;
+
+  const plan = data.day_plan && data.day_plan.enabled && data.day_plan.date === data.date ? data.day_plan : null;
+  const calOff = data.permissions.manage_calendar === 'off';
+  const dismissKey = (key: string, title: string): HeldAct => ({ label: '×', name: `Dismiss “${title}”`, action: 'input/dismiss', body: { key }, done: 'Dismissed' });
+  const rows: HeldRow[] = [
+    // The day plan's own changes (travel, routines, a trimmed block): one row to put them on the calendar.
+    // On auto the dashboard adds them itself (#122): the row is only the ask step, or a retry.
+    ...(plan && plan.changes?.length && plan.change_id && !plan.changes_dismissed && !calOff && (data.permissions.manage_calendar === 'ask' || plan.auto === 'failed') ? [{
+      key: `plan-${plan.change_id}`, title: plan.auto === 'failed' ? `Today's plan couldn't be added to your calendar` : `Today's plan: ${plural(plan.changes.length, 'change')} for your calendar`,
+      state: plan.auto === 'failed' ? 'try again' : 'to add', tone: plan.auto === 'failed' ? 'alert' : 'accent',
+      sub: plan.changes.slice(0, 3).map((c) => (c.op === 'add' ? `${c.title} ${c.start.slice(11, 16)}` : `${c.title} to ${c.to.start.slice(11, 16)}`)).join(' · ') + (plan.changes.length > 3 ? ' …' : ''),
+      acts: [{ label: 'Put on my calendar', name: `Put today's ${plural(plan.changes.length, 'change')} on your calendar`, action: 'input/resolve', body: { date: plan.date, id: `plan:${plan.change_id}`, option: 0 }, done: 'Put on your calendar' }],
+      dismiss: dismissKey(`conflict:${plan.change_id}`, "today's plan"),
+    }] : []),
+    // Conflicts the plan can't fix by itself: two fixes to pick from, or Other… in the chat.
+    ...(plan?.conflicts ?? []).filter((c) => c.id).map((c) => ({
+      key: `conflict-${c.id}`, title: c.item, state: 'conflict', tone: 'alert', sub: cap(c.reason), stack: true,
+      acts: calOff ? [] : (c.options ?? []).map((o, i) => ({ label: o.label, name: `${o.label} (fixes ${c.item})`, action: 'input/resolve', body: { date: plan!.date, id: c.id, option: i }, done: o.changes.length ? o.label.replace(/^(\w+)/, (w) => ({ Move: 'Moved', End: 'Ended', Start: 'Started', Have: 'Added', Add: 'Added', Skip: 'Skipped', Leave: 'Left' }[w] || w)) : 'Left as it is', quiet: !o.changes.length })),
+      other: `About "${c.item}" on ${plan!.date}: ${c.reason}. Instead, `,
+      dismiss: dismissKey(`conflict:${c.id}`, c.item),
     })),
+    ...data.blocked.map((r) => {
+      const title = `Claude tried to ${ACTION_LABEL[r.action] ?? r.action.replace(/_/g, ' ')}`;
+      return {
+        key: `b-${r.when}-${r.action}-${r.target}`, title,
+        state: 'blocked', tone: 'alert', sub: `${toolName(r.target)} · ${r.when.slice(11, 16)} · in Log.md`, acts: [],
+        dismiss: { label: '×', name: `Dismiss “${title}” at ${r.when.slice(11, 16)}`, action: 'held/dismiss', body: { when: r.when, action: r.action, target: r.target }, done: 'Dismissed' },
+      };
+    }),
+    ...data.drafts.map((d) => {
+      const title = d.subject || d.title;
+      return {
+        key: d.path, title,
+        state: send.tag, tone: send.tone,
+        sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
+        acts: [], link: { label: 'Review draft', href: `/inbox?draft=${encodeURIComponent(d.path)}`, name: `Review the draft “${title}”` },
+        dismiss: dismissKey(`draft:${d.path}`, title),
+      };
+    }),
+    // #147: a card or loan payment that is due soon or late.
+    ...(data.debts_due ?? []).map((x) => {
+      const title = `${x.name}${x.mask ? ` •••• ${x.mask}` : ''} payment`;
+      const amt = (n: number | null) => (n === null ? null : money(n, x.currency || 'USD'));
+      return {
+        key: `debt-${x.key}`, title, href: '/expenses',
+        state: x.overdue || (x.days ?? 0) < 0 ? 'overdue' : x.days === 0 ? 'due today' : `due in ${plural(x.days ?? 0, 'day')}`,
+        tone: x.overdue || (x.days ?? 1) <= 0 ? 'alert' : 'due',
+        sub: [x.statement_balance !== null ? `statement ${amt(x.statement_balance)}` : x.balance !== null ? `balance ${amt(x.balance)}` : null, x.minimum !== null ? `minimum ${amt(x.minimum)}` : null, x.due ? `due ${shortDate(x.due)}` : null].filter(Boolean).join(' · '),
+        acts: [], dismiss: dismissKey(`debt:${x.key}`, title),
+      };
+    }),
     ...data.followups.due.map((f) => ({
       key: f.path, title: f.title, href: obsidian(data.vault, f.path),
-      sub: `${followupLine(f)}${f.overdue_days ? ` · ${plural(f.overdue_days, 'day')} late` : ''}`,
-      tag: f.overdue_days ? 'overdue' : 'due today', tone: f.overdue_days ? 'alert' : 'due',
-    })),
-    ...data.drafts.map((d) => ({
-      key: d.path, title: d.subject || d.title, href: obsidian(data.vault, d.path),
-      sub: [d.to ? `draft to ${unlink(d.to)}` : 'draft', d.channel !== 'email' && d.channel, fromCreated(d.created, today)].filter(Boolean).join(' · '),
-      tag: send.tag, tone: send.tone,
+      state: f.overdue_days ? `${plural(f.overdue_days, 'day')} late` : 'due today', tone: f.overdue_days ? 'alert' : 'due', sub: followupLine(f),
+      acts: [{ label: 'Mark done', name: `Mark “${f.title}” done`, action: 'held/followup-done', body: { path: f.path }, done: 'Marked done' }],
+      dismiss: dismissKey(`followup:${f.path}`, f.title),
     })),
   ];
   const waiting = data.followups.waiting_on_others;
-  const shown = rows.slice(0, waiting > 0 ? 4 : 5);
+  const open = rows.filter((r) => !closing[r.key]);
+  const first = new Set(open.slice(0, waiting > 0 ? 4 : 5).map((r) => r.key));
+  // A closed row stays, with what happened (and Undo for a few seconds), until the data reloads.
+  const shown = rows.filter((r) => closing[r.key] || first.has(r.key));
+  const hidden = open.length - first.size;
+
+  const rowEl = (key: string) => [...(listRef.current?.querySelectorAll<HTMLLIElement>('li[data-key]') ?? [])].find((li) => li.dataset.key === key);
+  const focusIn = (key: string, sel: string) => requestAnimationFrame(() => rowEl(key)?.querySelector<HTMLElement>(sel)?.focus());
+  // Focus leaves a row before its controls go: the next row with a control, else the one before, else the heading.
+  const moveFocusFrom = (key: string) => {
+    const li = rowEl(key);
+    if (!li || !li.contains(document.activeElement)) return;
+    const ctl = (el: Element | null) => el?.querySelector<HTMLElement>('button:not([disabled]), a[href]') ?? null;
+    let next: Element | null = li.nextElementSibling;
+    while (next && !ctl(next)) next = next.nextElementSibling;
+    let prev: Element | null = li.previousElementSibling;
+    while (!next && prev && !ctl(prev)) prev = prev.previousElementSibling;
+    (ctl(next) ?? ctl(prev) ?? headRef.current)?.focus();
+  };
+
+  const commit = async (r: HeldRow, a: HeldAct, keepalive = false) => {
+    timers.current.delete(r.key);
+    if (keepalive) { void act(a.action, a.body, { keepalive: true }); return; }
+    moveFocusFrom(r.key);
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'saving' } }));
+    const res = await act(a.action, a.body);
+    if (!res.ok) {
+      setClosing(({ [r.key]: _, ...rest }) => rest);
+      setError(`“${r.title}” wasn’t changed. ${res.message}`);
+      return;
+    }
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'done' } }));
+    setSaid(`${a.done}: ${r.title}.`);
+    setTimeout(() => changed.current?.(), 900);
+  };
+  const choose = (r: HeldRow, a: HeldAct) => {
+    setError(null);
+    setClosing((c) => ({ ...c, [r.key]: { act: a, title: r.title, phase: 'undo' } }));
+    timers.current.set(r.key, { timer: setTimeout(() => void commit(r, a), UNDO_MS), r, a });
+    setSaid(`${a.done}: ${r.title}. Undo is there for a few seconds.`);
+    focusIn(r.key, 'button[data-undo]');
+  };
+  const undo = (r: HeldRow) => {
+    const t = timers.current.get(r.key);
+    if (t) clearTimeout(t.timer);
+    timers.current.delete(r.key);
+    setClosing(({ [r.key]: _, ...rest }) => rest);
+    setSaid(`Kept: ${r.title}.`);
+    focusIn(r.key, 'button');
+  };
+  // Forget closed rows once the reloaded data no longer lists them (so one that comes back reads as open).
+  useEffect(() => {
+    const keys = new Set(rows.map((r) => r.key));
+    setClosing((c) => {
+      const stale = Object.keys(c).filter((k) => c[k].phase === 'done' && !keys.has(k));
+      if (!stale.length) return c;
+      const next = { ...c }; for (const k of stale) delete next[k]; return next;
+    });
+    // rows is rebuilt from data on every render; data is what changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+  // A choice still in its undo window is written when the page closes or the panel goes away.
+  useEffect(() => {
+    const all = timers.current;
+    const flush = () => { for (const t of [...all.values()]) { clearTimeout(t.timer); void commit(t.r, t.a, true); } };
+    window.addEventListener('pagehide', flush);
+    return () => { window.removeEventListener('pagehide', flush); flush(); };
+    // commit only reads its arguments and refs; one listener for the panel's life.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Nothing needs the user: no panel at all (#122). Rows closing (Undo, saving) keep it up.
+  if (shown.length === 0 && !waiting) return null;
   return (
     <section className={`panel ${s.held}`} aria-labelledby="held-h">
-      <h2 id="held-h" className="plabel"><span>held for you</span><b><Ticker value={rows.length} format={String} /></b></h2>
-      {rows.length === 0 && !waiting ? (
-        <p className={`empty ${s.gapTop}`}>Nothing held: no drafts, nothing due{data.date === today ? ' today' : ''}, nothing blocked.</p>
-      ) : (
-        <ul className={`rows ${s.gapTop}`} data-rows>
-          {shown.map((r) => (
-            <li key={r.key}>
-              <span>
-                {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
-                <span className="sub">{r.sub}</span>
-              </span>
-              <span className="tag" data-tone={r.tone}>{r.tag}</span>
-            </li>
-          ))}
+      <h2 id="held-h" className="plabel" tabIndex={-1} ref={headRef}><span>needs your input</span><b><Ticker value={open.length} format={String} /></b></h2>
+      {(
+        <ul className={`rows ${s.gapTop}`} data-rows ref={listRef}>
+          {shown.map((r) => {
+            const c = closing[r.key];
+            return (
+              <li key={r.key} data-key={r.key} data-closing={c ? c.phase : undefined} data-stack={r.stack || undefined} className={s.heldRow}>
+                <span>
+                  {r.href ? <a href={r.href}><b>{r.title}</b></a> : <b>{r.title}</b>}
+                  <span className="sub"><span className={s.heldState} data-tone={r.tone}>{r.state}</span>{r.sub ? ` · ${r.sub}` : ''}</span>
+                </span>
+                {!c && r.dismiss && (
+                  <button type="button" className={s.heldX} aria-label={r.dismiss.name} title="Dismiss" onClick={() => choose(r, r.dismiss!)}>
+                    <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+                  </button>
+                )}
+                <span className={s.heldActs}>
+                  {c ? (
+                    <>
+                      <span className={s.heldDone} data-tone={c.phase === 'done' ? 'ok' : undefined}>{c.phase === 'saving' && c.act.action === 'input/resolve' ? 'Changing your calendar…' : c.act.done}</span>
+                      {c.phase === 'undo' && <button type="button" className="textlink" data-undo aria-label={`Undo: ${c.act.done.toLowerCase()}, ${r.title}`} onClick={() => undo(r)}>Undo</button>}
+                    </>
+                  ) : (
+                    <>
+                      {r.acts.map((a) => (
+                        <button key={a.label} type="button" className="textlink" data-quiet={a.quiet || undefined} aria-label={a.name} onClick={() => choose(r, a)}>{a.label}</button>
+                      ))}
+                      {r.link && <Link className="textlink" href={r.link.href} aria-label={r.link.name}>{r.link.label}</Link>}
+                      {r.other !== undefined && <button type="button" className="textlink" data-quiet aria-label={`Something else for ${r.title}: ask in the chat`} onClick={() => askChat(r.other!)}>Other…</button>}
+                    </>
+                  )}
+                </span>
+              </li>
+            );
+          })}
           {waiting > 0 && (
             <li>
               <span><b>{waiting === 1 ? 'One reply' : `${waiting} replies`} you&rsquo;re waiting on</b><span className="sub">tracked as follow-ups</span></span>
-              <span className="tag" data-tone="waiting">waiting</span>
             </li>
           )}
         </ul>
       )}
-      <p className={s.more}>{rows.length > shown.length && `${rows.length - shown.length} more · `}<Link href="/inbox">Open the inbox</Link></p>
+      <p className="visually-hidden" role="status" aria-live="polite">{said}</p>
+      {error && <Outcome tone="alert">{error}</Outcome>}
+      <p className={s.more}>{hidden > 0 && `${hidden} more · `}<Link href="/inbox">Open the inbox</Link></p>
     </section>
   );
 }
 
-/* ---------- Ledger and study ---------- */
+/* ---------- The other tabs, in one quiet line (#103) ---------- */
 
-export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<StudyData, { enabled: true }> | null }) {
-  const cur = data.spend.currency || 'USD';
-  const total = data.spend.totals_by_currency[cur] ?? 0;
-  const budgeted = data.spend.categories.filter((c) => c.limit);
-  const limit = budgeted.reduce((t, c) => t + (c.limit ?? 0), 0);
-  const spentIn = budgeted.reduce((t, c) => t + c.spent, 0);
-  const ratio = limit > 0 ? spentIn / limit : 0;
-  const over = data.spend.categories.filter((c) => c.limit && c.spent >= 0.8 * c.limit);
-  const top = data.spend.categories.find((c) => c.spent > 0);
-  const inv = data.invoices[0];
-  const whole = (n: number) => money(Math.round(n), cur).replace(/\.00$/, '');
-  const lines = [
-    limit > 0 && total !== spentIn && `${money(total, cur)} in all, with unbudgeted spending`,
-    top && `Most on ${top.category}: ${money(top.spent, cur)}`,
-    inv && `${inv.direction === 'receivable' ? 'Owed to you' : 'You owe'} ${money(inv.amount, inv.currency || cur)}, due ${relativeDay(inv.due, data.date)}`,
-    data.spend.reimbursable_outstanding > 0 && `${money(data.spend.reimbursable_outstanding, cur)} to be paid back`,
-  ].filter(Boolean) as string[];
-  const exam = study?.exams[0];
-  const n = study?.next_session;
+// "$300 of $500 budget · 5 days to CS101 midterm · 2 people to reach this week", each part a link
+// to its tab, and nothing at all when none of them has anything. Replaces the Ledger, Study and
+// People panels, which repeated their own tabs.
+export function GlanceLine({ data, study }: { data: HomeData; study: Extract<StudyData, { enabled: true }> | null }) {
+  const items = glance(data, study, { money });
+  // The budget is a card like the rest of the page (#123); study and people stay one quiet line.
+  const budget = items.find((it) => it.bar);
+  const rest = items.filter((it) => it !== budget);
   return (
-    <section className={`panel ${s.ledger}`} aria-labelledby="ledger-h">
-      <h2 id="ledger-h" className="plabel"><span>ledger</span><Link href="/expenses">{monthName(data.spend.month)}</Link></h2>
-      <p className={s.fig}><Ticker value={limit > 0 ? spentIn : total} format={whole} />{limit > 0 ? <em> of {whole(limit)}</em> : <em> so far</em>}</p>
-      {limit > 0 && (
-        <div className={s.swatches} data-strip role="img" aria-label={`${money(spentIn, cur)} of ${money(limit, cur)} budget used${ratio > 1 ? ', over budget' : ''}`}>
-          {Array.from({ length: 10 }, (_, i) => <i key={i} data-on={i < Math.round(Math.min(ratio, 1) * 10) || undefined} data-over={ratio > 1 || undefined} />)}
-        </div>
+    <>
+      {budget?.bar && (
+        <section className={`panel ${s.budgetCard}`} aria-labelledby="budget-h">
+          <h2 id="budget-h" className="plabel"><span>budget</span><b>this month</b></h2>
+          <Link href={budget.href} className={s.budget} data-tone={budget.alert ? 'alert' : undefined}>
+            <span className={s.budgetAmt}>{budget.bar.amount}</span>
+            <span className={s.budgetBar} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(Math.min(budget.bar.used, 1) * 100)} aria-label={budget.bar.label}
+              data-tone={budget.bar.used > 1 ? 'alert' : budget.bar.used >= 0.8 ? 'near' : undefined}>
+              <i style={{ transform: `scaleX(${Math.min(budget.bar.used, 1)})` }} />
+            </span>
+            <span className={s.budgetPct} aria-hidden="true">{Math.round(budget.bar.used * 100)}%</span>
+          </Link>
+          {budget.text && <p className={s.budgetNote} data-tone={budget.alert ? 'alert' : undefined}>{budget.text.charAt(0).toUpperCase() + budget.text.slice(1)}.</p>}
+        </section>
       )}
-      {over.length > 0 && <p className={s.alertLine}>{over.map((c) => `${cap(c.category)} ${money(c.spent, cur)} of ${money(c.limit!, cur)}`).join(' · ')}</p>}
-      {lines.length > 0 ? <ul className={s.lines}>{lines.map((l) => <li key={l}>{l}</li>)}</ul>
-        : <p className={`empty ${s.lines}`}>{data.spend.count === 0 ? 'Nothing logged this month. Share a receipt with Claude.' : plural(data.spend.count, 'expense')}</p>}
-      {study && (
-        <div className={s.study}>
-          <h2 className="plabel"><span>study</span><Link href="/study">{exam ? exam.course : 'courses'}</Link></h2>
-          {exam ? (
-            <p className={s.bigFig}><Ticker value={exam.days} format={(n) => String(Math.round(n))} /><em> {exam.days === 1 ? 'day' : 'days'} to {exam.title.startsWith(exam.course) ? exam.title.slice(exam.course.length).trim() || exam.title : exam.title}</em></p>
-          ) : <p className={`empty ${s.gapTop}`}>No exams in the next 30 days.</p>}
-          {n && <p className="sub">{n.now ? 'Studying now' : `Next session ${relativeDay(n.start.slice(0, 10), study.today)} ${n.start.slice(11, 16)}`} · {n.title}</p>}
-        </div>
+      {rest.length > 0 && (
+        <p className={`quiet ${s.glance}`}>
+          {rest.map((it, i) => (
+            <span key={it.key}>{i > 0 && ' · '}<Link href={it.href} data-tone={it.alert ? 'alert' : undefined}>{it.text}</Link></span>
+          ))}
+        </p>
       )}
-    </section>
+    </>
   );
 }
 
@@ -344,22 +467,20 @@ export function LedgerPanel({ data, study }: { data: HomeData; study: Extract<St
 
 export function InboxLine({ data, today }: { data: HomeData; today: string }) {
   const tri = data.triage;
-  if (!tri) {
-    return (
-      <section className={`panel ${s.inbox}`} aria-labelledby="inbox-h">
-        <h2 id="inbox-h" className="plabel"><span>inbox</span><Link href="/inbox">not triaged</Link></h2>
-        <p className={s.line}>nothing <em>sorted yet.</em></p>
-        <p className="sub">Ask Claude to &ldquo;go through my inbox&rdquo; and the triage lands here.</p>
-      </section>
-    );
-  }
+  // Not triaged yet: one quiet line, not a panel (#103).
+  if (!tri) return <p className="empty quiet"><Link href="/inbox">Your inbox</Link> isn&rsquo;t triaged yet. Ask Claude to &ldquo;go through my inbox&rdquo; and the triage lands here.</p>;
   const by = Object.fromEntries(tri.buckets.map((b) => [b.name, b.count]));
   const total = tri.buckets.reduce((t, b) => t + b.count, 0);
   const urgent = (by.Urgent ?? 0) + (by.Suspicious ?? 0);
   const reply = by.Reply ?? 0;
   const rest = total - urgent - reply;
   const parts = [urgent && `${word(urgent)} urgent`, reply && `${word(reply)} to answer`, rest && `${word(rest)} to skim`].filter(Boolean);
-  const listed = tri.buckets.filter((b) => ['Urgent', 'Suspicious'].includes(b.name)).flatMap((b) => b.items.map((it) => ({ ...it, bucket: b.name }))).slice(0, 2);
+  // Name the threads, not just the counts (#149): urgent and suspicious first, then replies, then FYI.
+  const ORDER = ['Urgent', 'Suspicious', 'Reply', 'Waiting', 'FYI'];
+  const listed = ORDER.flatMap((n) => tri.buckets.filter((b) => b.name === n).flatMap((b) => b.items.map((it) => ({ ...it, bucket: b.name })))).slice(0, 4);
+  const more = ORDER.reduce((t, n) => t + (tri.buckets.find((b) => b.name === n)?.count ?? 0), 0) - listed.length;
+  const archived = tri.buckets.find((b) => b.name === 'Archive');
+  const links = data.inbox_links ?? [];
   return (
     <section className={`panel ${s.inbox}`} aria-labelledby="inbox-h">
       <h2 id="inbox-h" className="plabel">
@@ -372,10 +493,21 @@ export function InboxLine({ data, today }: { data: HomeData; today: string }) {
           {listed.map((it, i) => (
             <li key={i}>
               <span><b>{it.subject || it.summary || 'Untitled'}</b><span className="sub">{[it.from, it.subject && it.summary].filter(Boolean).join(' · ')}</span></span>
-              <span className="tag" data-tone="alert">{it.bucket.toLowerCase()}</span>
+              <span className="tag" data-tone={['Urgent', 'Suspicious'].includes(it.bucket) ? 'alert' : undefined}>{it.bucket === 'FYI' ? 'fyi' : it.bucket.toLowerCase()}</span>
             </li>
           ))}
         </ul>
+      )}
+      {more > 0 && <p className={`sub ${s.gapTop}`}><Link href="/inbox">{plural(more, 'more thread')} on the Inbox page</Link></p>}
+      {archived && archived.count > 0 && (
+        <p className={`sub ${s.gapTop}`}>Archived {archived.count}{archived.note ? `: ${archived.note}` : archived.items.length ? `: ${archived.items.map((x) => x.from || x.subject).filter(Boolean).slice(0, 5).join(', ')}` : ''}</p>
+      )}
+      {links.length > 0 && (
+        <p className={`${s.openInbox} ${s.gapTop}`}>
+          {links.map((l, i) => (
+            <span key={l.name}>{i > 0 && ' · '}<a href={l.url} target="_blank" rel="noopener noreferrer">Open {links.length > 1 ? l.name : 'your inbox'}</a></span>
+          ))}
+        </p>
       )}
     </section>
   );
@@ -398,10 +530,11 @@ function ConnectorLine({ c, now, onRefresh, refreshing }: { c: NonNullable<HomeD
   );
 }
 
-export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, trackError, onRefresh, refreshing }: {
+// `embedded` (#123): drawn inside the dial card (the Clock / Agenda switch), with no panel of its own.
+export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, trackError, onRefresh, refreshing, embedded = false }: {
   data: HomeData; day: Day; hover: string | null; onHover: (k: string | null) => void;
   onOpen: (e: CalEvent) => void; onTrack: (p: Placed, a: TrackAction) => void; pending: string | null; trackError: string | null;
-  onRefresh?: () => void; refreshing?: boolean;
+  onRefresh?: () => void; refreshing?: boolean; embedded?: boolean;
 }) {
   const count = day.placed.length + day.allDay.length;
   const dueGone = (e: CalEvent) => day.isPast || (day.isToday && e.due!.slice(0, 10) === data.date && minutesOf(e.due!) <= day.nowMin);
@@ -469,8 +602,8 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
   }
   items.sort((a, b) => a.at - b.at);
   return (
-    <section className={`panel ${s.agenda}`} aria-labelledby="agenda-h">
-      <h2 id="agenda-h" className="plabel">
+    <section className={embedded ? s.agendaIn : `panel ${s.agenda}`} aria-labelledby="agenda-h">
+      <h2 id="agenda-h" className={embedded ? 'visually-hidden' : 'plabel'}>
         <span>agenda</span>
         <b>week {isoWeek(data.date)} · {count === 0 ? 'nothing scheduled' : plural(count, 'event')}{day.free ? ` · ${duration(day.free.end - day.free.start)} open` : ''}</b>
       </h2>
@@ -509,8 +642,19 @@ export function Agenda({ data, day, hover, onHover, onOpen, onTrack, pending, tr
 
 /* ---------- Briefing and people ---------- */
 
+// A briefing counts as heard once it has started playing or been skipped (#122), per brief.
+const HEARD_KEY = 'secretary.brief.heard';
+
 export function BriefingPanel({ data, today }: { data: HomeData; today: string }) {
   const b = data.briefing;
+  // Today's brief that hasn't been heard yet reads itself aloud (#122).
+  const [autoRead, setAutoRead] = useState(false);
+  useEffect(() => {
+    let was = '';
+    try { was = localStorage.getItem(HEARD_KEY) || ''; } catch { /* private mode */ }
+    setAutoRead(!!b && b.date === today && data.date === today && !!b.spoken && was !== b.path);
+  }, [b?.path, b?.date, b?.spoken, data.date, today]);
+  const heard = () => { setAutoRead(false); try { if (b) localStorage.setItem(HEARD_KEY, b.path); } catch { /* private mode */ } };
   const mine = b && b.date === data.date && (b.summary || b.body);
   const secs = mine && b.body ? sections(b.body) : [];
   const [first, ...rest] = secs;
@@ -523,7 +667,7 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
       {mine ? (
         <>
           {b.summary && <p className={s.lead}>{b.summary}</p>}
-          {b.spoken && <ReadAloud text={b.spoken} label="Read the briefing aloud" />}
+          {b.spoken && <ReadAloud text={b.spoken} auto={autoRead} onAuto={heard} label="Read the briefing aloud" what="the briefing" />}
           {first && (
             <div className={s.section}>
               {first.heading && <h3 className={s.h3}>{first.heading}</h3>}
@@ -553,27 +697,6 @@ export function BriefingPanel({ data, today }: { data: HomeData; today: string }
   );
 }
 
-
-export function PeoplePanel({ data }: { data: HomeData }) {
-  const people = [
-    ...data.people.birthdays.map((p) => ({ key: `b-${p.path}`, path: p.path, name: p.name, line: p.in_days === 0 ? 'birthday today' : `birthday ${relativeDay(p.date, data.date)}`, tone: p.in_days === 0 ? 'accent' : 'due', tag: p.in_days === 0 ? 'today' : 'soon' })),
-    ...data.people.reconnect.map((p) => ({ key: `r-${p.path}`, path: p.path, name: p.name, line: p.last_contact ? `last in touch ${shortDate(p.last_contact)}` : 'no contact logged yet', tone: 'waiting', tag: 'reconnect' })),
-  ];
-  if (!people.length) return null;
-  return (
-    <section className="panel" aria-labelledby="people-h">
-      <h2 id="people-h" className="plabel"><span>people</span><Link href="/contacts">{people.length} this week</Link></h2>
-      <ul className={`rows ${s.gapTop}`} data-rows>
-        {people.slice(0, 4).map((p) => (
-          <li key={p.key}>
-            <span><a href={obsidian(data.vault, p.path)}><b>{p.name}</b></a><span className="sub">{p.line}</span></span>
-            <span className="tag" data-tone={p.tone}>{p.tag}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
 
 /* ---------- The dial panel's frame: label, stepper, day title ---------- */
 

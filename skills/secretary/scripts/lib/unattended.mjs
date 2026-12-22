@@ -80,6 +80,23 @@ export const KNOWN_CONNECTOR_TOOLS = {
 };
 const toolsOf = (server) => (KNOWN_CONNECTOR_TOOLS[server] || []).map((t) => `mcp__${server}__${t}`);
 
+// The calendar connector's MCP server name (calendar_connector), the one place it is read.
+// Claude Code names claude.ai connectors "claude.ai <Name>" and their tools
+// mcp__claude_ai_<Name>__<tool>; anything that isn't a plain name falls back to Google Calendar.
+export function calendarServer(s) {
+  const v = String(s?.calendar_connector ?? '').trim();
+  return /^[A-Za-z0-9_.-]{1,80}$/.test(v) ? v : 'claude_ai_Google_Calendar';
+}
+
+// The calendar connector's read tools, by full name (an allow rule must name the tool in full or
+// as mcp__<server>__<glob>). Google Calendar's are known; another calendar connector is assumed
+// to use the same names, and `sec ics connector sync` says which tools it really has if not.
+export function calendarReadTools(s) {
+  const server = calendarServer(s);
+  const names = KNOWN_CONNECTOR_TOOLS[server] || KNOWN_CONNECTOR_TOOLS.claude_ai_Google_Calendar;
+  return names.map((t) => `mcp__${server}__${t}`).filter((t) => classify(t, {}) === null);
+}
+
 // Tools the session needs to run without stopping for a permission prompt (a forwarded
 // prompt waits until someone answers it, so an unattended run would stall), from the
 // configured backends. `hints` covers connectors whose tool names Secretary can't know.
@@ -102,7 +119,7 @@ export function sessionTools(s) {
   if (s.calendar_backend === 'connector') {
     // A scheduled brief reads the calendar through its connector; Google Calendar's read tools are
     // known by name. Other calendar connectors: add their read tools to briefing_allowed_tools.
-    const server = /^[A-Za-z0-9_.-]{1,80}$/.test(String(s.calendar_connector ?? '')) ? String(s.calendar_connector) : 'claude_ai_Google_Calendar';
+    const server = calendarServer(s);
     if (KNOWN_CONNECTOR_TOOLS[server]) tools.push(...toolsOf(server));
     else hints.push(`your calendar connector (${server}): its read tools only, never create, update or delete`);
   }

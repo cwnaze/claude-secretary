@@ -278,7 +278,31 @@ if(r.ok){location.reload();return}const j=await r.json().catch(()=>({}));m.textC
 const unitSafe = (s) => /^[^\s'"`$\\%;&|<>]+$/.test(String(s));
 const cleanName = (s) => String(s || 'Secretary').replace(/[^A-Za-z0-9 _.-]/g, '').trim() || 'Secretary';
 
-// paths: { node, sec, claude, tmux, git, sh }, all absolute. Returns { name: text }.
+// The first line of every unit written here: `sec update` repoints only units that carry it (or the
+// exact dashboard unit 1.2.0 wrote, which had no marker), never one the user wrote.
+export const UNIT_MARKER = '# Written by sec hosting systemd (claude-secretary)';
+const LEGACY_UI_DESCRIPTION = 'Description=Secretary dashboard (sec ui, 127.0.0.1 only)';
+const UI_EXEC = /^ExecStart=(\S+) (\S+) (ui(?: [^\n]*)?)$/m;
+
+// A secretary-ui unit this command wrote: { node, sec, args } from its ExecStart, else null.
+export function ourUiUnit(text) {
+  const t = String(text ?? '');
+  const ours = t.startsWith(UNIT_MARKER) || t.split('\n').some((l) => l.trim() === LEGACY_UI_DESCRIPTION);
+  const m = t.match(UI_EXEC);
+  if (!ours || !m || !/sec[\w.-]*\.mjs$/.test(m[2])) return null;
+  return { node: m[1], sec: m[2], args: m[3] };
+}
+
+// The same unit text with ExecStart's sec path replaced (every other line kept) and the marker added.
+export function repointUiUnit(text, sec) {
+  if (!ourUiUnit(text)) throw new Error('Not a secretary-ui unit written by sec hosting systemd');
+  if (!unitSafe(sec) || !path.isAbsolute(sec)) throw new Error(`Can't put "${sec}" in a unit: use an absolute path without spaces or shell characters`);
+  const next = String(text).replace(UI_EXEC, (_, node, _old, args) => `ExecStart=${node} ${sec} ${args}`);
+  return next.startsWith(UNIT_MARKER) ? next : `${UNIT_MARKER}\n${next}`;
+}
+
+// paths: { node, sec, claude, tmux, git, sh }, all absolute. Returns { name: text }. paths.sec should
+// follow updates (stableSec() in running.mjs), never a versioned plugin cache folder.
 export function systemdUnits({ user, home, vault, port = 7410, sessionName = 'Secretary', paths }) {
   for (const [k, v] of Object.entries({ user, home, vault, ...paths })) {
     if (!v || !unitSafe(v)) throw new Error(`Can't write a unit for ${k} "${v}": use a path or name without spaces or shell characters`);
@@ -288,7 +312,7 @@ export function systemdUnits({ user, home, vault, port = 7410, sessionName = 'Se
   const name = cleanName(sessionName);
   return {
     'secretary-ui.service': [
-      '[Unit]', 'Description=Secretary dashboard (sec ui, 127.0.0.1 only)', 'After=network-online.target', 'Wants=network-online.target', '',
+      UNIT_MARKER, '[Unit]', 'Description=Secretary dashboard (sec ui, 127.0.0.1 only)', 'After=network-online.target', 'Wants=network-online.target', '',
       '[Service]', 'Type=simple', `User=${user}`, ...env, `WorkingDirectory=${vault}`,
       `ExecStart=${paths.node} ${paths.sec} ui --port ${Number(port)}`,
       'Restart=on-failure', 'RestartSec=5', 'NoNewPrivileges=true', 'PrivateTmp=true', '',
@@ -297,7 +321,7 @@ export function systemdUnits({ user, home, vault, port = 7410, sessionName = 'Se
     // Remote Control's server mode expects a terminal and exits after a long network outage; the
     // Claude Code docs say to run it inside tmux on a remote machine. Restart=always brings it back.
     'secretary-remote-control.service': [
-      '[Unit]', 'Description=Claude Code Remote Control for the secretary (in tmux)', 'After=network-online.target', 'Wants=network-online.target', '',
+      UNIT_MARKER, '[Unit]', 'Description=Claude Code Remote Control for the secretary (in tmux)', 'After=network-online.target', 'Wants=network-online.target', '',
       '[Service]', 'Type=forking', `User=${user}`, ...env, `WorkingDirectory=${vault}`,
       `ExecStart=${paths.tmux} new-session -d -s secretary-rc "${paths.claude} remote-control --name '${name}' --spawn same-dir"`,
       `ExecStop=${paths.tmux} kill-session -t secretary-rc`,
@@ -305,7 +329,7 @@ export function systemdUnits({ user, home, vault, port = 7410, sessionName = 'Se
       '[Install]', 'WantedBy=multi-user.target', '',
     ].join('\n'),
     'secretary-vault-sync.service': [
-      '[Unit]', 'Description=Sync the vault with its git remote', 'After=network-online.target', 'Wants=network-online.target', '',
+      UNIT_MARKER, '[Unit]', 'Description=Sync the vault with its git remote', 'After=network-online.target', 'Wants=network-online.target', '',
       '[Service]', 'Type=oneshot', `User=${user}`, ...env, `WorkingDirectory=${vault}`,
       `ExecStart=${paths.git} add -A`,
       `ExecStart=${paths.sh} -c "${paths.git} diff --cached --quiet || ${paths.git} commit -q -m 'secretary: sync from server'"`,
@@ -313,7 +337,7 @@ export function systemdUnits({ user, home, vault, port = 7410, sessionName = 'Se
       `ExecStart=${paths.git} push -q`, '',
     ].join('\n'),
     'secretary-vault-sync.timer': [
-      '[Unit]', 'Description=Sync the vault every 5 minutes', '',
+      UNIT_MARKER, '[Unit]', 'Description=Sync the vault every 5 minutes', '',
       '[Timer]', 'OnBootSec=2min', 'OnUnitActiveSec=5min', '',
       '[Install]', 'WantedBy=timers.target', '',
     ].join('\n'),

@@ -15,23 +15,35 @@
 // only through the same gate as `sec ics` (ask: after the user's yes on the page).
 // POST /api/tts turns text into speech with tts_provider (Kokoro on this computer, or ElevenLabs) and
 // returns the MP3; it writes nothing but a Log.md row when a fallback voice had to read instead.
+// GET /api/tts/voices lists the provider's voices for Settings (read here; the ElevenLabs key stays
+// here). The built-in Kokoro (lib/kokoro-local.mjs) stays loaded in this process between reads.
+// GET /api/home also says which version this server runs and, when a newer one is installed on
+// disk (an update ran while it was up), restart_needed: true (lib/running.mjs).
 
+import { todayIn } from './tz.mjs';
+import { cacheDir } from './calendar.mjs';
+import { planDay } from './dayplan.mjs';
+import { logAction } from './vault.mjs';
+import { dismissItem, draftView, HeldError } from './held.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, studyOn } from './config.mjs';
+import { loadConfig, studyOn, permission, GateError } from './config.mjs';
 import { homeData, contactsData, inboxData, expensesData } from './dashboard.mjs';
 import { settingsView, saveSettings, SettingsError } from './settings-api.mjs';
 import { dashboardTime, TimeError } from './timelog.mjs';
 import { studyData } from './study.mjs';
 import { plaidSummary } from './plaid.mjs';
 import { createChatManager, chatView, ChatError, LIMITS as CHAT_LIMITS } from './chat.mjs';
+import { newsRecap } from './news.mjs';
 import { ACTION_NAMES, ActionError, MAX_ACTION_BODY, runAction, createLinkManager, bankView, featuresView, timeView } from './dashboard-actions.mjs';
-import { synthesize, ttsView, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
+import { synthesize, ttsStatus, listVoices, warmVoice, elevenKey, elevenKeyState, scrubElevenKey, logFallback, skipSig, skippedUntil, SKIP_MS, TtsError } from './tts.mjs';
+import { localKokoro } from './kokoro-local.mjs';
+import { DEFAULT_PORT, createVersionCheck } from './running.mjs';
 import { LOCAL_ONLY, isAllowedHost, isAllowedOrigin, createAccessVerifier, accessToken, createPasswordAuth, parseCookies, SESSION_COOKIE, LOGIN_HTML } from './hosting.mjs';
 
-export const DEFAULT_PORT = 7410;
+export { DEFAULT_PORT };
 export const UI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../ui');
 
 const TYPES = {
@@ -104,8 +116,9 @@ export function resolveStatic(uiDir, urlPath) {
 
 const ACTION_ROUTES = new Map(ACTION_NAMES.map((n) => [`/api/${n}`, n]));
 const CHAT_ROUTES = ['/api/chat/message', '/api/chat/reset'];
-const WRITES = ['/api/settings', '/api/timelog', '/api/tts', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
-const POST_ONLY = ['/api/timelog', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const INPUT_ROUTE = '/api/input/resolve';
+const WRITES = ['/api/settings', '/api/timelog', '/api/tts', '/api/tts/warm', ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
+const POST_ONLY = ['/api/timelog', '/api/tts/warm', INPUT_ROUTE, ...ACTION_ROUTES.keys(), ...CHAT_ROUTES];
 
 // Read aloud: at most this much text per request (the page sends a briefing a few sentences at a
 // time) and this many requests at once, so a stuck page can't run up an ElevenLabs bill.
@@ -134,7 +147,7 @@ async function ttsSpeak(req, res, cfg, state) {
   res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
   state.busy++;
   try {
-    const r = await synthesize(cfg, body.text, { signal: ctrl.signal, skip: state.skip, now: state.clock() });
+    const r = await synthesize(cfg, body.text, { signal: ctrl.signal, skip: state.skip, now: state.clock(), local: state.local });
     if (r.fallback_from) logOnce(state, cfg, r, key);
     return send(res, 200, r.audio, r.mime, {
       'X-Secretary-TTS-Provider': r.provider,
@@ -210,10 +223,79 @@ async function passwordRoute(req, res, url, hosting, auth) {
   return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(hosting, r.token, Math.floor(auth.pw.ttlMs / 1000)) });
 }
 
-export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined } = {}) {
+// versionInfo: () => { version, installed_version, restart_needed } for GET /api/home.
+// The day plan's change set as calendar changes in the chat's proposal format.
+const planProposals = (plan) => plan.changes.map((c) => (c.op === 'add'
+  ? { action: 'add', summary: c.title, start: c.start.slice(0, 16), end: c.end.slice(0, 16), description: 'Planned by the secretary' }
+  : { action: 'update', uid: c.event_id || c.uid, start: c.to.start.slice(0, 16), end: c.to.end.slice(0, 16) }));
+
+// The calendar is the plan (#101, #122): with permission_manage_calendar: auto, the dashboard puts
+// today's plan on the calendar by itself. It runs on a timer, never from a page request (reads stay
+// reads). Every change it makes is remembered for the day (cache, mode 600): an event it added is
+// never added again under that title, and an event it moved is not moved again, even when the
+// calendar copy hasn't caught up yet and the plan comes out a little different.
+const AUTO_EVERY_MS = 5 * 60 * 1000;
+const sig = (c) => (c.op === 'add' ? `add:${c.title}` : `move:${c.event_id || c.uid}`);
+function createAutoPlan({ chats, clock, getConfig }) {
+  const file = () => path.join(cacheDir(), 'day-plan-applied.json');
+  const read = () => { try { const d = JSON.parse(fs.readFileSync(file(), 'utf8')); return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; } catch { return {}; } };
+  const write = (d) => { try { fs.mkdirSync(path.dirname(file()), { recursive: true }); fs.writeFileSync(file(), JSON.stringify(d), { mode: 0o600 }); } catch { /* best effort */ } };
+  let running = null;
+  const tick = async () => {
+    if (running) return running;
+    running = (async () => {
+      let cfg; try { cfg = getConfig(); } catch { return; }
+      const s = cfg.settings;
+      if (permission(s, 'manage_calendar') !== 'auto') return;
+      const date = todayIn(s.timezone, clock());
+      let plan; try { plan = await planDay(cfg, date, { now: clock() }); } catch { return; }
+      const all = read();
+      for (const k of Object.keys(all)) if (k < date) delete all[k]; // only today's
+      const day = all[date] || (all[date] = { done: [], status: null });
+      const todo = (plan.changes || []).filter((c) => !day.done.includes(sig(c)));
+      if (!plan.change_id || !todo.length) return;
+      // Claimed before the write: a crash mid-way can leave one out, never add one twice.
+      day.done.push(...todo.map(sig)); day.status = 'applying'; write(all);
+      let ok = false; let message = '';
+      try {
+        if (s.calendar_backend === 'remote-ics') {
+          if (todo.length !== plan.changes.length) { ok = true; return; } // the file is the source: a partial set waits for the next plan
+          const r = await runAction(cfg, 'day/apply', { date, expect: plan.change_id, confirmed: true }, { now: clock() });
+          ok = r.applied >= 0;
+        } else {
+          const r = await chats.applyChanges(planProposals({ changes: todo }));
+          ok = r.ok; message = r.results.find((x) => !x.ok)?.message || '';
+          try { await runAction(cfg, 'calendar/connector-sync', {}, { now: clock() }); } catch { /* the next sync catches up */ }
+        }
+      } catch (e) { message = e.message; }
+      finally {
+        const d = read(); const t = d[date] || (d[date] = { done: [] });
+        t.status = ok ? 'done' : 'failed'; if (!ok) t.message = String(message || 'Not every change was made.').slice(0, 300); else delete t.message;
+        write(d);
+        try { logAction(cfg, { action: 'day_plan_applied', target: date, summary: ok ? `${todo.length} changes put on the calendar (permission auto)` : `not all made: ${message}`.slice(0, 300), status: ok ? 'done' : 'failed' }); } catch { /* best effort */ }
+      }
+    })().catch(() => {}).finally(() => { running = null; });
+    return running;
+  };
+  let timer = null;
+  return {
+    tick,
+    start() { if (timer) return; const t0 = setTimeout(tick, 15000); t0.unref?.(); timer = setInterval(tick, AUTO_EVERY_MS); timer.unref?.(); this.t0 = t0; },
+    stop() { clearInterval(timer); clearTimeout(this.t0); timer = null; },
+    // For the page (read only): today's state, 'applying' | 'done' | 'failed' | null.
+    state(cfg, home) {
+      if (permission(cfg.settings, 'manage_calendar') !== 'auto' || home.date !== todayIn(cfg.settings.timezone, clock())) return null;
+      return read()[home.date]?.status || null;
+    },
+  };
+}
+
+export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), clock = () => Date.now(), linkTimeoutMs, chat = null, hosting = LOCAL_ONLY, fetchImpl, connectorClaude = undefined, kokoro = null, versionInfo = createVersionCheck(), autoApply = false } = {}) {
   const links = createLinkManager({ listen, ...(linkTimeoutMs ? { timeoutMs: linkTimeoutMs } : {}) });
   const chats = chat || createChatManager({ getConfig });
-  const tts = { busy: 0, skip: new Map(), logged: new Map(), clock };
+  const autoPlan = createAutoPlan({ chats, clock, getConfig });
+  if (autoApply) autoPlan.start();
+  const tts = { busy: 0, skip: new Map(), logged: new Map(), clock, local: kokoro || localKokoro() };
   const auth = createAuth(hosting, { fetchImpl, clock });
   const server = http.createServer(async (req, res) => {
     try {
@@ -247,10 +329,61 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         try {
           const body = await readJson(req, MAX_ACTION_BODY);
-          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock(), connectorClaude }));
+          return json(res, 200, await runAction(cfg, ACTION_ROUTES.get(url.pathname), body, { links, now: clock(), connectorClaude, kokoro: tts.local }));
         } catch (e) {
           if (e.status === 413) res.setHeader('Connection', 'close');
           if (e instanceof ActionError || e instanceof SettingsError) return json(res, e.status, { error: e.code, message: e.message });
+          throw e;
+        }
+      }
+      // Needs your input (#120): the user picked one of a day-plan conflict's fixes. The server
+      // plans the day again, finds that conflict by id and makes that option's changes (none: the
+      // conflict is just put away). The page never sends the changes themselves.
+      if (req.method === 'POST' && url.pathname === INPUT_ROUTE) {
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Only the dashboard page can do this.' });
+        let body;
+        try { body = await readJson(req, 2 * 1024); } catch (e) { return json(res, e.status || 400, { error: e.code || 'bad_json', message: e.message }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: 'bad_request', message: 'Expected a JSON object' });
+        for (const k of Object.keys(body)) if (!['date', 'id', 'option'].includes(k)) return json(res, 400, { error: 'unknown', message: `Unknown field "${k}"` });
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.date)) || !/^([0-9a-f]{12}|plan:[0-9a-f]{12})$/.test(String(body.id)) || ![0, 1].includes(body.option)) return json(res, 400, { error: 'bad_request', message: 'date, id and option (0 or 1) are required' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        const plan = await planDay(cfg, body.date, { now: clock() });
+        // "plan:<change_id>": put the day plan's own changes (travel, routines, moved blocks) on the
+        // calendar, exactly the set the page showed.
+        if (String(body.id).startsWith('plan:')) {
+          if (`plan:${plan.change_id}` !== body.id || !plan.changes?.length) return json(res, 409, { error: 'changed', message: 'The plan changed since the page showed it. The page has the latest.' });
+          if (body.option !== 0) return json(res, 400, { error: 'bad_option', message: 'There is no such option.' });
+          const proposals = planProposals(plan);
+          if (cfg.settings.calendar_backend === 'remote-ics') {
+            // The day/apply action: the same checks and the upload to the subscribed calendar.
+            try {
+              const r = await runAction(cfg, 'day/apply', { date: body.date, expect: plan.change_id, confirmed: true }, { now: clock() });
+              return json(res, 200, { ok: true, results: [{ ok: true, message: `Made ${r.applied ?? proposals.length} changes.` }], label: 'Put on your calendar' });
+            } catch (e) {
+              if (e instanceof ActionError) return json(res, e.status, { error: e.code, message: e.message });
+              if (e instanceof GateError) return json(res, 409, { error: 'calendar_off', message: 'Calendar changes are off in Settings.' });
+              throw e;
+            }
+          }
+          try {
+            const r = await chats.applyChanges(proposals);
+            return json(res, r.ok ? 200 : 502, { ...r, label: 'Put on your calendar', ...(r.ok ? {} : { error: 'not_made', message: r.results.at(-1)?.message || 'Not every change was made.' }) });
+          } catch (e) { if (e instanceof ChatError) return json(res, e.status, { error: e.code, message: e.message }); throw e; }
+        }
+        const c = (plan.conflicts || []).find((x) => x.id === body.id);
+        if (!c) return json(res, 409, { error: 'changed', message: 'That conflict isn’t there anymore: the calendar changed. The page has the latest.' });
+        const opt = (c.options || [])[body.option];
+        if (!opt) return json(res, 400, { error: 'bad_option', message: 'There is no such option.' });
+        if (!opt.changes.length) { dismissItem(cfg, `conflict:${c.id}`, { now: clock() }); return json(res, 200, { ok: true, results: [], label: opt.label }); }
+        const ctrl = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+        try {
+          const r = await chats.applyChanges(opt.changes, { signal: ctrl.signal });
+          try { logAction(cfg, { action: 'conflict_resolved', target: c.item, summary: `${opt.label} (picked on the dashboard)`, status: r.ok ? 'done' : 'failed' }); } catch { /* best effort */ }
+          return json(res, r.ok ? 200 : 502, { ...r, label: opt.label, ...(r.ok ? {} : { error: 'not_made', message: r.results.at(-1)?.message || 'The change was not made.' }) });
+        } catch (e) {
+          if (e instanceof ChatError) return json(res, e.status, { error: e.code, message: e.message });
           throw e;
         }
       }
@@ -266,10 +399,27 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         }
       }
       if (req.method === 'POST' && url.pathname === '/api/tts') {
-        if (!isSameSiteWrite(req.headers)) return json(res, 403, { error: 'forbidden', message: 'Reading aloud only works from the dashboard page.' });
+        // The hosting config too: a hosted dashboard's own origin may read aloud (#106).
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Reading aloud only works from the dashboard page.' });
         let cfg;
         try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
         return await ttsSpeak(req, res, cfg, tts);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tts/warm') {
+        // Warm-up when a page that can read opens (#118): the built-in Kokoro loads its model, engram
+        // or a Kokoro server reads one word. Never ElevenLabs, nothing written. Body: {}.
+        if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Only the dashboard page can warm up the voice.' });
+        let cfg;
+        try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+        let body;
+        try { body = await readJson(req, 256); } catch (e) {
+          if (e.status === 413) res.setHeader('Connection', 'close');
+          return json(res, e.status || 400, { error: e.code || 'bad_json', message: e.message });
+        }
+        if (body && (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length)) return json(res, 400, { error: 'bad_request', message: 'Expected an empty JSON object' });
+        const ctrl = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+        return json(res, 200, await warmVoice(cfg, { local: tts.local, now: clock(), signal: ctrl.signal }));
       }
       if (req.method === 'POST' && url.pathname === '/api/settings') {
         if (!isSameSiteWrite(req.headers, hosting)) return json(res, 403, { error: 'forbidden', message: 'Settings can only be changed from the dashboard page.' });
@@ -292,7 +442,20 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           const date = url.searchParams.get('date');
           if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(res, 400, { error: 'bad_date', message: 'date must be YYYY-MM-DD' });
-          return json(res, 200, await homeData(cfg, { date, now: clock(), refresh: url.searchParams.get('refresh') === '1' }));
+          const home = await homeData(cfg, { date, now: clock(), refresh: url.searchParams.get('refresh') === '1' });
+          const auto = autoPlan.state(cfg, home);
+          if (auto && home.day_plan) home.day_plan.auto = auto;
+          return json(res, 200, { ...home, ...versionInfo() });
+        }
+        // One held draft in full, for the Inbox's Review draft (#120). Read only; the path must be a
+        // draft the dashboard lists.
+        if (url.pathname === '/api/draft') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          try { return json(res, 200, draftView(cfg, url.searchParams.get('path') || '')); } catch (e) {
+            if (e instanceof HeldError) return json(res, e.status, { error: e.code, message: e.message });
+            throw e;
+          }
         }
         if (url.pathname === '/api/contacts') {
           let cfg;
@@ -318,6 +481,13 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
           return json(res, 200, inboxData(cfg));
         }
+        if (url.pathname === '/api/news') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          // The News tab (#105): what `sec news --cached` returns. Only the cache the morning brief or
+          // `sec news` filled; a page load never makes a GDELT request.
+          return json(res, 200, await newsRecap(cfg.settings, { cacheOnly: true, now: clock }));
+        }
         if (url.pathname === '/api/chat') {
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
@@ -336,9 +506,16 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
         if (url.pathname === '/api/tts') {
           let cfg;
           try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
-          const v = ttsView(cfg);
+          const v = await ttsStatus(cfg, { local: tts.local, now: clock() });
           const until = skippedUntil(tts.skip, v.provider, skipSig(cfg), clock());
           return json(res, 200, { ...v, elevenlabs_key: elevenKeyState(cfg), ...(until ? { skipping: { provider: v.provider, until: new Date(until).toISOString() } } : {}), limits: { max_text: TTS_LIMITS.maxText } });
+        }
+        if (url.pathname === '/api/tts/voices') {
+          let cfg;
+          try { cfg = getConfig(); } catch (e) { return json(res, 503, { error: 'not_set_up', message: e.message }); }
+          const want = url.searchParams.get('provider') || cfg.settings.tts_provider;
+          if (!['kokoro', 'elevenlabs', 'browser'].includes(want)) return json(res, 400, { error: 'bad_provider', message: 'provider must be kokoro, elevenlabs or browser' });
+          return json(res, 200, await listVoices(cfg, want, { local: tts.local, now: clock(), fresh: url.searchParams.get('refresh') === '1' }));
         }
         if (url.pathname === '/api/settings') {
           let cfg;
@@ -361,7 +538,8 @@ export function createServer({ uiDir = UI_DIR, getConfig = () => loadConfig(), c
       else res.end();
     }
   });
-  server.on('close', () => { links.close(); chats.closeAll(); });
+  server.autoPlan = autoPlan; // tests drive its tick
+  server.on('close', () => { autoPlan.stop(); links.close(); chats.closeAll(); tts.local.close?.(); }); // close: stops a running npm/ffmpeg of the built-in Kokoro
   return server;
 }
 
